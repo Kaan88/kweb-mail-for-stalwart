@@ -127,6 +127,13 @@ class QuoteFoldingTest {
         assertEquals(text, parts.joinToString("\n") { it.text })
     }
 
+    @Test fun gmailsOwnAttributionBelongsToTheQuote() {
+        val text = "ok\nOn Tue, Nov 25, 2026 at 10:30 PM Ann <a@x.org> wrote:\n> q"
+        val parts = QuoteFolding.splitText(text, foldAll = true)
+        assertEquals(listOf(false, true), parts.map { it.quoted })
+        assertEquals("On Tue, Nov 25, 2026 at 10:30 PM Ann <a@x.org> wrote:\n> q", parts[1].text)
+    }
+
     @Test fun aWrappedAttributionBelongsToTheQuote() {
         val text = "ok\nOn Mon, 3 Nov 2025 at 10:00, Ann Example\n<a@x.org> wrote:\n> q"
         val parts = QuoteFolding.splitText(text, foldAll = true)

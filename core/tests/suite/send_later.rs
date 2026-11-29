@@ -60,7 +60,7 @@ impl Rig {
 
     /// A message to Bo with a body, ready to send.
     fn note(&self, subject: &str) -> Draft {
-        let mut draft = self.core.new_draft(DraftKind::New).unwrap();
+        let mut draft = self.core.new_draft(DraftKind::New, "UTC".into()).unwrap();
         draft.to = vec![addr("Bo", "bo@example.test")];
         draft.subject = subject.into();
         draft.body = "Hello Bo".into();
@@ -749,7 +749,7 @@ fn the_default_sender_comes_first_everywhere_and_new_drafts_start_with_it() {
     assert_eq!(details(&rig), [("i2".to_string(), true), ("i1".to_string(), false)]);
 
     // A new message starts with it and its signature under the text.
-    let draft = rig.core.new_draft(DraftKind::New).unwrap();
+    let draft = rig.core.new_draft(DraftKind::New, "UTC".into()).unwrap();
     assert_eq!(draft.identity_id, "i2");
     assert_eq!(draft.body, "\n\n-- \nTwo\nsig");
 
@@ -788,7 +788,8 @@ fn a_reply_is_sent_as_the_address_the_mail_came_to_by_recipient_delivery_header_
         rig.core.message_body(id.into()).unwrap();
     }
     let asked = |rig: &Rig| rig.server.request_count("Email/get");
-    let reply = |rig: &Rig, id: &str| rig.core.new_draft(DraftKind::Reply { message_id: id.into() }).unwrap();
+    let reply =
+        |rig: &Rig, id: &str| rig.core.new_draft(DraftKind::Reply { message_id: id.into() }, "UTC".into()).unwrap();
 
     let before = asked(&rig);
     assert_eq!(reply(&rig, "e1").identity_id, "i2");
@@ -797,7 +798,7 @@ fn a_reply_is_sent_as_the_address_the_mail_came_to_by_recipient_delivery_header_
     let before = asked(&rig);
     assert_eq!(reply(&rig, "e2").identity_id, "i2");
     assert_eq!(asked(&rig), before + 1, "one small request for the delivery headers");
-    let forward = rig.core.new_draft(DraftKind::Forward { message_id: "e2".into() }).unwrap();
+    let forward = rig.core.new_draft(DraftKind::Forward { message_id: "e2".into() }, "UTC".into()).unwrap();
     assert_eq!(forward.identity_id, "i2");
 
     // The sender is the identity, with its own address, not the tagged one.
@@ -818,19 +819,16 @@ fn a_reply_and_a_forward_get_the_signature_of_the_sender_the_reply_goes_out_as()
     rig.sync();
     // The reply goes out as the address the mail was sent to, and its signature is above the
     // quoted original; what the user types goes above the signature.
-    let reply = rig.core.new_draft(DraftKind::Reply { message_id: E1.into() }).unwrap();
+    let reply = rig.core.new_draft(DraftKind::Reply { message_id: E1.into() }, "UTC".into()).unwrap();
     assert_eq!(reply.identity_id, "i2");
-    assert!(
-        reply.body.starts_with("\n\n-- \nTwo sig\n\nMaria Keller <maria@example.test> wrote:\n> Are you free?"),
-        "{}",
-        reply.body
-    );
+    assert!(reply.body.starts_with("\n\n-- \nTwo sig\n\nOn "), "{}", reply.body);
+    assert!(reply.body.contains(" Maria Keller <maria@example.test> wrote:\n> Are you free?"), "{}", reply.body);
     // The forward has it under the text, after the forwarded message.
-    let forward = rig.core.new_draft(DraftKind::Forward { message_id: E1.into() }).unwrap();
+    let forward = rig.core.new_draft(DraftKind::Forward { message_id: E1.into() }, "UTC".into()).unwrap();
     assert!(forward.body.ends_with("\n\n-- \nTwo sig"), "{}", forward.body);
     // A default the user chose is what a message to an unknown address gets.
     rig.core.set_default_identity("i2".into()).unwrap();
-    let blank = rig.core.new_draft(DraftKind::New).unwrap();
+    let blank = rig.core.new_draft(DraftKind::New, "UTC".into()).unwrap();
     assert_eq!((blank.identity_id.as_str(), blank.body.as_str()), ("i2", "\n\n-- \nTwo sig"));
 }
 
@@ -839,7 +837,7 @@ fn changing_the_sender_of_an_open_draft_swaps_a_signature_nobody_touched() {
     let rig = Rig::new();
     rig.server.set_identities(&[("i1", "One", USERNAME, "One sig"), ("i2", "Two", "two@example.test", "Two sig")]);
     rig.sync();
-    let mut draft = rig.core.new_draft(DraftKind::New).unwrap();
+    let mut draft = rig.core.new_draft(DraftKind::New, "UTC".into()).unwrap();
     draft.body = format!("Text{}", draft.body);
     let draft = rig.core.save_draft(draft).unwrap();
     assert_eq!(draft.body, "Text\n\n-- \nOne sig");
@@ -939,6 +937,8 @@ fn a_changed_sender_sends_only_what_changed_and_never_the_html_signature_or_the_
             "New".into(),
         )
         .unwrap();
+    // The text is what the app writes; the HTML signature made elsewhere is left as it is (at
+    // send it is used only while its words are the text's, so a stale one is never sent).
     assert_eq!(
         rig.server.identity_requests()[1]["update"]["i1"],
         serde_json::json!({
@@ -950,6 +950,7 @@ fn a_changed_sender_sends_only_what_changed_and_never_the_html_signature_or_the_
         .save_identity(Some("i1".into()), "Alice Renamed".into(), String::new(), String::new(), String::new())
         .unwrap();
     assert_eq!((cleared.reply_to.as_str(), cleared.signature.as_str()), ("", ""));
+    // Nothing changed: nothing asked.
     assert_eq!(
         rig.server.identity_requests()[2]["update"]["i1"],
         serde_json::json!({ "textSignature": "", "replyTo": null })
@@ -1056,6 +1057,7 @@ fn the_identity_calls_need_an_account() {
                 send_error: None,
                 updated_at: 0,
                 protection: Default::default(),
+                formats: vec![],
             },
             0
         )

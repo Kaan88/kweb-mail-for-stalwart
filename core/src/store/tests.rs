@@ -931,6 +931,7 @@ fn draft(id: &str) -> Draft {
         send_error: None,
         updated_at: 1,
         protection: Default::default(),
+        formats: Vec::new(),
     }
 }
 
@@ -1209,7 +1210,13 @@ fn a_file_is_added_to_the_draft_being_written() {
 #[test]
 fn identities_keep_the_servers_order_and_are_replaced_whole() {
     let st = s();
-    let id = |n: &str| Identity { id: n.into(), name: n.into(), email: format!("{n}@x.org"), signature: "sig".into() };
+    let id = |n: &str| Identity {
+        id: n.into(),
+        name: n.into(),
+        email: format!("{n}@x.org"),
+        signature: "sig".into(),
+        html_signature: String::new(),
+    };
     st.identities_replace(A, &[id("b"), id("a")]).unwrap();
     let got: Vec<String> = st.identities_list(A).unwrap().into_iter().map(|i| i.id).collect();
     assert_eq!(got, ["b", "a"]);
@@ -1349,7 +1356,13 @@ fn sign_out_takes_the_drafts_and_the_directory_with_it() {
     save_new(&st, &draft("d1"), 1).unwrap();
     st.identities_replace(
         A,
-        &[Identity { id: "i".into(), name: String::new(), email: "a@x".into(), signature: String::new() }],
+        &[Identity {
+            id: "i".into(),
+            name: String::new(),
+            email: "a@x".into(),
+            signature: String::new(),
+            html_signature: String::new(),
+        }],
     )
     .unwrap();
     replace(&st, &[card("c1", "C", &["c@x"])]);
@@ -1547,6 +1560,76 @@ fn signing_out_takes_the_calendar_cache_with_it() {
     st.save_account(&account(A)).unwrap();
     assert!(st.calendars_list(A).unwrap().is_empty());
     assert!(st.agenda_list(A, 0, 100).unwrap().is_empty());
+}
+
+#[test]
+fn migration_fifteen_keeps_a_draft_made_before_the_html_quote() {
+    // A database from before the HTML quote (14 migrations) with a draft in it: the draft opens
+    // as it was, with no quote, and an edit writes it back without one.
+    let mut conn = Connection::open_in_memory().unwrap();
+    conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+    assert_eq!(schema::migrate(&mut conn, &schema::MIGRATIONS[..14]).unwrap(), 14);
+    let json = serde_json::to_string(&draft("d1")).unwrap();
+    conn.execute_batch(&format!(
+        "INSERT INTO accounts VALUES ('acc1', 'https://x', 'kaan', 5);
+         INSERT INTO drafts (account_id, id, draft, updated_at) VALUES ('acc1', 'd1', '{json}', 1);"
+    ))
+    .unwrap();
+
+    assert_eq!(schema::migrate(&mut conn, schema::MIGRATIONS).unwrap(), 2, "the quote and the formatting");
+    let st = Store::init(conn).unwrap();
+    let row = st.draft_get(A, "d1").unwrap().expect("the draft is still there");
+    assert_eq!((row.draft.subject.as_str(), row.draft.body.as_str()), ("subject d1", "text"));
+    assert!(row.quote.is_none(), "a draft made before the quote has none");
+    // An edit keeps working, and no quote appears.
+    let mut edited = row.draft.clone();
+    edited.body = "text, edited".into();
+    st.draft_save(A, &edited, 2).unwrap();
+    let row = st.draft_get(A, "d1").unwrap().unwrap();
+    assert_eq!(row.draft.body, "text, edited");
+    assert!(row.quote.is_none());
+    // A draft that has a quote keeps it across an edit.
+    let quote = crate::model::DraftQuote { html: "<p>Hi</p>".into(), plain: "> Hi".into(), inline: Vec::new() };
+    st.draft_insert_quoted(A, &draft("d2"), Some(&quote), None, false).unwrap();
+    st.draft_save(A, &draft("d2"), 3).unwrap();
+    assert_eq!(st.draft_get(A, "d2").unwrap().unwrap().quote, Some(quote));
+}
+
+#[test]
+fn migration_sixteen_keeps_a_draft_made_before_formatting() {
+    // A database from before rich-text compose (15 migrations) with a draft in it: the draft opens
+    // as it was, with no formatting, and an edit writes it back without one.
+    let mut conn = Connection::open_in_memory().unwrap();
+    conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+    assert_eq!(schema::migrate(&mut conn, &schema::MIGRATIONS[..15]).unwrap(), 15);
+    let json = serde_json::to_string(&draft("d1")).unwrap();
+    conn.execute_batch(&format!(
+        "INSERT INTO accounts VALUES ('acc1', 'https://x', 'kaan', 5);
+         INSERT INTO drafts (account_id, id, draft, updated_at) VALUES ('acc1', 'd1', '{json}', 1);"
+    ))
+    .unwrap();
+
+    assert_eq!(schema::migrate(&mut conn, schema::MIGRATIONS).unwrap(), 1);
+    let st = Store::init(conn).unwrap();
+    let row = st.draft_get(A, "d1").unwrap().expect("the draft is still there");
+    assert_eq!((row.draft.subject.as_str(), row.draft.body.as_str()), ("subject d1", "text"));
+    assert!(row.draft.formats.is_empty(), "a draft made before formatting has none");
+    // An edit keeps working, and no formatting appears.
+    let mut edited = row.draft.clone();
+    edited.body = "text, edited".into();
+    st.draft_save(A, &edited, 2).unwrap();
+    let row = st.draft_get(A, "d1").unwrap().unwrap();
+    assert_eq!(row.draft.body, "text, edited");
+    assert!(row.draft.formats.is_empty());
+    // A draft with formatting keeps it across an edit, and a copy on the server is made from it.
+    let mut bold = draft("d2");
+    bold.body = "Hi bold".into();
+    bold.formats = vec![crate::model::TextFormat { start: 3, end: 7, kind: crate::model::FormatKind::Bold }];
+    st.draft_insert(A, &bold, None, true).unwrap();
+    let due = st.drafts_to_save(A).unwrap();
+    assert_eq!(due.iter().find(|r| r.draft.id == "d2").expect("due").draft.formats, bold.formats);
+    st.draft_save(A, &bold, 3).unwrap();
+    assert_eq!(st.draft_get(A, "d2").unwrap().unwrap().draft.formats, bold.formats);
 }
 
 #[test]

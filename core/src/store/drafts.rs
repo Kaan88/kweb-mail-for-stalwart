@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use super::Store;
 use crate::{
-    model::{Address, Attachment, Draft, Identity, PendingSend},
+    model::{Address, Attachment, Draft, DraftQuote, Identity, PendingSend},
     Error, Result,
 };
 
@@ -72,6 +72,9 @@ pub struct Threading {
 pub struct DraftRow {
     /// `server_id` and `send_error` are the columns' values.
     pub draft: Draft,
+    /// What the HTML version quotes of the original, when it is a reply or a forward of a message
+    /// that had HTML (see [`crate::model::DraftQuote`]).
+    pub quote: Option<DraftQuote>,
     pub state: DraftState,
     pub send_at: Option<i64>,
     /// The server copy is not current.
@@ -86,10 +89,20 @@ pub struct DraftRow {
     pub protected: bool,
 }
 
-const COLUMNS: &str = "draft, server_id, send_error, state, send_at, dirty, discarded, rev, threading, raw IS NOT NULL";
+const COLUMNS: &str =
+    "draft, server_id, send_error, state, send_at, dirty, discarded, rev, threading, raw IS NOT NULL, quote, formats";
 
 fn json_error(e: serde_json::Error) -> Error {
     Error::store(e.to_string())
+}
+
+/// The draft's formatting as the column keeps it: `None` when there is none, so a draft without
+/// formatting is stored as it always was.
+fn formats_json(draft: &Draft) -> Result<Option<String>> {
+    if draft.formats.is_empty() {
+        return Ok(None);
+    }
+    serde_json::to_string(&draft.formats).map(Some).map_err(json_error)
 }
 
 /// An unreadable row (written by another version of the app) is skipped: `None`.
@@ -99,8 +112,14 @@ fn from_row(r: &Row) -> rusqlite::Result<Option<DraftRow>> {
     draft.server_id = r.get(1)?;
     draft.send_error = r.get(2)?;
     let threading: Option<String> = r.get(8)?;
+    let quote: Option<String> = r.get(10)?;
+    let formats: Option<String> = r.get(11)?;
+    // The text's formatting lives beside the draft (the record itself does not carry it); a row
+    // written before formatting, or with an unreadable value, is the plain draft it was.
+    draft.formats = formats.and_then(|f| serde_json::from_str(&f).ok()).unwrap_or_default();
     Ok(Some(DraftRow {
         draft,
+        quote: quote.and_then(|q| serde_json::from_str(&q).ok()),
         state: DraftState::from_column(&r.get::<_, String>(3)?),
         send_at: r.get(4)?,
         dirty: r.get(5)?,
@@ -157,12 +176,13 @@ fn write_user_draft(c: &Connection, account_id: &str, draft: &Draft, now: i64, w
         Some(new) => new.map(str::to_string),
         None => existing.as_ref().and_then(|row| row.draft.send_error.clone()),
     };
+    let formats = formats_json(&stored)?;
     c.execute(
-        "INSERT INTO drafts (account_id, id, draft, send_error, updated_at, state, send_at, dirty, rev)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, 1)
+        "INSERT INTO drafts (account_id, id, draft, send_error, updated_at, state, send_at, dirty, rev, formats)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, 1, ?8)
          ON CONFLICT(account_id, id) DO UPDATE SET draft = ?3, send_error = ?4, updated_at = ?5, state = ?6,
-             send_at = ?7, dirty = 1, rev = rev + 1, raw = NULL",
-        params![account_id, draft.id, json, error, now, w.state.column(), w.send_at],
+             send_at = ?7, dirty = 1, rev = rev + 1, raw = NULL, formats = ?8",
+        params![account_id, draft.id, json, error, now, w.state.column(), w.send_at, formats],
     )?;
     Ok(())
 }
@@ -177,13 +197,38 @@ impl Store {
         threading: Option<&Threading>,
         dirty: bool,
     ) -> Result<()> {
+        self.draft_insert_quoted(account_id, draft, None, threading, dirty)
+    }
+
+    /// Like [`Store::draft_insert`], for a reply or a forward whose HTML version quotes the
+    /// original: `quote` is what it keeps of it. An edit never changes it.
+    pub fn draft_insert_quoted(
+        &self,
+        account_id: &str,
+        draft: &Draft,
+        quote: Option<&DraftQuote>,
+        threading: Option<&Threading>,
+        dirty: bool,
+    ) -> Result<()> {
         let json = serde_json::to_string(draft).map_err(json_error)?;
+        let quote = quote.map(serde_json::to_string).transpose().map_err(json_error)?;
         let threading = threading.map(serde_json::to_string).transpose().map_err(json_error)?;
+        let formats = formats_json(draft)?;
         self.write(|c| {
             c.execute(
-                "INSERT INTO drafts (account_id, id, draft, server_id, updated_at, dirty, threading)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![account_id, draft.id, json, draft.server_id, draft.updated_at, dirty, threading],
+                "INSERT INTO drafts (account_id, id, draft, quote, server_id, updated_at, dirty, threading, formats)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    account_id,
+                    draft.id,
+                    json,
+                    quote,
+                    draft.server_id,
+                    draft.updated_at,
+                    dirty,
+                    threading,
+                    formats
+                ],
             )?;
             Ok(())
         })
@@ -456,6 +501,16 @@ impl Store {
         })
     }
 
+    /// Replaces what the draft quotes of the original (see [`DraftQuote`]), after a copy was made
+    /// without pictures the server no longer had.
+    pub fn draft_set_quote(&self, account_id: &str, id: &str, quote: Option<&DraftQuote>) -> Result<()> {
+        let json = quote.map(serde_json::to_string).transpose().map_err(json_error)?;
+        self.write(|c| {
+            c.execute("UPDATE drafts SET quote = ?3 WHERE account_id = ?1 AND id = ?2", params![account_id, id, json])?;
+            Ok(())
+        })
+    }
+
     pub fn draft_set_threading(&self, account_id: &str, id: &str, threading: &Threading) -> Result<()> {
         let json = serde_json::to_string(threading).map_err(json_error)?;
         self.write(|c| {
@@ -698,6 +753,7 @@ mod tests {
             send_error: None,
             updated_at: 1,
             protection: Default::default(),
+            formats: Vec::new(),
         }
     }
 

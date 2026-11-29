@@ -180,6 +180,11 @@ pub struct Identity {
     pub email: String,
     /// Plain-text signature; empty when there is none.
     pub signature: String,
+    /// The signature in HTML as the server holds it; empty when it has only the text one (or
+    /// none). It is drawn only while the draft's plain signature is still `signature`.
+    #[serde(default)]
+    #[uniffi(default = "")]
+    pub html_signature: String,
 }
 
 /// What a new draft starts from.
@@ -197,9 +202,30 @@ pub enum DraftKind {
     Existing { message_id: String },
 }
 
+/// How a stretch of the user's own text is drawn in the HTML part of a message.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, uniffi::Enum)]
+pub enum FormatKind {
+    Bold,
+    Italic,
+    Underline,
+    /// A link; only http, https and mailto are ever drawn (see `compose::html`).
+    Link {
+        url: String,
+    },
+}
+
+/// A stretch of [`Draft::body`] drawn with [`FormatKind`] in the HTML part. `start` and `end`
+/// are UTF-16 code units, as Kotlin strings count them.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, uniffi::Record)]
+pub struct TextFormat {
+    pub start: u32,
+    pub end: u32,
+    pub kind: FormatKind,
+}
+
 /// A message being written. It lives in the cache from the first keystroke, so nothing typed
 /// is lost offline or when the app is killed; the core keeps a copy in Drafts on the server.
-/// The text is plain text: this version writes no HTML.
+/// The text is plain text: its formatting is in [`Draft::formats`].
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, uniffi::Record)]
 pub struct Draft {
     /// Made by the core; stays the same for the life of the draft.
@@ -226,6 +252,23 @@ pub struct Draft {
     /// feature is on). Drafts written before this existed have neither.
     #[serde(default)]
     pub protection: Protection,
+    /// How the user's own text is drawn in the HTML part. Kept in the row beside the draft (the
+    /// column of migration 16), not in its JSON: empty for a draft written before formatting.
+    #[serde(skip)]
+    #[uniffi(default = [])]
+    pub formats: Vec<TextFormat>,
+}
+
+/// What a reply or a forward keeps of the original for its HTML part. Kept beside the draft, not
+/// in it: the app never edits it, and it is not part of the draft's record.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct DraftQuote {
+    /// The original's HTML as it can be quoted (see `compose::clean`).
+    pub html: String,
+    /// The plain quote exactly as it was made, so a send can tell whether the user left it.
+    pub plain: String,
+    /// The original's inline pictures, which its HTML shows by their Content-ID.
+    pub inline: Vec<Attachment>,
 }
 
 /// What the user asked for on one message: signed, encrypted, or both.

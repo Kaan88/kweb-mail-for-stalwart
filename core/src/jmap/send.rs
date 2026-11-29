@@ -16,7 +16,7 @@ use super::{
     Connection, MAIL_CAPABILITY,
 };
 use crate::{
-    model::{Address, Draft, Identity, Quota},
+    model::{Address, Attachment, Draft, DraftQuote, Identity, Quota},
     Error, Result,
 };
 
@@ -26,6 +26,13 @@ const QUOTA_CAPABILITY: &str = "urn:ietf:params:jmap:quota";
 
 /// The id a request gives the one object it creates.
 pub(super) const CREATE_ID: &str = "new";
+
+/// A draft's copy on the server as it was made: its id, and the quote the copy carries (the
+/// pictures of the original the server still had).
+pub struct SavedCopy {
+    pub id: String,
+    pub quote: Option<DraftQuote>,
+}
 
 /// What the server says about the copy of a message it holds.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -124,7 +131,7 @@ impl Connection {
     pub async fn identities(&self) -> Result<Vec<Identity>> {
         let args = json!({
             "accountId": self.account_for(SUBMISSION_CAPABILITY),
-            "properties": ["name", "email", "textSignature"],
+            "properties": ["name", "email", "textSignature", "htmlSignature"],
         });
         let responses = self.call(&[SUBMISSION_CAPABILITY], &[("Identity/get", args)]).await?;
         let mut list = identities_from(response(&responses, "Identity/get")?);
@@ -189,22 +196,51 @@ impl Connection {
 
     /// Makes the server's copy of a draft in the Drafts mailbox and, in the same request,
     /// destroys the copy it replaces. `in_reply_to` and `references` are the Message-IDs of a
-    /// message that answers another. Returns the id of the new copy.
+    /// message that answers another. `quote` is what its HTML version quotes of the original (see
+    /// [`DraftQuote`]). Returns the copy as it was made: when a picture the quote shows is gone
+    /// from the server (the original was emptied from Trash), the quote is made once more without
+    /// its pictures rather than the draft being refused; a file that is gone is refused as before.
     pub async fn save_draft_copy(
         &self,
         draft: &Draft,
+        quote: Option<&DraftQuote>,
         from: Option<&Identity>,
         (in_reply_to, references): (&[String], &[String]),
         drafts_id: &str,
         replaces: Option<&str>,
-    ) -> Result<String> {
-        let email = draft_json(draft, from, (in_reply_to, references), drafts_id);
-        let mut args = json!({ "accountId": self.account_id, "create": { CREATE_ID: email } });
-        if let Some(old) = replaces {
-            args["destroy"] = json!([old]);
+    ) -> Result<SavedCopy> {
+        let mut quote = quote.cloned();
+        // At most two: the copy as asked for, then the same without the pictures.
+        for _ in 0..2 {
+            let email = draft_json(draft, quote.as_ref(), from, (in_reply_to, references), drafts_id);
+            let mut args = json!({ "accountId": self.account_id, "create": { CREATE_ID: email } });
+            if let Some(old) = replaces {
+                args["destroy"] = json!([old]);
+            }
+            let responses = self.call(&[MAIL_CAPABILITY], &[("Email/set", args)]).await?;
+            let set = response(&responses, "Email/set")?;
+            if let Some(id) = set["created"][CREATE_ID]["id"].as_str() {
+                return Ok(SavedCopy { id: id.to_string(), quote });
+            }
+            let picture_gone =
+                not_created_kind(set) == Some("blobNotFound") && quote.as_ref().is_some_and(|q| !q.inline.is_empty());
+            match quote.as_mut().filter(|_| picture_gone) {
+                Some(q) => {
+                    *q = DraftQuote {
+                        html: crate::compose::clean::clean(&q.html, &[]),
+                        inline: Vec::new(),
+                        ..q.clone()
+                    };
+                }
+                None => {
+                    return Err(match set["notCreated"].get(CREATE_ID) {
+                        Some(e) => set_error(e),
+                        None => Error::temporary("the server's answer does not say whether it was created"),
+                    })
+                }
+            }
         }
-        let responses = self.call(&[MAIL_CAPABILITY], &[("Email/set", args)]).await?;
-        created_id(response(&responses, "Email/set")?)
+        unreachable!("the second try has no pictures to lose")
     }
 
     /// Removes a message for good. One the server no longer has is as good as removed.
@@ -557,6 +593,7 @@ fn identities_from(get: &Value) -> Vec<Identity> {
             name: plain_name(&text(&i["name"]), &email),
             email,
             signature: text(&i["textSignature"]),
+            html_signature: text(&i["htmlSignature"]),
         })
     };
     get["list"].as_array().into_iter().flatten().filter_map(one).collect()
@@ -586,18 +623,43 @@ fn address_json(a: &Address) -> Value {
 }
 
 /// The `Email` object that makes the server's copy of a draft: in Drafts, marked `$draft` and
-/// `$seen`, a plain-text body, the files by their blobs. The server writes the headers.
+/// `$seen`, the text and its HTML alternative, the files by their blobs. The server writes the
+/// headers. A protected message never comes here (its finished bytes are imported as they are).
 fn draft_json(
     draft: &Draft,
+    quote: Option<&DraftQuote>,
     from: Option<&Identity>,
     (in_reply_to, references): (&[String], &[String]),
     drafts_id: &str,
 ) -> Value {
+    // The original's own HTML stands in the quote only while the plain quote is unchanged.
+    let quote =
+        quote.filter(|q| !q.html.trim().is_empty() && crate::compose::html::quote_stands(&draft.body, &q.plain));
+    let pictures: &[Attachment] = quote.map_or(&[], |q| q.inline.as_slice());
+    // An HTML signature is drawn only while it says the text's words; one too large or too deep
+    // to look at is not used at all (the text signature is drawn instead).
+    let signature = from.and_then(|i| {
+        (!i.html_signature.trim().is_empty()
+            && !i.signature.trim().is_empty()
+            && crate::compose::clean::quotable(&i.html_signature))
+        .then(|| crate::compose::html::Signature { plain: &i.signature, html: &i.html_signature })
+    });
+    let html = crate::compose::html::body_html_with(
+        &draft.body,
+        crate::compose::html::Extras {
+            quote: quote.map(|q| crate::compose::html::Quote { plain: &q.plain, html: &q.html }),
+            signature,
+            formats: &draft.formats,
+        },
+    );
+    // The plain part shows the address of a link the user put over other words; the draft's own
+    // text is not changed by it.
+    let text = crate::compose::html::plain_with_links(&draft.body, &draft.formats, quote.map(|q| q.plain.as_str()));
     let mut email = json!({
         "mailboxIds": { drafts_id: true },
         "keywords": { "$draft": true, "$seen": true },
         "subject": draft.subject,
-        "bodyValues": { "text": { "value": draft.body } },
+        "bodyValues": { "text": { "value": text }, "html": { "value": html } },
     });
     if let Some(identity) = from {
         email["from"] = json!([address_json(&Address { name: identity.name.clone(), email: identity.email.clone() })]);
@@ -613,9 +675,28 @@ fn draft_json(
     if !references.is_empty() {
         email["references"] = json!(references);
     }
+    // Gmail needs both versions to fold the quoted history behind its "..." button: the text,
+    // and the HTML with the pictures it shows in a related part of its own.
     let text = json!({ "partId": "text", "type": "text/plain" });
+    let html = json!({ "partId": "html", "type": "text/html" });
+    let html = if pictures.is_empty() {
+        html
+    } else {
+        let pictures = pictures.iter().map(|a| {
+            let mut part = json!({ "blobId": a.blob_id, "type": a.mime_type, "disposition": "inline" });
+            if let Some(cid) = &a.content_id {
+                part["cid"] = json!(cid);
+            }
+            if !a.name.is_empty() {
+                part["name"] = json!(a.name);
+            }
+            part
+        });
+        json!({ "type": "multipart/related", "subParts": std::iter::once(html).chain(pictures).collect::<Vec<_>>() })
+    };
+    let content = json!({ "type": "multipart/alternative", "subParts": [text, html] });
     email["bodyStructure"] = if draft.attachments.is_empty() {
-        text
+        content
     } else {
         let files = draft.attachments.iter().map(|a| {
             let mut part = json!({ "blobId": a.blob_id, "type": a.mime_type, "disposition": "attachment" });
@@ -624,7 +705,7 @@ fn draft_json(
             }
             part
         });
-        json!({ "type": "multipart/mixed", "subParts": std::iter::once(text).chain(files).collect::<Vec<_>>() })
+        json!({ "type": "multipart/mixed", "subParts": std::iter::once(content).chain(files).collect::<Vec<_>>() })
     };
     email
 }
@@ -688,16 +769,23 @@ mod tests {
             send_error: None,
             updated_at: 0,
             protection: Default::default(),
+            formats: Vec::new(),
         }
     }
 
     fn ident() -> Identity {
-        Identity { id: "i1".into(), name: "Me".into(), email: "me@x.org".into(), signature: String::new() }
+        Identity {
+            id: "i1".into(),
+            name: "Me".into(),
+            email: "me@x.org".into(),
+            signature: String::new(),
+            html_signature: String::new(),
+        }
     }
 
     #[test]
-    fn a_draft_is_made_in_drafts_with_a_text_body() {
-        let email = draft_json(&draft(), Some(&ident()), (&[], &[]), "mb4");
+    fn a_draft_is_made_in_drafts_with_text_and_html() {
+        let email = draft_json(&draft(), None, Some(&ident()), (&[], &[]), "mb4");
         assert_eq!(email["mailboxIds"], json!({ "mb4": true }));
         assert_eq!(email["keywords"], json!({ "$draft": true, "$seen": true }));
         assert_eq!(email["from"], json!([{ "name": "Me", "email": "me@x.org" }]));
@@ -705,7 +793,15 @@ mod tests {
         assert_eq!(email["bcc"], json!([{ "email": "hid@x.org" }]));
         assert_eq!(email["subject"], "Hello");
         assert_eq!(email["bodyValues"]["text"]["value"], "Text\n");
-        assert_eq!(email["bodyStructure"], json!({ "partId": "text", "type": "text/plain" }));
+        // Gmail's own markup, so its "..." folds the quoted history.
+        assert_eq!(email["bodyValues"]["html"]["value"], "<div dir=\"ltr\">Text</div>");
+        assert_eq!(
+            email["bodyStructure"],
+            json!({ "type": "multipart/alternative", "subParts": [
+                { "partId": "text", "type": "text/plain" },
+                { "partId": "html", "type": "text/html" },
+            ]})
+        );
         // Nothing that is empty is sent.
         for key in ["cc", "inReplyTo", "references"] {
             assert!(email.get(key).is_none(), "{key}");
@@ -734,17 +830,90 @@ mod tests {
             },
         ];
         let (in_reply_to, references) = (vec!["m1@x".to_string()], vec!["m0@x".to_string(), "m1@x".to_string()]);
-        let email = draft_json(&d, None, (&in_reply_to, &references), "mb4");
+        let email = draft_json(&d, None, None, (&in_reply_to, &references), "mb4");
         assert!(email.get("from").is_none());
         assert_eq!(email["inReplyTo"], json!(["m1@x"]));
         assert_eq!(email["references"], json!(["m0@x", "m1@x"]));
+        assert_eq!(email["bodyValues"]["text"]["value"], "Text\n");
+        assert_eq!(email["bodyValues"]["html"]["value"], "<div dir=\"ltr\">Text</div>");
         assert_eq!(
             email["bodyStructure"],
             json!({ "type": "multipart/mixed", "subParts": [
-                { "partId": "text", "type": "text/plain" },
+                { "type": "multipart/alternative", "subParts": [
+                    { "partId": "text", "type": "text/plain" },
+                    { "partId": "html", "type": "text/html" },
+                ]},
                 { "blobId": "b1", "type": "application/pdf", "disposition": "attachment", "name": "a.pdf" },
                 { "blobId": "b2", "type": "image/png", "disposition": "attachment" },
             ]})
+        );
+    }
+
+    #[test]
+    fn an_html_signature_too_deep_or_too_large_is_drawn_as_text() {
+        let mut who = ident();
+        who.signature = "Me\nAcme".into();
+        who.html_signature = "<div>".repeat(100_000);
+        let d = Draft { body: "Hi\n\n-- \nMe\nAcme".into(), ..draft() };
+        let start = std::time::Instant::now();
+        let email = draft_json(&d, None, Some(&who), (&[], &[]), "mb4");
+        assert!(start.elapsed() < std::time::Duration::from_secs(1), "{:?}", start.elapsed());
+        let html = email["bodyValues"]["html"]["value"].as_str().unwrap_or_default().to_string();
+        assert!(!html.contains("<div><div>"), "{html:.120}");
+        assert!(html.contains("Me<br>Acme"), "{html}");
+        // A small one is used as it is.
+        let mut who = ident();
+        who.signature = "Me\nAcme".into();
+        who.html_signature = "<b>Me</b><br>Acme".into();
+        let email = draft_json(&d, None, Some(&who), (&[], &[]), "mb4");
+        let html = email["bodyValues"]["html"]["value"].as_str().unwrap_or_default().to_string();
+        assert!(html.contains("<b>Me</b><br>Acme"), "{html}");
+    }
+
+    #[test]
+    fn the_pictures_of_a_quote_sit_in_a_related_part_around_the_html_as_gmail_writes_them() {
+        let mut d = draft();
+        let quote = DraftQuote {
+            html: "<p>Hi</p><img src=\"cid:c\">".into(),
+            plain: "\n\nOn Fri, Jan 2, 2026 at 3:03 AM Ann <ann@x.org> wrote:\n> Hi".into(),
+            inline: vec![Attachment {
+                blob_id: "p1".into(),
+                name: "logo.png".into(),
+                mime_type: "image/png".into(),
+                size: 3,
+                content_id: Some("c".into()),
+                is_inline: true,
+            }],
+        };
+        d.body = format!("Thanks{}", quote.plain);
+        d.attachments = vec![Attachment {
+            blob_id: "b1".into(),
+            name: "a.pdf".into(),
+            mime_type: "application/pdf".into(),
+            size: 3,
+            content_id: None,
+            is_inline: false,
+        }];
+        let email = draft_json(&d, Some(&quote), Some(&ident()), (&[], &[]), "mb4");
+        assert_eq!(
+            email["bodyStructure"],
+            json!({ "type": "multipart/mixed", "subParts": [
+                { "type": "multipart/alternative", "subParts": [
+                    { "partId": "text", "type": "text/plain" },
+                    { "type": "multipart/related", "subParts": [
+                        { "partId": "html", "type": "text/html" },
+                        { "blobId": "p1", "type": "image/png", "disposition": "inline", "cid": "c", "name": "logo.png" },
+                    ]},
+                ]},
+                { "blobId": "b1", "type": "application/pdf", "disposition": "attachment", "name": "a.pdf" },
+            ]})
+        );
+        // The pictures travel only while the plain quote they were made against still stands.
+        let changed = Draft { body: format!("Mine{}> my words", quote.plain.trim_end_matches("> Hi")), ..d.clone() };
+        let email = draft_json(&changed, Some(&quote), Some(&ident()), (&[], &[]), "mb4");
+        assert_eq!(
+            email["bodyStructure"]["subParts"][0]["subParts"][1],
+            json!({ "partId": "html", "type": "text/html" })
         );
     }
 
@@ -802,13 +971,14 @@ mod tests {
     #[test]
     fn identities_need_an_id_and_an_address() {
         let get = json!({ "list": [
-            { "id": "i1", "name": "Me", "email": "me@x.org", "textSignature": "Bye" },
+            { "id": "i1", "name": "Me", "email": "me@x.org", "textSignature": "Bye", "htmlSignature": "<b>Bye</b>" },
             { "id": "i2", "email": "alias@x.org" },
             { "id": "i3", "name": "No address" },
         ]});
         let got = identities_from(&get);
         assert_eq!(got.len(), 2);
         assert_eq!((got[0].signature.as_str(), got[1].name.as_str()), ("Bye", ""));
+        assert_eq!((got[0].html_signature.as_str(), got[1].html_signature.as_str()), ("<b>Bye</b>", ""));
     }
 
     #[test]
@@ -827,6 +997,7 @@ mod tests {
             name: String::new(),
             email: e.into(),
             signature: String::new(),
+            html_signature: String::new(),
         };
         let mut list = vec![id("g", "team@x.org"), id("a", "alias@x.org"), id("m", "Me@x.org")];
         own_address_first(&mut list, "me@x.org");

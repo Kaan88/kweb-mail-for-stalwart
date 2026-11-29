@@ -303,7 +303,7 @@ fn send(core: &Core, to: String, subject: String, text: String, sign: bool, encr
     if core.identities().map_err(|x| x.to_string())?.is_empty() {
         core.check_once(kweb_core::ffi::Shade::Unknown).map_err(|x| x.to_string())?;
     }
-    let mut draft = core.new_draft(DraftKind::New).map_err(|x| x.to_string())?;
+    let mut draft = core.new_draft(DraftKind::New, "UTC".into()).map_err(|x| x.to_string())?;
     draft.to = vec![Address { name: String::new(), email: to.trim().to_string() }];
     draft.subject = subject;
     draft.body = text;

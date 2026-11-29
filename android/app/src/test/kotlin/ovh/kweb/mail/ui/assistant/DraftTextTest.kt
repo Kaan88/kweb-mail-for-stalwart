@@ -26,6 +26,12 @@ class DraftTextTest {
     @Test fun aForwardStopsAtItsHeader() =
         assertEquals("FYI", own("FYI\n\n---------- Forwarded message ----------\nFrom: Ann <ann@x.org>\n\nbody"))
 
+    @Test fun aForwardWithGmailsNineDashesAlsoStops() =
+        assertEquals("FYI", own("FYI\n\n---------- Forwarded message ---------\nFrom: Ann <ann@x.org>\n\nbody"))
+
+    @Test fun gmailsOwnAttributionEndsTheOwnText() =
+        assertEquals("Ok", own("Ok\n\nOn Tue, Nov 25, 2026 at 10:30 PM Ann <ann@x.org> wrote:\n> hi"))
+
     @Test fun aLineEndingInWroteWithoutAQuoteIsOwnText() = assertEquals("He wrote:", own("He wrote:"))
 
     @Test fun aWroteLineFollowedByAQuoteLineWithTrailingBlanks() = assertEquals("Ok", own("Ok\nAnn wrote:  \n> hi"))

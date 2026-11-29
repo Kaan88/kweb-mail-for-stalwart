@@ -35,6 +35,7 @@ import uniffi.kweb_core.Draft
 import uniffi.kweb_core.Identity
 import uniffi.kweb_core.Protection
 import uniffi.kweb_core.SendCheck
+import uniffi.kweb_core.TextFormat
 import uniffi.kweb_core.Exception as CoreException
 
 /** The three recipient fields. */
@@ -62,6 +63,8 @@ data class ComposeState(
     val ccBccOpen: Boolean = false,
     val subject: String = "",
     val body: String = "",
+    /** How the user's own text is drawn in the HTML part (Bold, Italic, Underline, Link). */
+    val formats: List<TextFormat> = emptyList(),
     val attachments: List<Attachment> = emptyList(),
     /** Names of the files being copied and uploaded. */
     val attaching: List<String> = emptyList(),
@@ -150,6 +153,7 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
     /** Keeps saves, uploads and the send from running into each other on the same draft. */
     private val lock = Mutex()
     private var started = false
+    @Volatile
     private var done = false
 
     /**
@@ -178,6 +182,7 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
     /** What was last written to the core. */
     private var saved: Draft? = null
     private var saveJob: Job? = null
+    private var senderJob: Job? = null
     private var suggestJob: Job? = null
     private var suggestSeq = 0
 
@@ -248,6 +253,7 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
                 ccBccOpen = draft.cc.isNotEmpty() || draft.bcc.isNotEmpty(),
                 subject = draft.subject,
                 body = draft.body,
+                formats = draft.formats,
                 attachments = draft.attachments,
                 protection = draft.protection,
                 canProtect = canProtect,
@@ -268,10 +274,102 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
 
     fun setSubject(value: String) = edit { it.copy(subject = value) }
 
-    fun setBody(value: String) = edit { it.copy(body = value) }
+    /** The text changed: its formats move with it (a typed word at the end of a bold run stays bold). */
+    fun setBody(value: String, change: FormatRules.Edit? = null) = edit {
+        val moved = change ?: FormatRules.change(it.body, value)
+        it.copy(body = value, formats = FormatRules.applyEdits(it.formats, listOf(moved), value.length))
+    }
 
+    /** The formats after a toolbar button, already worked out by [FormatRules]. */
+    fun setFormats(formats: List<TextFormat>) = edit { it.copy(formats = FormatRules.normalize(formats)) }
+
+    /** The text and its formats together, for a list toggle that changed both. */
+    fun setBodyAndFormats(body: String, formats: List<TextFormat>) =
+        edit { it.copy(body = body, formats = FormatRules.normalize(formats)) }
+
+    /**
+     * Another sender: the core puts the new sender's signature in place of the old one (when the
+     * user left it as it was) and stores the draft, and the screen shows what it returned, so the
+     * text on screen, in the cache and in the sent mail is one. Typing while the core works is not
+     * lost: the change is made again on the newer text.
+     *
+     * What is sent is always what the screen shows: a change the screen did not take is never
+     * kept. When the core refuses, or the user kept typing through every try, the sender stays as
+     * it was and the screen says so; the next save writes the screen's draft over what the core
+     * stored (and a stored new sender whose signature the screen never showed finds nothing to
+     * swap back, so the text is kept as shown).
+     */
     fun setIdentity(id: String) {
-        edit { it.copy(identityId = id) }
+        if (!state.ready || done || state.sending) return
+        if (id == state.identityId) {
+            // Back to the sender on screen before a change to another one was taken: that change is dropped,
+            // and what it may have stored is written over by the screen's draft.
+            if (senderJob?.isActive == true) {
+                senderJob?.cancel()
+                saved = null
+                scheduleSave()
+            }
+            return
+        }
+        senderJob?.cancel()
+        // The core stores a draft the screen may not take: what was written last is then no longer
+        // what the cache holds, so the next save writes the screen's draft whatever it is.
+        saved = null
+        senderJob = viewModelScope.launch {
+            repeat(SENDER_TRIES) {
+                val result = withContext(Dispatchers.IO) {
+                    try {
+                        lock.withLock {
+                            // Assembled under the lock, so no save that went before holds newer text, and
+                            // nothing is stored once the screen is closing or sending.
+                            val before = state
+                            val draft = assemble(before)
+                            if (draft == null || done || before.sending) {
+                                null
+                            } else {
+                                before to acct.core.changeSender(withBookkeeping(draft), id).also { base = it }
+                            }
+                        }
+                    } catch (e: CoreException) {
+                        Log.w(Background.TAG, "changing the sender failed", e)
+                        null
+                    }
+                }
+                // Whatever happens now, what the core stored is not taken unless the text is unchanged.
+                saved = null
+                val (before, changed) = result ?: run {
+                    senderNotChanged()
+                    return@launch
+                }
+                if (done || state.sending) return@launch
+                if (state.body == before.body && state.formats == before.formats && state.identityId == before.identityId) {
+                    update {
+                        it.copy(
+                            identityId = id, body = changed.body, formats = changed.formats,
+                            savedAtMillis = System.currentTimeMillis(), saveFailed = false, error = null, canLeaveAnyway = false,
+                        )
+                    }
+                    // A save that ran between the core's answer and this point replaced `base`: it wrote the
+                    // older draft, so nothing is known to be stored and the next save writes the screen's.
+                    saved = if (base === changed) assemble() else null
+                    senderChanged(id)
+                    return@launch
+                }
+            }
+            senderNotChanged()
+        }
+    }
+
+    /** The sender could not be changed as the screen shows it: it stays, and the next save writes the screen's draft. */
+    private fun senderNotChanged() {
+        if (done || state.sending) return
+        val text = getApplication<Application>().getString(R.string.compose_sender_failed)
+        update { it.copy(error = text) }
+        scheduleSave()
+    }
+
+    /** Sign and Encrypt follow the sender: one without a private key can do neither. */
+    private fun senderChanged(id: String) {
         viewModelScope.launch {
             val can = withContext(Dispatchers.IO) { canProtect(state.identities, id) }
             // A sender without a private key cannot sign or encrypt: both switches go off, so nothing is asked of it.
@@ -516,12 +614,11 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
     }
 
     /** The draft as the screen shows it, on top of the core's own fields. */
-    private fun assemble(): Draft? {
+    private fun assemble(s: ComposeState = state): Draft? {
         val b = base ?: return null
-        val s = state
         return b.copy(
             identityId = s.identityId, to = s.to, cc = s.cc, bcc = s.bcc, subject = s.subject, body = s.body,
-            attachments = s.attachments, protection = s.protection,
+            formats = s.formats, attachments = s.attachments, protection = s.protection,
         )
     }
 
@@ -887,6 +984,9 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
 
     companion object {
         private const val SUGGESTIONS = 6
+
+        /** How often a sender change is made again on newer text before the sender is changed alone. */
+        private const val SENDER_TRIES = 5
         private val lastSaveScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     }
 }

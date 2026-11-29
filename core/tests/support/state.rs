@@ -563,6 +563,8 @@ pub struct MailView {
     pub bcc: Vec<(String, String)>,
     pub subject: String,
     pub text: Option<String>,
+    /// The HTML version the client sent, as the server stored it.
+    pub html: Option<String>,
     pub in_reply_to: Vec<String>,
     pub references: Vec<String>,
     /// Sorted.
@@ -571,6 +573,8 @@ pub struct MailView {
     pub roles: Vec<String>,
     /// `(name, type, bytes)`.
     pub files: Vec<(String, String, Vec<u8>)>,
+    /// The parts the HTML shows: `(Content-ID, type, bytes)`.
+    pub inline_files: Vec<(String, String, Vec<u8>)>,
 }
 
 fn set_of(ids: &[&str]) -> BTreeSet<String> {
@@ -773,11 +777,23 @@ impl Mail {
             bcc: e.bcc.clone(),
             subject: e.subject.clone(),
             text: e.text.clone(),
+            html: e.html.clone(),
             in_reply_to: e.in_reply_to.clone(),
             references: e.references.clone(),
             keywords: e.keywords.iter().cloned().collect(),
             roles,
-            files: e.attachments.iter().map(|a| (a.name.clone(), a.mime_type.clone(), a.bytes.clone())).collect(),
+            files: e
+                .attachments
+                .iter()
+                .filter(|a| !a.inline)
+                .map(|a| (a.name.clone(), a.mime_type.clone(), a.bytes.clone()))
+                .collect(),
+            inline_files: e
+                .attachments
+                .iter()
+                .filter(|a| a.inline)
+                .map(|a| (a.cid.clone().unwrap_or_default(), a.mime_type.clone(), a.bytes.clone()))
+                .collect(),
         })
     }
 
@@ -1738,8 +1754,8 @@ impl Mail {
                     blob_id: blob_id.to_string(),
                     name: part["name"].as_str().unwrap_or_default().to_string(),
                     mime_type: mime.to_string(),
-                    cid: None,
-                    inline: false,
+                    cid: part["cid"].as_str().map(str::to_string),
+                    inline: part["disposition"].as_str() == Some("inline"),
                     bytes,
                 });
             } else if let Some(value) = part["partId"].as_str().and_then(|p| values[p]["value"].as_str()) {

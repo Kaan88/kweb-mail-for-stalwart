@@ -51,6 +51,11 @@ cbc = { version = "0.1", features = ["alloc"] }
 p12-keystore = { version = "0.4.1", default-features = false }
 mail-parser = { version = "1.0.1", default-features = false }
 zeroize = "1"
+# Quoting a mail's HTML: a real parser (html5ever) and a sanitiser, so a quote is always balanced
+# and nothing in it can run.
+ammonia = "4.2.5"
+# The depth of a body is measured with the parser ammonia uses, before it is cleaned.
+html5ever = "0.40"
 
 # Must be the versions the HTTP stack itself uses (see Cargo.lock): the verifier keeps its
 # JVM handle in a global, and a second copy of the crate would have its own, empty one.

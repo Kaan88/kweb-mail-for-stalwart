@@ -28,7 +28,7 @@ interface ShareFiles {
 }
 
 class CoreShareBackend(private val core: Core) : ShareBackend {
-    override fun newDraft() = core.newDraft(DraftKind.New)
+    override fun newDraft() = core.newDraft(DraftKind.New, java.util.TimeZone.getDefault().id)
     override fun saveDraft(draft: Draft) = core.saveDraft(draft)
     override fun addAttachment(draftId: String, path: String, name: String, mimeType: String) =
         core.addAttachment(draftId, path, name, mimeType)

@@ -14,7 +14,7 @@ use std::{
 use crate::support::{MockServer, Refusal, ACCOUNT_ID, USERNAME};
 use kweb_core::{
     ffi::{Core, Shade},
-    model::{Address, ConnectionStatus, Draft, DraftKind, Reminder},
+    model::{Address, ConnectionStatus, Draft, DraftKind, FormatKind, Reminder, TextFormat},
     notify::Plan,
     push::Listener,
     secrets::MemorySecrets,
@@ -106,14 +106,14 @@ impl Rig {
 
     /// A new reply to `id`, with the text typed above the quote.
     fn reply_with(&self, id: &str, text: &str) -> Draft {
-        let mut draft = self.core.new_draft(DraftKind::Reply { message_id: id.into() }).unwrap();
+        let mut draft = self.core.new_draft(DraftKind::Reply { message_id: id.into() }, "UTC".into()).unwrap();
         draft.body = format!("{text}{}", draft.body);
         draft
     }
 
     /// A message to Bo with a body, ready to send.
     fn note(&self, subject: &str) -> Draft {
-        let mut draft = self.core.new_draft(DraftKind::New).unwrap();
+        let mut draft = self.core.new_draft(DraftKind::New, "UTC".into()).unwrap();
         draft.to = vec![addr("Bo", "bo@example.test")];
         draft.subject = subject.into();
         draft.body = "Hello Bo".into();
@@ -185,7 +185,7 @@ fn a_failed_directory_refresh_does_not_fail_the_pass_and_is_tried_again() {
 #[test]
 fn a_blank_draft_has_the_default_identity_and_its_signature() {
     let rig = Rig::synced();
-    let draft = rig.core.new_draft(DraftKind::New).unwrap();
+    let draft = rig.core.new_draft(DraftKind::New, "UTC".into()).unwrap();
     assert_eq!(draft.identity_id, "i1");
     assert_eq!(draft.body, "\n\n-- \nAlice Test\nTest Corp");
     assert_eq!(draft.id.len(), 32);
@@ -199,14 +199,21 @@ fn a_reply_is_built_by_the_rules() {
     let rig = Rig::new();
     rig.server.set_bodies(E1, Some("Are you free at noon?\nTable for two."), None);
     rig.sync();
-    let draft = rig.core.new_draft(DraftKind::Reply { message_id: E1.into() }).unwrap();
+    let draft = rig.core.new_draft(DraftKind::Reply { message_id: E1.into() }, "UTC".into()).unwrap();
     assert_eq!(draft.to, vec![addr("Maria Keller", MARIA)]);
     assert!(draft.cc.is_empty() && draft.bcc.is_empty());
     assert_eq!(draft.subject, "Re: Lunch on Friday?");
     assert_eq!(draft.identity_id, "i1");
-    assert_eq!(
-        draft.body,
-        "\n\n-- \nAlice Test\nTest Corp\n\nMaria Keller <maria@example.test> wrote:\n> Are you free at noon?\n> Table for two."
+    assert!(draft.body.starts_with("\n\n-- \nAlice Test\nTest Corp\n\nOn "), "{}", draft.body);
+    assert!(
+        draft.body.contains(" Maria Keller <maria@example.test> wrote:\n> Are you free at noon?\n> Table for two."),
+        "{}",
+        draft.body
+    );
+    let attribution = draft.body.lines().find(|l| l.starts_with("On ") && l.contains("wrote:")).unwrap();
+    assert!(
+        attribution.contains(" at ") && (attribution.contains(" AM ") || attribution.contains(" PM ")),
+        "{attribution}"
     );
     assert_eq!(
         (draft.source_message_id.as_deref(), draft.is_forward, draft.server_id.as_deref()),
@@ -219,7 +226,7 @@ fn a_reply_goes_out_as_the_address_the_mail_was_sent_to() {
     let rig = Rig::new();
     rig.server.set_recipients(E2, &[("Alias", "ALIAS@example.test")], &[("Cy", "cy@example.test")]);
     rig.sync();
-    let draft = rig.core.new_draft(DraftKind::ReplyAll { message_id: E2.into() }).unwrap();
+    let draft = rig.core.new_draft(DraftKind::ReplyAll { message_id: E2.into() }, "UTC".into()).unwrap();
     assert_eq!(draft.identity_id, "i2");
     assert_eq!(draft.to, vec![addr("Build Bot", "ci@example.test")]);
     assert_eq!(draft.cc, vec![addr("Cy", "cy@example.test")], "the user's own address is left out");
@@ -232,7 +239,7 @@ fn a_reply_to_html_only_mail_quotes_a_text_rendering() {
     let rig = Rig::new();
     rig.server.set_bodies(E1, None, Some("<style>p{}</style><p>Hello&nbsp;there</p><p>Bye</p>"));
     rig.sync();
-    let draft = rig.core.new_draft(DraftKind::Reply { message_id: E1.into() }).unwrap();
+    let draft = rig.core.new_draft(DraftKind::Reply { message_id: E1.into() }, "UTC".into()).unwrap();
     assert!(draft.body.contains("wrote:\n> Hello there\n> Bye"), "{}", draft.body);
 }
 
@@ -243,11 +250,13 @@ fn a_forward_carries_the_header_block_and_the_files() {
     rig.server.add_attachment(E1, "report.pdf", "application/pdf", b"%PDF-1.4 data", None, false);
     rig.server.add_attachment(E1, "logo.png", "image/png", b"png", Some("logo"), true);
     rig.sync();
-    let mut draft = rig.core.new_draft(DraftKind::Forward { message_id: E1.into() }).unwrap();
+    let mut draft = rig.core.new_draft(DraftKind::Forward { message_id: E1.into() }, "UTC".into()).unwrap();
     assert_eq!(draft.subject, "Fwd: Lunch on Friday?");
     assert!(draft.is_forward && draft.to.is_empty());
-    assert!(draft.body.contains("---------- Forwarded message ----------\nFrom: Maria Keller <maria@example.test>\n"));
+    assert!(draft.body.contains("---------- Forwarded message ---------\nFrom: Maria Keller <maria@example.test>\n"));
     assert!(draft.body.contains("\nSubject: Lunch on Friday?\nTo: Alice Test <alice@example.test>\n\nSee attached."));
+    let date = draft.body.lines().find(|l| l.starts_with("Date: ")).unwrap();
+    assert!(date.contains(" at ") && (date.ends_with(" AM") || date.ends_with(" PM")), "{date}");
     assert_eq!(draft.attachments.len(), 1, "the picture the HTML shows is not a file");
     assert_eq!((draft.attachments[0].name.as_str(), draft.attachments[0].size), ("report.pdf", 13));
 
@@ -261,6 +270,335 @@ fn a_forward_carries_the_header_block_and_the_files() {
 }
 
 #[test]
+fn a_reply_to_html_mail_sends_the_cleaned_original_html_in_the_quote() {
+    let rig = Rig::new();
+    let html = "<html><head><style>p{color:red}</style><script>evil()</script></head><body>\
+                <p style=\"color:red\">Hello <b>there</b></p>\
+                <table border=\"1\"><tr><td><a href=\"https://example.org/plan\">The plan</a></td></tr></table>\
+                <img src=\"https://example.org/track.png\" onload=\"spy()\"></body></html>";
+    rig.server.set_bodies(E1, Some("Hello there\nThe plan: https://example.org/plan"), Some(html));
+    rig.sync();
+    let draft = rig.reply_with(E1, "Thanks, noted.\n\n");
+    rig.core.send(draft, 0).unwrap();
+    rig.sync();
+    let sent = rig.server.view(&rig.server.submissions()[0].email_id);
+    let html = sent.html.as_deref().expect("the html version goes with the text");
+    assert!(html.contains("Thanks, noted."), "{html}");
+    // The original's own HTML stands in the quote, cleaned and closed as a browser closes it.
+    assert!(
+        html.contains(
+            "<table border=\"1\"><tbody><tr><td><a href=\"https://example.org/plan\">The plan</a></td></tr></tbody></table>"
+        ),
+        "{html}"
+    );
+    assert!(html.contains("<p style=\"color:red\">Hello <b>there</b></p>"), "{html}");
+    assert!(!html.contains("<script"), "{html}");
+    assert!(!html.contains("onload"), "{html}");
+    // Gmail's container, its attribution line and the signature above it.
+    assert!(html.contains("<div class=\"gmail_quote gmail_quote_container\">"), "{html}");
+    assert!(html.contains("<div dir=\"ltr\" class=\"gmail_attr\">On "), "{html}");
+    assert!(html.contains("<span class=\"gmail_signature_prefix\">-- </span>"), "{html}");
+    // The plain version is still the quote as text.
+    assert!(sent.text.as_deref().unwrap_or_default().contains("> Hello there\n"), "{:?}", sent.text);
+}
+
+#[test]
+fn a_formatted_draft_sends_its_formatting_in_the_html_and_clean_text() {
+    let rig = Rig::synced();
+    let mut draft = rig.note("Rich text");
+    draft.body = "Hi bold and a link\n\u{2022} one\n\u{2022} two".into();
+    draft.formats = vec![
+        TextFormat { start: 3, end: 7, kind: FormatKind::Bold },
+        TextFormat { start: 14, end: 18, kind: FormatKind::Link { url: "https://x.org".into() } },
+    ];
+    // The cache keeps the formatting with the draft, and the copy the server takes has it too.
+    let saved = rig.core.save_draft(draft).unwrap();
+    assert_eq!(saved.formats, rig.core.draft(saved.id.clone()).unwrap().unwrap().formats);
+    rig.sync();
+    let copy = rig.server.view(&rig.server.ids_in("drafts")[0]);
+    assert!(copy.html.as_deref().unwrap_or_default().contains("<b>bold</b>"), "{:?}", copy.html);
+
+    let draft = rig.core.draft(saved.id).unwrap().unwrap();
+    rig.core.send(draft, 0).unwrap();
+    rig.sync();
+    let sent = rig.server.view(&rig.server.submissions()[0].email_id);
+    let html = sent.html.as_deref().expect("the html version goes with the text");
+    assert!(html.contains("Hi <b>bold</b> and a <a href=\"https://x.org\">link</a>"), "{html}");
+    assert!(html.contains("<ul><li>one</li><li>two</li></ul>"), "{html}");
+    let text = sent.text.as_deref().expect("the plain version goes with it");
+    assert!(text.contains("Hi bold and a link <https://x.org>"), "{text}");
+    assert!(text.contains("\u{2022} one\n\u{2022} two"), "the plain part keeps the bullets: {text}");
+}
+
+#[test]
+fn a_quote_the_user_changed_goes_out_as_text() {
+    let rig = Rig::new();
+    rig.server.set_bodies(E1, Some("Hello there"), Some("<table><tr><td>Hello there</td></tr></table>"));
+    rig.sync();
+    let mut draft = rig.reply_with(E1, "Thanks.\n\n");
+    draft.body = draft.body.replace("> Hello there", "> Hello, as I read it");
+    rig.core.send(draft, 0).unwrap();
+    rig.sync();
+    let sent = rig.server.view(&rig.server.submissions()[0].email_id);
+    let html = sent.html.as_deref().expect("the html version goes with the text");
+    assert!(!html.contains("<table"), "the changed quote is drawn from the text: {html}");
+    assert!(html.contains("Hello, as I read it"), "{html}");
+    assert!(html.contains("<blockquote class=\"gmail_quote\""), "{html}");
+}
+
+#[test]
+fn a_quote_whose_html_says_other_things_than_the_text_is_drawn_from_the_text() {
+    // Two parts that disagree: the text is what the user was shown and quoted, so the layout of
+    // the other is not used behind its back.
+    let rig = Rig::new();
+    rig.server.set_bodies(E1, Some("Hello there"), Some("<table><tr><td>A different message</td></tr></table>"));
+    rig.sync();
+    let draft = rig.reply_with(E1, "Thanks.\n\n");
+    assert!(draft.body.contains("> Hello there"), "{}", draft.body);
+    assert!(!draft.body.contains("A different message"), "{}", draft.body);
+    rig.core.send(draft, 0).unwrap();
+    rig.sync();
+    let sent = rig.server.view(&rig.server.submissions()[0].email_id);
+    let html = sent.html.as_deref().expect("the html version goes with the text");
+    assert!(!html.contains("<table"), "{html}");
+    assert!(html.contains("Hello there"), "{html}");
+}
+
+#[test]
+fn a_picture_the_server_no_longer_has_is_left_out_and_the_send_goes() {
+    let rig = Rig::new();
+    rig.server.set_bodies(E1, Some("See attached."), Some("<p>See attached.</p><p><img src=\"cid:logo\"></p>"));
+    rig.server.add_attachment(E1, "logo.png", "image/png", b"png bytes", Some("logo"), true);
+    rig.sync();
+    let mut draft = rig.core.new_draft(DraftKind::Forward { message_id: E1.into() }, "UTC".into()).unwrap();
+    assert!(
+        rig.store().draft_get(ACCOUNT_ID, &draft.id).unwrap().unwrap().quote.is_some(),
+        "the picture goes with the quote"
+    );
+    // The original is emptied from Trash: its blobs are gone, and the draft names one.
+    rig.server.destroy(E1);
+    draft.to = vec![addr("Bo", "bo@example.test")];
+    // Saved as an edit, the pass makes the server's copy; the copy is made once more without the
+    // picture rather than refused, and the draft remembers what went.
+    rig.core.save_draft(draft.clone()).unwrap();
+    rig.sync();
+    let kept = rig.store().draft_get(ACCOUNT_ID, &draft.id).unwrap().expect("a draft still").quote;
+    let kept = kept.expect("the quote stays");
+    assert!(kept.inline.is_empty(), "the picture is not carried: {:?}", kept.inline);
+    assert!(!kept.html.contains("cid:"), "{}", kept.html);
+    // And it is sent: no picture, and no broken one.
+    rig.core.send(draft, 0).unwrap();
+    rig.sync();
+    let sent = rig.server.view(&rig.server.submissions()[0].email_id);
+    assert!(sent.inline_files.is_empty(), "no picture, and no broken one: {:?}", sent.inline_files);
+    let html = sent.html.as_deref().expect("the html version goes with the text");
+    assert!(!html.contains("cid:"), "{html}");
+    assert!(html.contains("See attached."), "{html}");
+}
+
+#[test]
+fn the_identitys_html_signature_goes_out_only_while_its_text_stands() {
+    let rig = Rig::new();
+    rig.server.set_identity_extras("i1", &[], "<b>Alice Test</b><br>Test Corp");
+    rig.server.set_bodies(E1, Some("Hello"), None);
+    rig.sync();
+    let draft = rig.reply_with(E1, "Hi.\n\n");
+    rig.core.send(draft, 0).unwrap();
+    rig.sync();
+    let sent = rig.server.view(&rig.server.submissions()[0].email_id);
+    let html = sent.html.as_deref().expect("the html version goes with the text");
+    assert!(html.contains("<div dir=\"ltr\" class=\"gmail_signature\"><b>Alice Test</b><br>Test Corp</div>"), "{html}");
+    // The text version keeps the signature as the server writes it.
+    assert!(sent.text.as_deref().unwrap_or_default().contains("\n\n-- \nAlice Test\nTest Corp"), "{:?}", sent.text);
+
+    // A signature the user changed is sent as the text it is.
+    let mut draft = rig.reply_with(E1, "Again.\n\n");
+    draft.body = draft.body.replace("Test Corp", "Test Corp, and more");
+    rig.core.send(draft, 0).unwrap();
+    rig.sync();
+    let sent = rig.server.view(&rig.server.submissions()[1].email_id);
+    let html = sent.html.as_deref().expect("the html version goes with the text");
+    assert!(html.contains("Alice Test<br>Test Corp, and more"), "{html}");
+    assert!(!html.contains("<b>Alice Test</b>"), "{html}");
+}
+
+#[test]
+fn a_signature_with_windows_line_endings_is_swapped_when_the_sender_changes() {
+    let rig = Rig::new();
+    rig.server.set_identities(&[
+        ("i1", "Alice Test", USERNAME, "Alice Test\r\nTest Corp"),
+        ("i2", "Alias", "alias@example.test", "Alias\r\nShop"),
+    ]);
+    rig.sync();
+    let mut draft = rig.core.new_draft(DraftKind::New, "UTC".into()).unwrap();
+    // The block is written with one kind of line ending even though the identity's text has Windows ones.
+    assert!(draft.body.ends_with("-- \nAlice Test\nTest Corp"), "{}", draft.body);
+    draft.subject = "Changing sender".into();
+    draft = rig.core.save_draft(draft).unwrap();
+    // Another sender: the old signature, untouched, is the new one.
+    draft.identity_id = "i2".into();
+    draft = rig.core.save_draft(draft).unwrap();
+    assert!(draft.body.ends_with("-- \nAlias\nShop"), "{}", draft.body);
+    assert!(!draft.body.contains("Alice Test"), "{}", draft.body);
+}
+
+#[test]
+fn a_sender_change_keeps_the_formatting_below_the_quote_on_its_words() {
+    let rig = Rig::new();
+    rig.server.set_identities(&[
+        ("i1", "Alice Test", USERNAME, "Alice Test\nTest Corp"),
+        ("i2", "Alias", "alias@example.test", "Alias Name\nAlias Corp\nAn extra line"),
+    ]);
+    rig.server.set_bodies(E1, Some("Are you free at noon?"), None);
+    rig.sync();
+    let mut draft = rig.core.new_draft(DraftKind::Reply { message_id: E1.into() }, "UTC".into()).unwrap();
+    // An answer below the quote, with a bold word and a link over words of its own.
+    draft.body.push_str("\n\nThanks, noted and the plan");
+    let bold = draft.body.find("noted").expect("the bold word") as u32;
+    let link = draft.body.find("the plan").expect("the link") as u32;
+    draft.formats = vec![
+        TextFormat { start: bold, end: bold + 5, kind: FormatKind::Bold },
+        TextFormat { start: link, end: link + 8, kind: FormatKind::Link { url: "https://x.org/plan".into() } },
+    ];
+    draft = rig.core.save_draft(draft).unwrap();
+    // The sender changes to one with a longer signature above the quote: the text below it moves.
+    draft.identity_id = "i2".into();
+    rig.core.send(draft, 0).unwrap();
+    rig.sync();
+    let sent = rig.server.view(&rig.server.submissions()[0].email_id);
+    assert!(sent.text.as_deref().unwrap_or_default().contains("Alias Corp"), "{:?}", sent.text);
+    let html = sent.html.as_deref().expect("the html version goes with the text");
+    assert!(html.contains("<b>noted</b>"), "{html}");
+    assert!(html.contains("<a href=\"https://x.org/plan\">the plan</a>"), "{html}");
+    let text = sent.text.as_deref().expect("the plain version goes with it");
+    assert!(text.contains("Thanks, noted and the plan <https://x.org/plan>"), "{text}");
+}
+
+#[test]
+fn a_sender_change_with_turkish_signatures_keeps_the_formatting_on_its_words() {
+    let rig = Rig::new();
+    rig.server.set_identities(&[
+        ("i1", "Çağla Şahin", USERNAME, "Çağla Şahin\nÖrnek Şirket"),
+        ("i2", "Ömer Çelik", "alias@example.test", "Ömer Çelik 🎉\nİş Ltd"),
+    ]);
+    rig.server.set_bodies(E1, Some("Are you free at noon?"), None);
+    rig.sync();
+    let mut draft = rig.core.new_draft(DraftKind::Reply { message_id: E1.into() }, "UTC".into()).unwrap();
+    // The answer below the quote is Turkish as well: its word is bold, in the units Kotlin counts with.
+    draft.body.push_str("\n\nTeşekkürler, ğ ş notları aldım");
+    let at = draft.body[..draft.body.find("notları").expect("the bold word")].encode_utf16().count() as u32;
+    draft.formats = vec![TextFormat { start: at, end: at + 7, kind: FormatKind::Bold }];
+    draft = rig.core.save_draft(draft).unwrap();
+    // The sender changes to one whose signature has Turkish letters and an emoji: the text below it
+    // moves by UTF-16 units, not by bytes, so the bold word stays whole.
+    draft.identity_id = "i2".into();
+    rig.core.send(draft, 0).unwrap();
+    rig.sync();
+    let sent = rig.server.view(&rig.server.submissions()[0].email_id);
+    let text = sent.text.as_deref().expect("the plain version goes with it");
+    assert!(text.contains("İş Ltd"), "{text}");
+    let html = sent.html.as_deref().expect("the html version goes with the text");
+    assert!(html.contains("<b>notları</b>"), "{html}");
+}
+
+#[test]
+fn a_sender_chosen_on_screen_swaps_the_signature_there_and_in_the_sent_mail() {
+    let rig = Rig::new();
+    rig.server.set_identities(&[
+        ("i1", "Çağla", USERNAME, "Çağla\nKweb Mail tester"),
+        ("i2", "Ömer Test", "alias@example.test", "Ömer 🎉\nİş Ltd"),
+    ]);
+    rig.server.set_bodies(E1, Some("Are you free at noon?"), None);
+    rig.sync();
+    let mut draft = rig.core.new_draft(DraftKind::Reply { message_id: E1.into() }, "UTC".into()).unwrap();
+    // The answer is written on the blank line above "-- ", and below the quote with a bold word.
+    assert!(draft.body.starts_with("\n\n-- \n"), "{}", draft.body);
+    draft.body = format!("Merhaba{}", &draft.body[1..]);
+    assert!(draft.body.starts_with("Merhaba\n-- \nÇağla\nKweb Mail tester\n\n"), "{}", draft.body);
+    draft.body.push_str("\n\nTeşekkürler, notları aldım");
+    let at = draft.body[..draft.body.find("notları").expect("the bold word")].encode_utf16().count() as u32;
+    draft.formats = vec![TextFormat { start: at, end: at + 7, kind: FormatKind::Bold }];
+    let draft = rig.core.save_draft(draft).unwrap();
+
+    // The sender is chosen on the screen: the new signature is what comes back, and is stored.
+    let shown = rig.core.change_sender(draft.clone(), "i2".into()).unwrap();
+    assert_eq!(shown.identity_id, "i2");
+    assert!(shown.body.starts_with("Merhaba\n-- \nÖmer 🎉\nİş Ltd\n\n"), "{}", shown.body);
+    assert!(!shown.body.contains("Çağla"), "{}", shown.body);
+    assert_eq!(rig.core.draft(draft.id.clone()).unwrap().expect("stored").body, shown.body);
+    let word = shown.body[..shown.body.find("notları").expect("the bold word")].encode_utf16().count() as u32;
+    assert_eq!(shown.formats, vec![TextFormat { start: word, end: word + 7, kind: FormatKind::Bold }]);
+
+    // The screen goes on with that text: an autosave changes nothing, and the send carries it.
+    let saved = rig.core.save_draft(shown.clone()).unwrap();
+    assert_eq!((saved.body.as_str(), &saved.formats), (shown.body.as_str(), &shown.formats));
+    rig.core.send(saved, 0).unwrap();
+    rig.sync();
+    let sent = rig.server.view(&rig.server.submissions()[0].email_id);
+    let text = sent.text.as_deref().expect("the plain version goes with it");
+    assert!(text.contains("İş Ltd") && !text.contains("Çağla"), "{text}");
+    let html = sent.html.as_deref().expect("the html version goes with the text");
+    assert!(html.contains("<b>notları</b>"), "{html}");
+    assert!(html.contains("Ömer 🎉<br>İş Ltd"), "{html}");
+}
+
+#[test]
+fn saving_a_text_signature_leaves_an_html_one_made_elsewhere_alone() {
+    let rig = Rig::synced();
+    rig.server.set_identity_extras("i1", &[], "<b>Alice Test</b><br>Test Corp");
+    // Saving without a change reads the server's identities back, HTML signature and all.
+    let before = rig.core.identities().unwrap().remove(0);
+    rig.core
+        .save_identity(
+            Some("i1".into()),
+            before.name.clone(),
+            before.email.clone(),
+            String::new(),
+            before.signature.clone(),
+        )
+        .unwrap();
+    let now = rig.core.identities().unwrap().remove(0);
+    assert_eq!(now.html_signature, "<b>Alice Test</b><br>Test Corp");
+    let saved = rig
+        .core
+        .save_identity(
+            Some("i1".into()),
+            "Alice Test".into(),
+            now.email.clone(),
+            String::new(),
+            "Alice Test\nNew Corp".into(),
+        )
+        .unwrap();
+    assert_eq!(saved.signature, "Alice Test\nNew Corp");
+    // The app writes the text and nothing else: the formatted one stays on the server for
+    // whatever made it, and a send uses it only while its words are the text's.
+    let after = rig.core.identities().unwrap().remove(0);
+    assert_eq!(after.html_signature, "<b>Alice Test</b><br>Test Corp");
+}
+
+#[test]
+fn a_forward_with_a_picture_sends_it_as_an_inline_part() {
+    let rig = Rig::new();
+    rig.server.set_bodies(E1, Some("See attached."), Some("<p>See attached.</p><p><img src=\"cid:logo\"></p>"));
+    rig.server.add_attachment(E1, "report.pdf", "application/pdf", b"%PDF-1.4 data", None, false);
+    rig.server.add_attachment(E1, "logo.png", "image/png", b"png bytes", Some("logo"), true);
+    rig.sync();
+    let mut draft = rig.core.new_draft(DraftKind::Forward { message_id: E1.into() }, "UTC".into()).unwrap();
+    assert_eq!(draft.attachments.len(), 1, "the picture is not listed as a file");
+    draft.to = vec![addr("Bo", "bo@example.test")];
+    rig.core.send(draft, 0).unwrap();
+    rig.sync();
+    let sent = rig.server.view(&rig.server.submissions()[0].email_id);
+    // The file goes as a file, the picture as a part its HTML shows by Content-ID.
+    assert_eq!(sent.files, vec![("report.pdf".to_string(), "application/pdf".to_string(), b"%PDF-1.4 data".to_vec())]);
+    assert_eq!(sent.inline_files, vec![("logo".to_string(), "image/png".to_string(), b"png bytes".to_vec())]);
+    let html = sent.html.as_deref().expect("the html version goes with the text");
+    assert!(html.contains("<img src=\"cid:logo\">"), "{html}");
+    assert!(html.contains("---------- Forwarded message ---------"), "{html}");
+    assert!(!html.contains("<blockquote"), "Gmail does not quote what is forwarded: {html}");
+}
+
+#[test]
 fn a_draft_on_the_server_opens_as_a_local_draft_once() {
     let rig = Rig::new();
     let id = rig.server.deliver("Alice Test", USERNAME, "Half written", "Dear Bo");
@@ -269,7 +607,7 @@ fn a_draft_on_the_server_opens_as_a_local_draft_once() {
     rig.server.move_to(&id, "drafts");
     rig.sync();
 
-    let draft = rig.core.new_draft(DraftKind::Existing { message_id: id.clone() }).unwrap();
+    let draft = rig.core.new_draft(DraftKind::Existing { message_id: id.clone() }, "UTC".into()).unwrap();
     assert_eq!(draft.server_id.as_deref(), Some(id.as_str()));
     assert_eq!(
         (draft.subject.as_str(), draft.body.as_str(), draft.identity_id.as_str()),
@@ -277,7 +615,7 @@ fn a_draft_on_the_server_opens_as_a_local_draft_once() {
     );
     assert_eq!((draft.to.len(), draft.cc.len()), (1, 1));
     // Opened again, it is the same draft, not a second one.
-    assert_eq!(rig.core.new_draft(DraftKind::Existing { message_id: id.clone() }).unwrap().id, draft.id);
+    assert_eq!(rig.core.new_draft(DraftKind::Existing { message_id: id.clone() }, "UTC".into()).unwrap().id, draft.id);
     assert_eq!(rig.core.drafts().unwrap().len(), 1);
 
     // Nothing is saved to the server until it is edited; then the copy is replaced, not added to.
@@ -292,7 +630,7 @@ fn a_draft_on_the_server_opens_as_a_local_draft_once() {
     assert_ne!(copies[0], id);
     assert_eq!(rig.server.view(&copies[0]).text.as_deref(), Some("Dear Bo, more"));
     assert!(matches!(
-        rig.core.new_draft(DraftKind::Existing { message_id: "nope".into() }),
+        rig.core.new_draft(DraftKind::Existing { message_id: "nope".into() }, "UTC".into()),
         Err(Error::Invalid { .. })
     ));
 }
@@ -300,7 +638,10 @@ fn a_draft_on_the_server_opens_as_a_local_draft_once() {
 #[test]
 fn replying_to_what_is_not_cached_is_an_error() {
     let rig = Rig::synced();
-    assert!(matches!(rig.core.new_draft(DraftKind::Reply { message_id: "zz".into() }), Err(Error::Invalid { .. })));
+    assert!(matches!(
+        rig.core.new_draft(DraftKind::Reply { message_id: "zz".into() }, "UTC".into()),
+        Err(Error::Invalid { .. })
+    ));
 }
 
 // ---- drafts on the server -------------------------------------------------------------------
@@ -790,7 +1131,15 @@ fn a_message_that_was_held_back_leaves_on_time_with_the_live_connection() {
     let _rec = rig.start_listening();
     let draft = rig.note("On time");
     let start = Instant::now();
-    rig.core.send(draft, 1).unwrap();
+    // Three seconds, not one: the window is stored in whole seconds from the second the call
+    // starts (`Core::send` takes `now()` truncated to the second), and the submission reaches the
+    // server a little later, so up to a second of it can be gone before the server holds the
+    // message. A one-second window can vanish entirely (the submission then carries no hold and
+    // leaves at once, which this test used to see now and then), and a two-second one can be cut
+    // to the same. Three leave at least one second to hold as long as the store write before the
+    // hand-over takes under about a second, which is what is asserted below; the app's own windows
+    // are five seconds and more.
+    rig.core.send(draft, 3).unwrap();
     std::thread::sleep(Duration::from_millis(300));
     assert!(rig.server.submissions().is_empty(), "held back");
     eventually("the message to leave", || rig.server.submissions().len() == 1);
@@ -992,7 +1341,7 @@ fn a_server_without_quotas_gives_an_empty_list() {
 fn sending_calls_need_an_account() {
     let rig = Rig::synced();
     rig.core.sign_out().unwrap();
-    assert!(matches!(rig.core.new_draft(DraftKind::New), Err(Error::SignInNeeded { .. })));
+    assert!(matches!(rig.core.new_draft(DraftKind::New, "UTC".into()), Err(Error::SignInNeeded { .. })));
     assert!(matches!(rig.core.quota(), Err(Error::SignInNeeded { .. })));
     assert!(matches!(rig.core.drafts(), Err(Error::SignInNeeded { .. })));
     assert!(matches!(rig.core.pending_sends(), Err(Error::SignInNeeded { .. })));

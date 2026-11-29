@@ -4,6 +4,9 @@
 
 use std::collections::HashSet;
 
+use chrono::{Datelike, Timelike};
+use chrono_tz::Tz;
+
 use crate::model::{Address, Draft, Identity};
 use crate::{Error, Result};
 
@@ -11,37 +14,112 @@ use crate::{Error, Result};
 /// recognise).
 const SIGNATURE_SEPARATOR: &str = "-- ";
 
-/// Whether `subject` begins with one of the `prefixes` (letters only, compared without case)
-/// followed by a colon.
-fn has_prefix(subject: &str, prefixes: &[&str]) -> bool {
-    let subject = subject.trim_start();
-    prefixes.iter().any(|p| {
-        subject.len() > p.len()
-            && subject.as_bytes()[..p.len()].eq_ignore_ascii_case(p.as_bytes())
-            && subject.as_bytes()[p.len()] == b':'
-    })
+/// The words a subject carries before a reply or a forward, as they are folded for comparison.
+/// A one- or two-letter word that means something in some language ("R", "TR", "Tr") is not one:
+/// stripping it would change the subject's meaning.
+const REPLY_WORDS: [&str; 11] = ["re", "aw", "sv", "vs", "antw", "ynt", "cevap", "rif", "odp", "res", "atb"];
+const FORWARD_WORDS: [&str; 4] = ["fwd", "fw", "wg", "ilt"];
+
+/// Which of the two a prefix marks.
+#[derive(Clone, Copy, PartialEq)]
+enum Prefix {
+    Reply,
+    Forward,
+}
+
+/// A character of a prefix word, folded the way subjects are compared.
+fn fold(c: char) -> char {
+    match c {
+        // Turkish İ and I are both "i" in a subject.
+        'İ' | 'I' | 'ı' | 'i' => 'i',
+        c => c.to_ascii_lowercase(),
+    }
+}
+
+/// The prefix at the very start of `subject`: its length in bytes and its kind. A word without a
+/// colon is no prefix; a count in brackets or parentheses may stand before the colon.
+fn prefix_at(subject: &str) -> Option<(usize, Prefix)> {
+    let mut end = 0;
+    for (offset, c) in subject.char_indices() {
+        if !c.is_alphabetic() {
+            break;
+        }
+        end = offset + c.len_utf8();
+    }
+    if end == 0 {
+        return None;
+    }
+    let word: String = subject[..end].chars().map(fold).collect();
+    let kind = if REPLY_WORDS.contains(&word.as_str()) {
+        Prefix::Reply
+    } else if FORWARD_WORDS.contains(&word.as_str()) {
+        Prefix::Forward
+    } else {
+        return None;
+    };
+    let bytes = subject.as_bytes();
+    let mut at = end;
+    // A space before the colon is as good as none: "RE : x" is a reply.
+    while bytes.get(at) == Some(&b' ') {
+        at += 1;
+    }
+    if let Some(&open) = bytes.get(at).filter(|b| **b == b'[' || **b == b'(') {
+        let close = if open == b'[' { b']' } else { b')' };
+        let mut digit = at + 1;
+        while bytes.get(digit).is_some_and(u8::is_ascii_digit) {
+            digit += 1;
+        }
+        if digit == at + 1 || bytes.get(digit) != Some(&close) {
+            return None;
+        }
+        at = digit + 1;
+        while bytes.get(at) == Some(&b' ') {
+            at += 1;
+        }
+    }
+    // A colon, as a keyboard writes it or as a full-width one.
+    if subject[at..].starts_with(':') {
+        at += 1;
+    } else if subject[at..].starts_with('\u{ff1a}') {
+        at += '\u{ff1a}'.len_utf8();
+    } else {
+        return None;
+    }
+    // The spaces after the colon belong to the prefix.
+    while subject[at..].starts_with(' ') {
+        at += 1;
+    }
+    Some((at, kind))
+}
+
+/// The subject without the run of prefixes of the kinds taken. A reply takes only reply prefixes
+/// (a forward after it stays: "Fwd: x" becomes "Re: Fwd: x"), a forward only forward ones (the
+/// replies stay: "Re: x" becomes "Fwd: Re: x").
+fn without_prefixes(subject: &str, taking: Prefix) -> &str {
+    let mut rest = subject.trim_start();
+    while let Some((len, kind)) = prefix_at(rest) {
+        if kind != taking {
+            break;
+        }
+        rest = &rest[len..];
+    }
+    rest
 }
 
 fn prefixed(prefix: &str, subject: &str) -> String {
     format!("{prefix} {subject}").trim_end().to_string()
 }
 
-/// "Re: " is added once: "re:", "RE:" and the like are left as they are.
+/// "Re: " before the subject, with the run of reply prefixes it had taken off, as Gmail and
+/// Outlook write it: "AW: Termin" becomes "Re: Termin", and "Fwd: x" becomes "Re: Fwd: x".
 pub fn reply_subject(subject: &str) -> String {
-    if has_prefix(subject, &["re"]) {
-        subject.to_string()
-    } else {
-        prefixed("Re:", subject)
-    }
+    prefixed("Re:", without_prefixes(subject, Prefix::Reply))
 }
 
-/// "Fwd: " is added once: "Fw:", "FWD:" and the like are left as they are.
+/// "Fwd: " before the subject, with its forward prefixes taken off and any reply prefixes kept:
+/// "Re: x" becomes "Fwd: Re: x", and "Fwd: Fw: x" becomes "Fwd: x".
 pub fn forward_subject(subject: &str) -> String {
-    if has_prefix(subject, &["fwd", "fw"]) {
-        subject.to_string()
-    } else {
-        prefixed("Fwd:", subject)
-    }
+    prefixed("Fwd:", without_prefixes(subject, Prefix::Forward))
 }
 
 /// The key two spellings of one address share.
@@ -217,9 +295,10 @@ pub fn address_text(a: &Address) -> String {
 }
 
 /// The text of a reply: room to write above, the line that says whose words follow, then those
-/// words with every line marked.
-pub fn quoted_reply(from: &Address, text: &str) -> String {
-    let attribution = format!("{} wrote:", address_text(from));
+/// words with every line marked. The line is Gmail's: the moment of the original in the reader's
+/// zone, then who wrote it.
+pub fn quoted_reply(from: &Address, sent_at: i64, text: &str, zone: Zone) -> String {
+    let attribution = format!("On {} {} wrote:", gmail_date_time(sent_at, zone), address_text(from));
     let text = text.replace("\r\n", "\n");
     let text = text.trim_end_matches('\n');
     if text.is_empty() {
@@ -230,14 +309,26 @@ pub fn quoted_reply(from: &Address, text: &str) -> String {
 }
 
 /// The text of a forward: room to write above, the header of the original, then its text.
-pub fn forwarded_text(from: &Address, sent_at: i64, subject: &str, to: &[Address], text: &str) -> String {
-    let mut out = String::from("\n\n---------- Forwarded message ----------\n");
+pub fn forwarded_text(
+    from: &Address,
+    sent_at: i64,
+    subject: &str,
+    to: &[Address],
+    cc: &[Address],
+    text: &str,
+    zone: Zone,
+) -> String {
+    let mut out = String::from("\n\n---------- Forwarded message ---------\n");
     out.push_str(&format!("From: {}\n", address_text(from)));
-    out.push_str(&format!("Date: {}\n", iso_utc(sent_at)));
+    out.push_str(&format!("Date: {}\n", gmail_date_time(sent_at, zone)));
     out.push_str(&format!("Subject: {}\n", subject.replace(['\r', '\n'], " ")));
     if !to.is_empty() {
         let list: Vec<String> = to.iter().map(address_text).collect();
         out.push_str(&format!("To: {}\n", list.join(", ")));
+    }
+    if !cc.is_empty() {
+        let list: Vec<String> = cc.iter().map(address_text).collect();
+        out.push_str(&format!("Cc: {}\n", list.join(", ")));
     }
     out.push('\n');
     out.push_str(text.replace("\r\n", "\n").trim_end_matches('\n'));
@@ -245,8 +336,10 @@ pub fn forwarded_text(from: &Address, sent_at: i64, subject: &str, to: &[Address
 }
 
 /// The signature as it stands in a message: a blank line, the "-- " line, the signature.
-/// `None` for no signature.
+/// `None` for no signature. Its line endings are made one, as the draft's body is: a signature
+/// written elsewhere with Windows ones must still be found in a body saved with one kind.
 fn signature_block(signature: &str) -> Option<String> {
+    let signature = signature.replace("\r\n", "\n");
     let signature = signature.trim_end();
     (!signature.trim().is_empty()).then(|| format!("\n\n{SIGNATURE_SEPARATOR}\n{signature}"))
 }
@@ -265,24 +358,141 @@ pub fn reply_with_signature(quoted: &str, signature: &str) -> String {
 /// The body of a draft whose sender changed from the one with signature `old` to the one with
 /// `new`: the old signature, if it stands there untouched, is replaced by the new one. `None`
 /// when there is nothing to swap: the user wrote in the signature, or took it out. A body that
-/// is still empty gets the new signature when the old sender had none.
-pub fn swap_signature(body: &str, old: &str, new: &str) -> Option<String> {
+/// is still empty gets the new signature when the old sender had none. The change is returned
+/// with the body, so the formatting below it is moved with the text.
+///
+/// The "-- " line is found after the blank line the app writes above it, after a line the user
+/// wrote into that blank one, or at the very start of the body; the lines below it must be the
+/// whole old signature, ending the body or followed by a line break.
+pub fn swap_signature(body: &str, old: &str, new: &str) -> Option<Swapped> {
+    swap_signature_beside(body, old, new, None)
+}
+
+/// [`swap_signature`] for a draft that holds the quoted original as `quoted` (the plain text a
+/// reply or a forward was made with, see [`crate::model::DraftQuote`]): a signature inside that
+/// text is the original's, never the one to swap, even when the user took out their own.
+pub fn swap_signature_beside(body: &str, old: &str, new: &str, quoted: Option<&str>) -> Option<Swapped> {
+    // Where the quoted original stands: the last copy, as the HTML version finds it.
+    let quote = quoted
+        .map(|q| q.replace("\r\n", "\n"))
+        .filter(|q| !q.trim().is_empty())
+        .and_then(|q| body.rfind(q.as_str()).map(|at| at..at + q.len()));
     let new_block = signature_block(new).unwrap_or_default();
     let Some(old_block) = signature_block(old) else {
-        return body.trim().is_empty().then_some(new_block).filter(|block| !block.is_empty());
+        return body.trim().is_empty().then_some(new_block).filter(|block| !block.is_empty()).map(|body| Swapped {
+            inserted: body.len(),
+            body,
+            at: 0,
+            removed: 0,
+        });
     };
-    // The whole block, and the signature ends there: not the start of a longer one. The last
-    // one: in a forward the draft's own signature ends the body, after the forwarded text (which
-    // can carry the same block); in a reply it stands before the quote, whose lines start "> ".
+    // The "-- " line and the signature, without the blank line above them.
+    let old_core = &old_block[2..];
+    // The whole signature, at the start of a line, and it ends there: not the start of a longer
+    // one. The last one: in a forward the draft's own signature ends the body, after the
+    // forwarded text (which can carry the same block); in a reply it stands before the quote,
+    // whose lines start "> ". Never inside the quoted original the draft holds.
     let at = body
-        .match_indices(&old_block)
+        .match_indices(old_core)
         .map(|(at, _)| at)
-        .filter(|at| {
-            let rest = &body[at + old_block.len()..];
-            rest.is_empty() || rest.starts_with('\n')
+        .filter(|&at| {
+            let rest = &body[at + old_core.len()..];
+            (at == 0 || body[..at].ends_with('\n'))
+                && (rest.is_empty() || rest.starts_with('\n'))
+                && !quote.as_ref().is_some_and(|q| q.start < at + old_core.len() && at < q.end)
         })
         .last()?;
-    Some(format!("{}{new_block}{}", &body[..at], &body[at + old_block.len()..]))
+    // The line breaks above the "-- " line go with it: two while the blank line is there, one
+    // when the user wrote on it, none at the start of the body.
+    let lead = if body[..at].ends_with("\n\n") { 2 } else { usize::from(at > 0) };
+    let start = at - lead;
+    let inserted = if new_block.is_empty() { "" } else { &new_block[2 - lead..] };
+    Some(Swapped {
+        body: format!("{}{inserted}{}", &body[..start], &body[at + old_core.len()..]),
+        at: start,
+        removed: lead + old_core.len(),
+        inserted: inserted.len(),
+    })
+}
+
+/// A body whose sender's signature was swapped, and the one change that made it: at `at`,
+/// `removed` bytes became `inserted`.
+pub struct Swapped {
+    pub body: String,
+    pub at: usize,
+    pub removed: usize,
+    pub inserted: usize,
+}
+
+impl Swapped {
+    /// The same change in UTF-16 code units, which is how `TextFormat` ranges are measured (`before`
+    /// is the body the swap was made on). A signature or a text above it with letters outside ASCII,
+    /// or an emoji, takes more bytes than units: moving the ranges by the bytes would leave them a
+    /// character or more off.
+    pub fn units(&self, before: &str) -> (usize, usize, usize) {
+        let at = before[..self.at].encode_utf16().count();
+        let removed = before[self.at..self.at + self.removed].encode_utf16().count();
+        let inserted = self.body[self.at..self.at + self.inserted].encode_utf16().count();
+        (at, removed, inserted)
+    }
+}
+
+/// The zone a quote's or a forward's dates are written in: an IANA zone, or a fixed offset the
+/// phone names as "GMT+03:00" (a name the IANA list does not carry, and which must not quietly
+/// become UTC).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Zone {
+    Named(Tz),
+    Offset(chrono::FixedOffset),
+}
+
+impl Default for Zone {
+    fn default() -> Self {
+        Zone::Named(Tz::UTC)
+    }
+}
+
+/// A moment the way Gmail writes it in a quote or a forward, in the reader's zone:
+/// `Tue, Nov 25, 2026 at 10:30 PM`. A time the calendar cannot hold is written as the epoch.
+pub fn gmail_date_time(secs: i64, zone: Zone) -> String {
+    match zone {
+        Zone::Named(tz) => gmail_date_time_in(secs, tz),
+        Zone::Offset(offset) => gmail_date_time_in(secs, offset),
+    }
+}
+
+fn gmail_date_time_in<T: chrono::TimeZone>(secs: i64, zone: T) -> String {
+    let utc = chrono::DateTime::from_timestamp(secs, 0).unwrap_or(chrono::DateTime::UNIX_EPOCH);
+    let local = utc.with_timezone(&zone);
+    let weekday = match local.weekday() {
+        chrono::Weekday::Mon => "Mon",
+        chrono::Weekday::Tue => "Tue",
+        chrono::Weekday::Wed => "Wed",
+        chrono::Weekday::Thu => "Thu",
+        chrono::Weekday::Fri => "Fri",
+        chrono::Weekday::Sat => "Sat",
+        chrono::Weekday::Sun => "Sun",
+    };
+    let month = match local.month() {
+        1 => "Jan",
+        2 => "Feb",
+        3 => "Mar",
+        4 => "Apr",
+        5 => "May",
+        6 => "Jun",
+        7 => "Jul",
+        8 => "Aug",
+        9 => "Sep",
+        10 => "Oct",
+        11 => "Nov",
+        _ => "Dec",
+    };
+    let hour = match local.hour() % 12 {
+        0 => 12,
+        h => h,
+    };
+    let half = if local.hour() < 12 { "AM" } else { "PM" };
+    format!("{weekday}, {month} {}, {} at {hour}:{:02} {half}", local.day(), local.year(), local.minute())
 }
 
 /// `2026-11-14T09:30:00Z`.
@@ -305,8 +515,11 @@ pub fn iso_utc(secs: i64) -> String {
 // ---- HTML to text ----
 
 /// Tags whose end is a line break.
-const BLOCKS: [&str; 14] =
-    ["p", "div", "li", "ul", "ol", "tr", "table", "blockquote", "pre", "h1", "h2", "h3", "h4", "section"];
+const BLOCKS: [&str; 16] =
+    ["p", "div", "li", "ul", "ol", "tr", "table", "blockquote", "pre", "h1", "h2", "h3", "h4", "h5", "h6", "section"];
+
+/// Table cells: the end of one is a tab, so the words of two cells never run together.
+const CELLS: [&str; 2] = ["td", "th"];
 
 /// A plain-text rendering of an HTML message, to quote when it has no text version. Script and
 /// style content is dropped, `<br>` and the end of a block become line breaks, other tags are
@@ -317,6 +530,8 @@ pub fn html_to_text(html: &str) -> String {
         bytes.len() >= at + pattern.len() && bytes[at..at + pattern.len()].eq_ignore_ascii_case(pattern.as_bytes())
     };
     let mut out = String::new();
+    // Inside a table cell whose end tag has not come yet.
+    let mut cell_open = false;
     let mut i = 0;
     while i < bytes.len() {
         match bytes[i] {
@@ -338,6 +553,22 @@ pub fn html_to_text(html: &str) -> String {
                     i = find_ci(bytes, i, format!("</{name}").as_bytes()).map_or(bytes.len(), |at| tag_end(bytes, at));
                 } else if name == "br" || (closing && BLOCKS.contains(&name.as_str())) {
                     line_break(&mut out);
+                } else if closing && CELLS.contains(&name.as_str()) {
+                    cell_open = false;
+                    cell_break(&mut out);
+                } else if !closing && CELLS.contains(&name.as_str()) {
+                    // A cell whose end tag was left out (`<td>a<td>b`) still stands apart.
+                    if cell_open {
+                        cell_break(&mut out);
+                    }
+                    cell_open = true;
+                } else if name == "tr" || name == "table" {
+                    cell_open = false;
+                    // So does a row whose end tag was left out.
+                    let text = out.trim_end_matches([' ', '\t']);
+                    if !closing && !text.is_empty() && !text.ends_with('\n') {
+                        line_break(&mut out);
+                    }
                 }
             }
             b'&' => match entity(&html[i..]) {
@@ -383,7 +614,7 @@ fn tag_end(bytes: &[u8], start: usize) -> usize {
 /// Text is whitespace-collapsed as a browser does: runs become one space, none at a line start.
 fn push_char(out: &mut String, c: char) {
     if c.is_whitespace() {
-        if !out.is_empty() && !out.ends_with([' ', '\n']) {
+        if !out.is_empty() && !out.ends_with([' ', '\n', '\t']) {
             out.push(' ');
         }
     } else {
@@ -392,9 +623,19 @@ fn push_char(out: &mut String, c: char) {
 }
 
 fn line_break(out: &mut String) {
-    let kept = out.trim_end_matches(' ').len();
+    let kept = out.trim_end_matches([' ', '\t']).len();
     out.truncate(kept);
     out.push('\n');
+}
+
+/// The end of a table cell: a tab after its text (an empty cell keeps its place), none at the
+/// start of a line; the end of the row makes the line break.
+fn cell_break(out: &mut String) {
+    let kept = out.trim_end_matches(' ').len();
+    out.truncate(kept);
+    if !out.is_empty() && !out.ends_with('\n') {
+        out.push('\t');
+    }
 }
 
 /// The character an entity at the start of `text` stands for, and how many bytes it takes.
@@ -476,13 +717,20 @@ pub fn match_rank(needle: &str, name: &str, email: &str) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::{FormatKind, TextFormat};
 
     fn addr(name: &str, email: &str) -> Address {
         Address { name: name.into(), email: email.into() }
     }
 
     fn identity(id: &str, email: &str) -> Identity {
-        Identity { id: id.into(), name: String::new(), email: email.into(), signature: String::new() }
+        Identity {
+            id: id.into(),
+            name: String::new(),
+            email: email.into(),
+            signature: String::new(),
+            html_signature: String::new(),
+        }
     }
 
     fn emails(list: &[Address]) -> Vec<&str> {
@@ -490,26 +738,56 @@ mod tests {
     }
 
     #[test]
-    fn re_is_added_once_whatever_its_case() {
+    fn re_is_added_once_after_any_run_of_reply_prefixes() {
         assert_eq!(reply_subject("Lunch"), "Re: Lunch");
-        for already in ["Re: Lunch", "RE: Lunch", "re: Lunch", "  Re: Lunch", "Re:Lunch"] {
-            assert_eq!(reply_subject(already), already);
+        for already in ["Re: Lunch", "RE: Lunch", "re: Lunch", "  Re: Lunch", "Re:Lunch", "RE : Lunch", "Re :Lunch"] {
+            assert_eq!(reply_subject(already), "Re: Lunch");
         }
-        // Not a prefix: a word that only starts with the letters.
-        assert_eq!(reply_subject("Reminder"), "Re: Reminder");
-        assert_eq!(reply_subject("Re"), "Re: Re");
+        // A foreign reply prefix gets one "Re: ".
+        for already in [
+            "AW: Lunch",
+            "Re: AW: Lunch",
+            "Sv: Lunch",
+            "VS: Lunch",
+            "Antw: Lunch",
+            "Ynt: Lunch",
+            "Cevap: Lunch",
+            "Rif: Lunch",
+            "Odp: Lunch",
+            "Res: Lunch",
+            "Atb: Lunch",
+            "Re[2]: Lunch",
+            "RE[3]: Lunch",
+            "Re(2): Lunch",
+            "Re：Lunch",
+        ] {
+            assert_eq!(reply_subject(already), "Re: Lunch", "{already}");
+        }
+        // A forward after it stays: a reply to a forward says so, as Gmail writes it.
+        for already in ["Fwd: Lunch", "Fw: Lunch", "WG: Lunch", "İlt: Lunch", "Ilt: Lunch", "Fwd[2]: Lunch"] {
+            assert_eq!(reply_subject(already), format!("Re: {already}"), "{already}");
+        }
+        // Words that mean something as they are: never taken for a prefix.
+        for word in ["R: Lunch", "TR: Fiyat listesi", "Tr: Lunch", "Forward plan", "Reminder", "Regarding: x", "Re"] {
+            assert_eq!(reply_subject(word), format!("Re: {word}"), "{word}");
+        }
         assert_eq!(reply_subject(""), "Re:");
-        assert_eq!(reply_subject("Fwd: x"), "Re: Fwd: x");
     }
 
     #[test]
-    fn fwd_is_added_once_and_fw_and_fwd_count() {
+    fn fwd_is_added_once_and_a_reply_keeps_its_prefix() {
         assert_eq!(forward_subject("Lunch"), "Fwd: Lunch");
-        for already in ["Fwd: Lunch", "FWD: Lunch", "fw: Lunch", "FW: Lunch", "Fw:Lunch"] {
-            assert_eq!(forward_subject(already), already);
+        for already in ["Fwd: Lunch", "FWD: Lunch", "fw: Lunch", "FW: Lunch", "Fw:Lunch", "Fwd : Lunch"] {
+            assert_eq!(forward_subject(already), "Fwd: Lunch");
         }
-        assert_eq!(forward_subject("Forward plan"), "Fwd: Forward plan");
+        assert_eq!(forward_subject("Fwd: Fw: x"), "Fwd: x");
+        assert_eq!(forward_subject("Fwd[2]: x"), "Fwd: x");
+        // A reply keeps its prefix, as Gmail forwards it.
         assert_eq!(forward_subject("Re: x"), "Fwd: Re: x");
+        assert_eq!(forward_subject("Re: Fwd: x"), "Fwd: Re: Fwd: x");
+        assert_eq!(forward_subject("AW: Termin"), "Fwd: AW: Termin");
+        assert_eq!(forward_subject("TR: Fiyat listesi"), "Fwd: TR: Fiyat listesi");
+        assert_eq!(forward_subject("Forward plan"), "Fwd: Forward plan");
         assert_eq!(forward_subject(""), "Fwd:");
     }
 
@@ -688,13 +966,20 @@ mod tests {
     }
 
     #[test]
-    fn a_reply_quotes_every_line() {
-        let text = quoted_reply(&addr("Ann", "ann@x.org"), "Hi\r\n\r\nSee you\n\n");
-        assert_eq!(text, "\n\nAnn <ann@x.org> wrote:\n> Hi\n> \n> See you");
-        assert_eq!(quoted_reply(&addr("", "ann@x.org"), "x"), "\n\nann@x.org wrote:\n> x");
-        assert_eq!(quoted_reply(&addr("Ann", "ann@x.org"), ""), "\n\nAnn <ann@x.org> wrote:");
+    fn a_reply_quotes_every_line_behind_gmails_attribution() {
+        let text =
+            quoted_reply(&addr("Ann", "ann@x.org"), 1_767_323_045, "Hi\r\n\r\nSee you\n\n", Zone::Named(Tz::UTC));
+        assert_eq!(text, "\n\nOn Fri, Jan 2, 2026 at 3:04 AM Ann <ann@x.org> wrote:\n> Hi\n> \n> See you");
+        assert_eq!(
+            quoted_reply(&addr("", "ann@x.org"), 1_767_323_045, "x", Zone::Named(Tz::UTC)),
+            "\n\nOn Fri, Jan 2, 2026 at 3:04 AM ann@x.org wrote:\n> x"
+        );
+        assert_eq!(
+            quoted_reply(&addr("Ann", "ann@x.org"), 1_767_323_045, "", Zone::Named(Tz::UTC)),
+            "\n\nOn Fri, Jan 2, 2026 at 3:04 AM Ann <ann@x.org> wrote:"
+        );
         // A name cannot add a line of its own.
-        assert!(!quoted_reply(&addr("A\nB", "a@x.org"), "x").contains("A\nB"));
+        assert!(!quoted_reply(&addr("A\nB", "a@x.org"), 0, "x", Zone::Named(Tz::UTC)).contains("A\nB"));
     }
 
     #[test]
@@ -704,14 +989,33 @@ mod tests {
             1_767_323_045,
             "Plans",
             &[addr("Bo", "bo@x.org"), addr("", "cy@x.org")],
+            &[addr("Di", "di@x.org")],
             "Hello\n",
+            Zone::Named(Tz::UTC),
         );
         assert_eq!(
             text,
-            "\n\n---------- Forwarded message ----------\nFrom: Ann <ann@x.org>\nDate: 2026-01-02T03:04:05Z\n\
-             Subject: Plans\nTo: Bo <bo@x.org>, cy@x.org\n\nHello"
+            "\n\n---------- Forwarded message ---------\nFrom: Ann <ann@x.org>\n\
+             Date: Fri, Jan 2, 2026 at 3:04 AM\nSubject: Plans\nTo: Bo <bo@x.org>, cy@x.org\n\
+             Cc: Di <di@x.org>\n\nHello"
         );
-        assert!(!forwarded_text(&addr("", "a@x.org"), 0, "s", &[], "t").contains("To:"));
+        assert!(!forwarded_text(&addr("", "a@x.org"), 0, "s", &[], &[], "t", Zone::Named(Tz::UTC)).contains("To:"));
+        assert!(!forwarded_text(&addr("", "a@x.org"), 0, "s", &[], &[], "t", Zone::Named(Tz::UTC)).contains("Cc:"));
+    }
+
+    #[test]
+    fn gmail_writes_dates_in_the_readers_zone_with_a_twelve_hour_clock() {
+        let zone = Zone::Named("America/New_York".parse().unwrap());
+        assert_eq!(gmail_date_time(1_767_323_045, zone), "Thu, Jan 1, 2026 at 10:04 PM");
+        // Midnight and noon, and no leading zero on the hour.
+        assert_eq!(gmail_date_time(1_767_225_600, Zone::Named(Tz::UTC)), "Thu, Jan 1, 2026 at 12:00 AM");
+        assert_eq!(gmail_date_time(1_767_268_800, Zone::Named(Tz::UTC)), "Thu, Jan 1, 2026 at 12:00 PM");
+        assert_eq!(gmail_date_time(0, Zone::Named(Tz::UTC)), "Thu, Jan 1, 1970 at 12:00 AM");
+        // A fixed offset is written as it is, half hours and all.
+        let plus_three = Zone::Offset(chrono::FixedOffset::east_opt(3 * 3600).unwrap());
+        assert_eq!(gmail_date_time(1_767_225_600, plus_three), "Thu, Jan 1, 2026 at 3:00 AM");
+        let minus_five_thirty = Zone::Offset(chrono::FixedOffset::east_opt(-(5 * 3600 + 30 * 60)).unwrap());
+        assert_eq!(gmail_date_time(1_767_225_600, minus_five_thirty), "Wed, Dec 31, 2025 at 6:30 PM");
     }
 
     #[test]
@@ -732,29 +1036,141 @@ mod tests {
     #[test]
     fn a_changed_sender_swaps_a_signature_nobody_touched() {
         let body = with_signature("Hello", "Old\nCo");
-        assert_eq!(swap_signature(&body, "Old\nCo", "New"), Some("Hello\n\n-- \nNew".to_string()));
+        assert_eq!(body_of(swap_signature(&body, "Old\nCo", "New")), Some("Hello\n\n-- \nNew".to_string()));
         // A reply: the quote after the signature stays.
         let reply = reply_with_signature("\n\nAnn wrote:\n> Hi", "Old");
-        assert_eq!(swap_signature(&reply, "Old", "New"), Some("\n\n-- \nNew\n\nAnn wrote:\n> Hi".to_string()));
+        assert_eq!(body_of(swap_signature(&reply, "Old", "New")), Some("\n\n-- \nNew\n\nAnn wrote:\n> Hi".to_string()));
         // The new sender has none: it goes away.
-        assert_eq!(swap_signature(&body, "Old\nCo", ""), Some("Hello".to_string()));
+        assert_eq!(body_of(swap_signature(&body, "Old\nCo", "")), Some("Hello".to_string()));
         // Edited, or only the start of a longer one: left alone.
-        assert_eq!(swap_signature("Hello\n\n-- \nOld\nCo and more", "Old\nCo", "New"), None);
-        assert_eq!(swap_signature("Hello\n\n-- \nOlder", "Old", "New"), None);
-        assert_eq!(swap_signature("Hello", "Old", "New"), None);
+        assert_eq!(body_of(swap_signature("Hello\n\n-- \nOld\nCo and more", "Old\nCo", "New")), None);
+        assert_eq!(body_of(swap_signature("Hello\n\n-- \nOlder", "Old", "New")), None);
+        assert_eq!(body_of(swap_signature("Hello", "Old", "New")), None);
         // No old signature: an empty body gets the new one, a written one does not.
-        assert_eq!(swap_signature("", "", "New"), Some("\n\n-- \nNew".to_string()));
-        assert_eq!(swap_signature("Hello", "", "New"), None);
-        assert_eq!(swap_signature("", "", ""), None);
+        assert_eq!(body_of(swap_signature("", "", "New")), Some("\n\n-- \nNew".to_string()));
+        assert_eq!(body_of(swap_signature("Hello", "", "New")), None);
+        assert_eq!(body_of(swap_signature("", "", "")), None);
+    }
+
+    #[test]
+    fn a_signature_whose_blank_line_the_user_wrote_on_is_still_swapped() {
+        // The user's text fills the blank line above "-- ": the signature is still the old one.
+        let body = "Hello\nsee you\n-- \nOld\nCo";
+        let swapped = swap_signature(body, "Old\nCo", "New").expect("the signature is there");
+        assert_eq!(swapped.body, "Hello\nsee you\n-- \nNew");
+        assert_eq!((swapped.at, swapped.removed, swapped.inserted), (13, 11, 8));
+        assert_eq!(body_of(swap_signature(body, "Old\nCo", "")).as_deref(), Some("Hello\nsee you"));
+        // At the very start of the body, above a quote.
+        let reply = "-- \nOld\n\nAnn wrote:\n> Hi";
+        assert_eq!(body_of(swap_signature(reply, "Old", "New")).as_deref(), Some("-- \nNew\n\nAnn wrote:\n> Hi"));
+        // Edited, or not at the start of a line: left alone.
+        assert_eq!(body_of(swap_signature("Hello\n-- \nOld, Co", "Old", "New")), None);
+        assert_eq!(body_of(swap_signature("Hello x-- \nOld", "Old", "New")), None);
+        assert_eq!(body_of(swap_signature("Hello\n> -- \nOld", "Old", "New")), None);
     }
 
     #[test]
     fn the_signature_of_a_forward_is_swapped_at_the_end_not_inside_the_forwarded_text() {
         let body = "Hi\n\n-- \nOld\n\n-- \nOld";
-        assert_eq!(swap_signature(body, "Old", "New").as_deref(), Some("Hi\n\n-- \nOld\n\n-- \nNew"));
+        assert_eq!(body_of(swap_signature(body, "Old", "New")).as_deref(), Some("Hi\n\n-- \nOld\n\n-- \nNew"));
         // A reply: the signature stands before the quote.
         let reply = "\n\n-- \nOld\n\nOn Monday Bo wrote:\n> hi";
-        assert_eq!(swap_signature(reply, "Old", "New").as_deref(), Some("\n\n-- \nNew\n\nOn Monday Bo wrote:\n> hi"));
+        assert_eq!(
+            body_of(swap_signature(reply, "Old", "New")).as_deref(),
+            Some("\n\n-- \nNew\n\nOn Monday Bo wrote:\n> hi")
+        );
+    }
+
+    #[test]
+    fn a_signature_inside_the_forwarded_original_is_never_swapped() {
+        // A forward of the user's own mail: the original ends with the same signature.
+        let original = "\n\n---------- Forwarded message ---------\nFrom: Me <me@x.org>\n\nPlan\n\n-- \nOld";
+        let body = format!("FYI{original}\n\n-- \nOld");
+        assert_eq!(
+            body_of(swap_signature_beside(&body, "Old", "New", Some(original))),
+            Some(format!("FYI{original}\n\n-- \nNew"))
+        );
+        // The user took out their own signature: the original's stays as it was.
+        let body = format!("FYI{original}");
+        assert_eq!(body_of(swap_signature_beside(&body, "Old", "New", Some(original))), None);
+        // A signature the user wrote above the forward is theirs.
+        let body = format!("FYI\n\n-- \nOld{original}");
+        assert_eq!(
+            body_of(swap_signature_beside(&body, "Old", "New", Some(original))),
+            Some(format!("FYI\n\n-- \nNew{original}"))
+        );
+        // A quote stored with Windows line endings is found all the same.
+        let windows = original.replace('\n', "\r\n");
+        let body = format!("FYI{original}");
+        assert_eq!(body_of(swap_signature_beside(&body, "Old", "New", Some(&windows))), None);
+    }
+
+    #[test]
+    fn a_signature_written_with_windows_line_endings_is_still_swapped() {
+        // The identity's signature came from elsewhere; the body was saved with one kind of line ending.
+        let body = with_signature("Hello", "Me\r\nAcme");
+        assert_eq!(body, "Hello\n\n-- \nMe\nAcme", "the block itself is written with one kind");
+        assert_eq!(
+            body_of(swap_signature(&body, "Me\r\nAcme", "New\r\nCorp")),
+            Some("Hello\n\n-- \nNew\nCorp".to_string())
+        );
+        // A body that still carries the Windows bytes is normalized before the swap (see `Core::save_draft`).
+        let legacy = "Hello\n\n-- \nMe\r\nAcme";
+        let (normal, _) = crate::compose::html::normalize(legacy, &[]);
+        assert_eq!(normal, body);
+    }
+
+    #[test]
+    fn a_swap_says_what_it_changed() {
+        // The formatting below the signature is moved by this edit, so it must be exact.
+        let body = with_signature("Hello", "Old\nCo");
+        let swapped = swap_signature(&body, "Old\nCo", "New\nSignature\nLonger").expect("the block is there");
+        assert_eq!((swapped.at, swapped.removed, swapped.inserted), (5, 12, 26));
+        assert_eq!(format!("{}{}", &body[..swapped.at], &body[swapped.at + swapped.removed..]), "Hello");
+        // An empty body gains the whole block: nothing was taken away.
+        let gained = swap_signature("", "", "New").expect("a new signature");
+        assert_eq!((gained.at, gained.removed, gained.inserted), (0, 0, "\n\n-- \nNew".len()));
+        // The formats below the signature move with the text.
+        let formats = [TextFormat { start: 40, end: 45, kind: FormatKind::Bold }];
+        let moved = crate::compose::html::shift(&formats, swapped.at, swapped.removed, swapped.inserted);
+        assert_eq!(moved, [TextFormat { start: 54, end: 59, kind: FormatKind::Bold }]);
+    }
+
+    fn body_of(swapped: Option<Swapped>) -> Option<String> {
+        swapped.map(|s| s.body)
+    }
+
+    #[test]
+    fn a_swap_is_measured_in_utf16_units_as_the_formats_are() {
+        // The signature and the text above it carry Turkish letters and an emoji: their bytes are
+        // more than their UTF-16 units, and the ranges move by the units, or the bold word below
+        // the signature lands a character or two off.
+        let head = "İyi günler 🎉";
+        let quote = "\n\nBo wrote:\n> Teşekkürler, ğ ş 🎉";
+        let body = format!("{head}{}", reply_with_signature(quote, "Çağla"));
+        let word = "Teşekkürler";
+        let start = body[..body.find(word).expect("the word")].encode_utf16().count() as u32;
+        let formats = [TextFormat { start, end: start + word.encode_utf16().count() as u32, kind: FormatKind::Bold }];
+        let swapped = swap_signature(&body, "Çağla", "Ömer 🎉\nİş Ltd").expect("the block is there");
+        let (at, removed, inserted) = swapped.units(&body);
+        assert_eq!(at, head.encode_utf16().count(), "the block begins right below the text above it");
+        assert!(swapped.at > at, "the bytes of the text above the signature are more than its units");
+        assert_eq!(removed, "\n\n-- \nÇağla".encode_utf16().count());
+        assert_eq!(inserted, "\n\n-- \nÖmer 🎉\nİş Ltd".encode_utf16().count());
+        // The emoji alone is two units and four bytes: a byte-based move is a different move.
+        assert_ne!((removed, inserted), (swapped.removed, swapped.inserted));
+        let moved = crate::compose::html::shift(&formats, at, removed, inserted);
+        let expected = swapped.body[..swapped.body.find(word).expect("the word")].encode_utf16().count() as u32;
+        assert_eq!(
+            moved,
+            [TextFormat {
+                start: expected,
+                end: expected + word.encode_utf16().count() as u32,
+                kind: FormatKind::Bold
+            }]
+        );
+        let by_bytes = crate::compose::html::shift(&formats, swapped.at, swapped.removed, swapped.inserted);
+        assert_ne!(by_bytes, moved, "the bytes put the bold somewhere else");
     }
 
     #[test]
@@ -785,6 +1201,22 @@ mod tests {
     }
 
     #[test]
+    fn a_table_is_a_line_per_row_with_its_cells_apart() {
+        let html = "<p>Plan:</p><table><tr><th>Gün</th><th>Saat</th></tr>\
+                    <tr><td>Pazartesi</td><td> 09:00 </td></tr><tr><td></td><td>10:00</td></tr></table><p>Bye</p>";
+        assert_eq!(html_to_text(html), "Plan:\nGün\tSaat\nPazartesi\t09:00\n10:00\n\nBye");
+        // Cells never run their words together, whatever the markup around them.
+        assert_eq!(html_to_text("<td><b>a</b></td><td><i>b</i></td>"), "a\tb");
+        // Cells and rows without end tags, as HTML allows.
+        assert_eq!(
+            html_to_text("<table><tr><td>Gün<td>Saat<tr><td>Pazartesi<td>09:00</table>"),
+            "Gün\tSaat\nPazartesi\t09:00"
+        );
+        assert_eq!(html_to_text("<tr><th>a <th> <th>b</tr>"), "a\t\tb");
+        assert_eq!(html_to_text("x<table><tr><td>a</td></tr></table>"), "x\na");
+    }
+
+    #[test]
     fn addresses_need_one_at_sign_and_both_sides() {
         for ok in ["a@b", "ann@example.org", "a.b+c@d.e.f"] {
             assert!(valid_address(ok), "{ok}");
@@ -811,6 +1243,7 @@ mod tests {
             send_error: None,
             updated_at: 0,
             protection: Default::default(),
+            formats: Vec::new(),
         };
         assert!(matches!(check_recipients(&d), Err(Error::Invalid { .. })));
         d.bcc = vec![addr("", "hidden@x.org")];

@@ -9,9 +9,9 @@ use std::{
 
 use crate::support::{MockServer, Refusal};
 use kweb_core::{
-    crypto::types::{KeyKind, KeyOrigin},
+    crypto::types::{EncryptionState, KeyKind, KeyOrigin},
     ffi::{Core, Shade},
-    model::{Address, Draft, DraftKind, Protection},
+    model::{Address, Draft, DraftKind, FormatKind, Protection, TextFormat},
     secrets::MemorySecrets,
     store::Store,
     Error,
@@ -71,9 +71,16 @@ impl Rig {
         self.core.crypto_import(fx(file), KeyOrigin::File).unwrap();
     }
 
+    /// An incoming message whose bytes are `fixture`.
+    fn deliver_raw(&self, fixture: &str) -> String {
+        let id = self.server.deliver("Sender", "sender@example.test", "Hi", "x");
+        self.server.set_raw(&id, &fx(fixture));
+        id
+    }
+
     /// A message to Bob, with the protection asked for.
     fn note(&self, sign: bool, encrypt: bool) -> Draft {
-        let mut draft = self.core.new_draft(DraftKind::New).unwrap();
+        let mut draft = self.core.new_draft(DraftKind::New, "UTC".into()).unwrap();
         draft.to = vec![Address { name: "Bob".into(), email: "bob@example.test".into() }];
         draft.subject = "Plans".into();
         draft.body = "Hello Bob, the plans are in the attachment".into();
@@ -256,6 +263,23 @@ fn a_draft_to_be_encrypted_is_never_kept_on_the_server_as_plain_text() {
 }
 
 #[test]
+fn a_reply_to_encrypted_mail_keeps_nothing_of_its_html() {
+    // What was decrypted here is never kept, so its HTML cannot stand in the quote: the plain
+    // text is what the user was shown and what is sent.
+    let rig = Rig::new(("Bob", "bob@example.test"));
+    rig.core.crypto_import_private(fx("bob.sec.asc"), Some("bob-pass".into())).unwrap();
+    let id = rig.deliver_raw("pgp-encrypted-bob.eml");
+    rig.sync();
+    let opened = rig.core.crypto_open_with(id.clone(), Some("bob-pass".into()), true).unwrap();
+    assert_eq!(opened.encryption, EncryptionState::Decrypted);
+    let draft = rig.core.new_draft(DraftKind::Reply { message_id: id }, "UTC".into()).unwrap();
+    assert!(draft.body.contains("Secret hello"), "the decrypted text is quoted: {}", draft.body);
+    assert!(draft.protection.quotes_decrypted);
+    let row = rig.store().draft_get(&rig.account(), &draft.id).unwrap().unwrap();
+    assert!(row.quote.is_none(), "nothing of the decrypted message is kept for the HTML");
+}
+
+#[test]
 fn a_message_that_asked_for_protection_is_never_sent_as_plain_text_even_if_the_core_is_bypassed() {
     let rig = Rig::alice();
     rig.import_public("bob.pub.asc");
@@ -308,6 +332,23 @@ fn signing_only_sends_a_signed_message_whose_text_the_server_can_still_read() {
 }
 
 #[test]
+fn a_link_over_words_keeps_its_address_in_a_signed_message() {
+    let rig = Rig::alice();
+    let mut draft = rig.note(true, false);
+    draft.body = "See the plan please".into();
+    // "the plan" is linked, and its words are not its address: the plain text carries the address after them.
+    draft.formats = vec![TextFormat { start: 4, end: 12, kind: FormatKind::Link { url: "https://x.org/plan".into() } }];
+    rig.core.send_protected(draft, 3600, None, false).unwrap();
+    let held = rig.server.held();
+    let raw = String::from_utf8_lossy(&rig.server.raw_of(&held[0].email_id).unwrap()).into_owned();
+    assert!(raw.contains("multipart/signed"));
+    // The quoted-printable or base64 the body may be wrapped in is not looked through: a long line is
+    // written as it is, so the words and the address are plain here.
+    let text = raw.replace("=\r\n", "").replace("=\n", "");
+    assert!(text.contains("See the plan <https://x.org/plan> please"), "{text}");
+}
+
+#[test]
 fn the_switch_off_and_a_missing_own_key_are_said_in_words() {
     let rig = Rig::new(("Alice", "alice@example.test"));
     let draft = rig.note(true, false);
@@ -324,13 +365,16 @@ fn the_switch_off_and_a_missing_own_key_are_said_in_words() {
 #[test]
 fn new_messages_start_signed_when_the_account_says_so_and_the_address_has_a_key() {
     let rig = Rig::alice();
-    assert!(!rig.core.new_draft(DraftKind::New).unwrap().protection.sign);
+    assert!(!rig.core.new_draft(DraftKind::New, "UTC".into()).unwrap().protection.sign);
     rig.core.set_crypto_sign_default(true).unwrap();
     assert!(rig.core.crypto_sign_default().unwrap());
-    assert!(rig.core.new_draft(DraftKind::New).unwrap().protection.sign);
+    assert!(rig.core.new_draft(DraftKind::New, "UTC".into()).unwrap().protection.sign);
     let plain = Rig::new(("Alice", "alice@example.test"));
     plain.core.set_crypto_sign_default(true).unwrap();
-    assert!(!plain.core.new_draft(DraftKind::New).unwrap().protection.sign, "no key for the address: not offered");
+    assert!(
+        !plain.core.new_draft(DraftKind::New, "UTC".into()).unwrap().protection.sign,
+        "no key for the address: not offered"
+    );
     let _ = &plain.rt;
 }
 

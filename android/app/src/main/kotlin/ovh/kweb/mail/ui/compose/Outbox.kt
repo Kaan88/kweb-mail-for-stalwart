@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.withContext
+import java.util.TimeZone
 import uniffi.kweb_core.Core
 import uniffi.kweb_core.Address
 import uniffi.kweb_core.DraftKind
@@ -44,9 +45,12 @@ object SendRules {
 
 /** Starts drafts for every way into the compose screen. */
 object DraftLauncher {
-    /** Asks the core for a draft of [kind] (it is stored at once) and returns its id. Throws what the core throws. */
-    suspend fun create(core: Core, kind: DraftKind): String =
-        withContext(Dispatchers.IO) { core.newDraft(kind).id }
+    /**
+     * Asks the core for a draft of [kind] (it is stored at once) and returns its id. Throws what the core throws.
+     * [timeZone] is the phone's zone, which the quote and the forward header carry the original's moment in.
+     */
+    suspend fun create(core: Core, kind: DraftKind, timeZone: String = TimeZone.getDefault().id): String =
+        withContext(Dispatchers.IO) { core.newDraft(kind, timeZone).id }
 
     /** Throws the draft [id] away again; a failure is not worth more than a log line, so none is raised. */
     suspend fun discard(core: Core, id: String) {

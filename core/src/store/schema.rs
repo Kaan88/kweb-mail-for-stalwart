@@ -324,6 +324,19 @@ pub(super) const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (account_id, id)
     );
     ",
+    // 15: the HTML alternative of a reply or a forward. What the original kept for it: its cleaned HTML,
+    // the plain quote exactly as it was made (so the send can tell whether the user left it), and the
+    // inline pictures that HTML shows, as JSON. Core-internal: the app never edits it, and it is never
+    // part of the draft's record. NULL for everything else, and for every draft written before this.
+    "
+    ALTER TABLE drafts ADD COLUMN quote TEXT;
+    ",
+    // 16: rich-text compose. How the user's own text is drawn in the HTML part, as JSON (see
+    // `model::TextFormat`). Kept beside the draft, as the quote is; NULL for a draft with no
+    // formatting and for every draft written before this.
+    "
+    ALTER TABLE drafts ADD COLUMN formats TEXT;
+    ",
 ];
 
 /// Runs the migrations the database has not seen yet, each in its own transaction.

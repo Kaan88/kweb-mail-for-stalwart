@@ -164,7 +164,13 @@ mod tests {
     }
 
     fn identity(email: &str) -> Identity {
-        Identity { id: email.into(), name: "Me".into(), email: email.into(), signature: String::new() }
+        Identity {
+            id: email.into(),
+            name: "Me".into(),
+            email: email.into(),
+            signature: String::new(),
+            html_signature: String::new(),
+        }
     }
 
     fn chosen(list: &[(&str, AddressMode)]) -> HashMap<String, AddressMode> {

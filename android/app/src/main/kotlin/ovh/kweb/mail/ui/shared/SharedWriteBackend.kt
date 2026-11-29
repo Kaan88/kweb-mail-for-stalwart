@@ -20,7 +20,8 @@ interface SharedWriteBackend {
 }
 
 class CoreSharedWriteBackend(private val core: () -> Core) : SharedWriteBackend {
-    override fun newDraftFromShared(account: String, kind: DraftKind) = core().newDraftFromShared(account, kind).id
+    override fun newDraftFromShared(account: String, kind: DraftKind) =
+        core().newDraftFromShared(account, kind, java.util.TimeZone.getDefault().id).id
     override fun discardDraft(draftId: String) = core().discardDraft(draftId)
     override fun deleteEvent(account: String, eventId: String, recurrenceId: String?) = core().sharedDeleteEvent(account, eventId, recurrenceId)
     override fun addressBooks(account: String) = core().sharedAddressBooks(account)

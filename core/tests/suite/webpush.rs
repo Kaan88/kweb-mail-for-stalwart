@@ -915,7 +915,7 @@ fn a_queued_action_is_due_now_until_a_pass_sends_it() {
 }
 
 fn note(rig: &Rig, subject: &str) -> kweb_core::model::Draft {
-    let mut draft = rig.core.new_draft(kweb_core::model::DraftKind::New).unwrap();
+    let mut draft = rig.core.new_draft(kweb_core::model::DraftKind::New, "UTC".into()).unwrap();
     draft.to = vec![addr("Bo", "bo@example.test")];
     draft.subject = subject.into();
     draft.body = "Hello Bo".into();

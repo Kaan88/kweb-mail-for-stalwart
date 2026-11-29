@@ -693,7 +693,7 @@ fn a_draft_reply_sends_the_wish_and_the_answer_goes_into_a_reply_draft() {
     assert_eq!(rig.core.ai_preview(task).unwrap().characters as usize, user.chars().count());
 
     // The host puts the answer into a draft with the existing reply path.
-    let mut draft = rig.core.new_draft(DraftKind::Reply { message_id: id }).unwrap();
+    let mut draft = rig.core.new_draft(DraftKind::Reply { message_id: id }, "UTC".into()).unwrap();
     draft.body = format!("{answer}{}", draft.body);
     let saved = rig.core.save_draft(draft).unwrap();
     assert!(saved.body.starts_with("Hi Maria,") && saved.body.contains("> Can you come for lunch"));

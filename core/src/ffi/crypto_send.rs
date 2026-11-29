@@ -241,7 +241,10 @@ impl Core {
             .and_then(|id| keys.iter().find(|k| &k.entry.id == id))
             .map(|k| (identity.email.to_ascii_lowercase(), k.material.clone()));
         let protect = Protect { sign: signer, encrypt, autocrypt, now: super::now() };
-        let raw = build::build(&headers, &draft.body, &files, &protect).map_err(to_error)?;
+        // A link the user put over words goes out with its address after them, as in the plain
+        // part of an ordinary message: protected mail has no HTML part to carry it.
+        let text = crate::compose::html::plain_with_links(&draft.body, &draft.formats, None);
+        let raw = build::build(&headers, &text, &files, &protect).map_err(to_error)?;
         // The passphrase is kept only after it did its work.
         if let Some((key_id, pass)) = used_passphrase {
             self.secrets

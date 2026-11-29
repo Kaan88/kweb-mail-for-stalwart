@@ -594,7 +594,7 @@ fn send_at(core: &Core, minutes: u32, to: String, subject: String, text: String)
     if core.identities().map_err(|e| e.to_string())?.is_empty() {
         core.check_once(Shade::Unknown).map_err(|e| e.to_string())?;
     }
-    let mut draft = core.new_draft(DraftKind::New).map_err(|e| e.to_string())?;
+    let mut draft = core.new_draft(DraftKind::New, "UTC".into()).map_err(|e| e.to_string())?;
     draft.to = vec![Address { name: String::new(), email: to.trim().to_string() }];
     draft.subject = subject;
     draft.body = format!("{text}{}", draft.body);
@@ -1217,7 +1217,7 @@ fn send(core: &Core, to: String, subject: String, text: String) -> Result<(), St
     if core.identities().map_err(|e| e.to_string())?.is_empty() {
         core.check_once(Shade::Unknown).map_err(|e| e.to_string())?;
     }
-    let mut draft = core.new_draft(DraftKind::New).map_err(|e| e.to_string())?;
+    let mut draft = core.new_draft(DraftKind::New, "UTC".into()).map_err(|e| e.to_string())?;
     draft.to = vec![Address { name: String::new(), email: to.trim().to_string() }];
     draft.subject = subject;
     // Above the signature the identity brings.
@@ -1477,6 +1477,7 @@ mod tests {
             name: "Alice".into(),
             email: "a@example.test".into(),
             signature: String::new(),
+            html_signature: String::new(),
         };
         assert_eq!(identity_line(&i), "[i1] Alice <a@example.test>");
         i.signature = "Alice".into();

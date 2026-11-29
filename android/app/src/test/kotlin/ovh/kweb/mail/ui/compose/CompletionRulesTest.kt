@@ -124,8 +124,10 @@ class CompletionRulesTest {
     @Test fun neverInQuotedText() {
         assertNull(at("> Hi "))
         assertNull(at("Hello\n\nOn Mon, 3 Nov 2026, John wrote:\nHi "))
+        assertNull(at("Hello\n\nOn Tue, Nov 25, 2026 at 10:30 PM John <j@x.org> wrote:\nHi "))
         assertNull(at("Hello\n\nJohn tarihinde yazdı:\nBest"))
         assertNull(at("x\n---------- Forwarded message ---------\nBest"))
+        assertNull(at("x\n---------- Forwarded message ----------\nBest"))
     }
 
     @Test fun neverMidLine() {

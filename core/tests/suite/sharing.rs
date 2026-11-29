@@ -599,7 +599,10 @@ fn writing_into_an_account_that_is_not_shared_is_invalid() {
     assert!(rig.core.shared_address_books(nobody.into()).is_err());
     assert!(rig.core.shared_save_contact(nobody.into(), None, a_contact("", "b")).is_err());
     assert!(rig.core.shared_delete_contact(nobody.into(), "c1".into()).is_err());
-    assert!(rig.core.new_draft_from_shared(nobody.into(), DraftKind::Reply { message_id: "e1".into() }).is_err());
+    assert!(rig
+        .core
+        .new_draft_from_shared(nobody.into(), DraftKind::Reply { message_id: "e1".into() }, "UTC".into())
+        .is_err());
     // The account was taken back after the connection was made.
     rig.server.sharing(|s| s.set_listed(OWNER, false));
     assert!(rig.core.shared_save_event(OWNER.into(), None, input("x", "2026-11-18T09:00:00", "cal1")).is_err());
@@ -612,7 +615,10 @@ fn a_reply_to_a_shared_message_is_an_own_draft_sent_from_the_own_identity() {
     let rig = Rig::shared();
     rig.sync();
     let before = rig.rows_of(OWNER);
-    let mut draft = rig.core.new_draft_from_shared(OWNER.into(), DraftKind::Reply { message_id: "e1".into() }).unwrap();
+    let mut draft = rig
+        .core
+        .new_draft_from_shared(OWNER.into(), DraftKind::Reply { message_id: "e1".into() }, "UTC".into())
+        .unwrap();
     assert_eq!(draft.subject, "Re: Shared one");
     assert_eq!(draft.to.iter().map(|a| a.email.as_str()).collect::<Vec<_>>(), ["owner@shared.test"]);
     assert!(draft.body.contains("Body of Shared one"), "the original is quoted");
@@ -645,10 +651,16 @@ fn a_reply_to_a_shared_message_is_an_own_draft_sent_from_the_own_identity() {
 fn reply_all_and_forward_are_answers_to_a_shared_message_too() {
     let rig = Rig::shared();
     rig.sync();
-    let all = rig.core.new_draft_from_shared(OWNER.into(), DraftKind::ReplyAll { message_id: "e1".into() }).unwrap();
+    let all = rig
+        .core
+        .new_draft_from_shared(OWNER.into(), DraftKind::ReplyAll { message_id: "e1".into() }, "UTC".into())
+        .unwrap();
     assert_eq!(all.subject, "Re: Shared one");
     assert!(!all.is_forward);
-    let forward = rig.core.new_draft_from_shared(OWNER.into(), DraftKind::Forward { message_id: "e1".into() }).unwrap();
+    let forward = rig
+        .core
+        .new_draft_from_shared(OWNER.into(), DraftKind::Forward { message_id: "e1".into() }, "UTC".into())
+        .unwrap();
     assert_eq!(forward.subject, "Fwd: Shared one");
     assert!(forward.is_forward && forward.to.is_empty());
     assert!(forward.body.contains("Body of Shared one"));
@@ -656,13 +668,40 @@ fn reply_all_and_forward_are_answers_to_a_shared_message_too() {
 }
 
 #[test]
+fn a_shared_message_is_quoted_without_its_pictures() {
+    // The HTML of a message from another account is kept with the draft, as its quoted text
+    // already was, but nothing of that account goes with it: no picture, no `cid:` naming one.
+    let rig = Rig::shared();
+    rig.server.sharing(|s| {
+        s.set_message_bodies(OWNER, "e1", Some("Hello there"), Some("<p>Hello there</p><p><img src=\"cid:logo\"></p>"));
+    });
+    rig.sync();
+    let draft = rig
+        .core
+        .new_draft_from_shared(OWNER.into(), DraftKind::Reply { message_id: "e1".into() }, "UTC".into())
+        .unwrap();
+    let quote: Option<String> = rusqlite::Connection::open(rig.db())
+        .unwrap()
+        .query_row("SELECT quote FROM drafts WHERE id = ?1", [&draft.id], |r| r.get(0))
+        .unwrap();
+    let quote: kweb_core::model::DraftQuote = serde_json::from_str(&quote.expect("the html is kept")).unwrap();
+    assert!(quote.inline.is_empty(), "no picture of another account: {:?}", quote.inline);
+    assert!(!quote.html.contains("cid:"), "{}", quote.html);
+    assert!(quote.html.contains("Hello there"), "{}", quote.html);
+    assert_eq!(rig.rows_of(OWNER), 0, "nothing of the shared account in the cache");
+}
+
+#[test]
 fn only_a_reply_or_a_forward_can_be_made_from_a_shared_message() {
     let rig = Rig::shared();
     for kind in [DraftKind::New, DraftKind::Existing { message_id: "e1".into() }] {
-        assert!(matches!(rig.core.new_draft_from_shared(OWNER.into(), kind), Err(Error::Invalid { .. })));
+        assert!(matches!(rig.core.new_draft_from_shared(OWNER.into(), kind, "UTC".into()), Err(Error::Invalid { .. })));
     }
     // A message the user may not read is gone; no draft is made.
-    let e = rig.core.new_draft_from_shared(OWNER.into(), DraftKind::Reply { message_id: "e3".into() }).unwrap_err();
+    let e = rig
+        .core
+        .new_draft_from_shared(OWNER.into(), DraftKind::Reply { message_id: "e3".into() }, "UTC".into())
+        .unwrap_err();
     assert_eq!(invalid(e), "that message is no longer there");
     assert!(rig.core.drafts().unwrap().is_empty());
 }
@@ -674,7 +713,10 @@ fn a_forwarded_attachment_is_a_blob_of_the_users_own_account_and_is_sent() {
         s.add_message_file(OWNER, "e1", "plan.txt", "text/plain", b"the plan");
     });
     rig.sync();
-    let draft = rig.core.new_draft_from_shared(OWNER.into(), DraftKind::Forward { message_id: "e1".into() }).unwrap();
+    let draft = rig
+        .core
+        .new_draft_from_shared(OWNER.into(), DraftKind::Forward { message_id: "e1".into() }, "UTC".into())
+        .unwrap();
     assert_eq!(draft.attachments.len(), 1);
     let file = &draft.attachments[0];
     assert_eq!((file.name.as_str(), file.mime_type.as_str(), file.size), ("plan.txt", "text/plain", 8));
@@ -702,7 +744,10 @@ fn a_forwarded_attachment_larger_than_the_server_takes_makes_no_draft() {
         s.add_message_file(OWNER, "e1", "big.bin", "application/octet-stream", &[7u8; 64]);
     });
     rig.server.set_upload_limit(16);
-    let e = rig.core.new_draft_from_shared(OWNER.into(), DraftKind::Forward { message_id: "e1".into() }).unwrap_err();
+    let e = rig
+        .core
+        .new_draft_from_shared(OWNER.into(), DraftKind::Forward { message_id: "e1".into() }, "UTC".into())
+        .unwrap_err();
     assert!(invalid(e).contains("larger than the server takes"));
     assert!(rig.core.drafts().unwrap().is_empty());
 }
@@ -736,7 +781,7 @@ fn a_reply_leaves_only_the_draft_in_the_cache() {
     let rig = Rig::shared();
     rig.sync();
     let before = rig.cache();
-    rig.core.new_draft_from_shared(OWNER.into(), DraftKind::Reply { message_id: "e1".into() }).unwrap();
+    rig.core.new_draft_from_shared(OWNER.into(), DraftKind::Reply { message_id: "e1".into() }, "UTC".into()).unwrap();
     let after = rig.cache();
     let changed: Vec<(&String, i64)> =
         after.iter().filter(|(t, n)| before.get(*t) != Some(n)).map(|(t, n)| (t, *n)).collect();

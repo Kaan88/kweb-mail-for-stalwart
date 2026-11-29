@@ -32,12 +32,30 @@
     <string name="compose_missing">This draft is no longer there.</string>
     <string name="compose_dismiss">Dismiss</string>
     <string name="compose_leave_anyway">Leave anyway</string>
+    <string name="compose_sender_failed">The sender could not be changed.</string>
     <string name="compose_leave_save_failed">The draft could not be saved, so leaving would lose what you wrote.</string>
     <string name="compose_error_bad_address">Fix or remove the address that is not valid before sending.</string>
     <string name="compose_send_failed">The message could not be handed over for sending. Try again.</string>
     <string name="compose_send_failed_before">This message was not sent: %1$s</string>
     <string name="compose_attach_failed">%1$s could not be attached.</string>
     <string name="compose_attach_refused">%1$s is larger than the server accepts.</string>
+
+    <!-- Compose: formatting the text -->
+    <string name="compose_format_bold">Bold</string>
+    <string name="compose_format_italic">Italic</string>
+    <string name="compose_format_underline">Underline</string>
+    <string name="compose_format_link">Link</string>
+    <string name="compose_format_bullet">Bulleted list</string>
+    <string name="compose_format_number">Numbered list</string>
+    <string name="compose_format_clear">Clear formatting</string>
+    <string name="compose_format_link_title">Add a link</string>
+    <string name="compose_format_link_url">Address</string>
+    <string name="compose_format_link_invalid">An address starts with http:// or https://, or with mailto:</string>
+    <string name="compose_format_link_add">Add</string>
+    <string name="compose_format_link_remove">Remove link</string>
+    <string name="compose_format_link_select">Select the words to link first.</string>
+    <string name="compose_format_own_text_only">Only your own words can be formatted, not the quoted mail or the signature.</string>
+    <string name="compose_format_protected">Formatting is not applied to signed or encrypted mail, which goes as plain text.</string>
 
     <!-- Mail list: sending and drafts -->
     <string name="send_sending">Sending…</string>

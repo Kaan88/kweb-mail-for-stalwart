@@ -551,6 +551,7 @@ mod store_tests {
             name: String::new(),
             email: e.into(),
             signature: String::new(),
+            html_signature: String::new(),
         });
         store.identities_replace(&account.id, &ids).unwrap();
         (store, account)

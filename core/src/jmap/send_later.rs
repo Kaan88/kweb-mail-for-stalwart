@@ -141,6 +141,8 @@ pub struct IdentityFull {
     /// The Reply-To addresses, joined with ", ".
     pub reply_to: String,
     pub signature: String,
+    /// The signature as HTML, as the server holds it (never written by the app).
+    pub html_signature: String,
     pub may_delete: bool,
 }
 
@@ -327,7 +329,7 @@ impl Connection {
     pub async fn identities_full(&self) -> Result<Vec<IdentityFull>> {
         let args = json!({
             "accountId": self.account_for(SUBMISSION_CAPABILITY),
-            "properties": ["name", "email", "replyTo", "textSignature", "mayDelete"],
+            "properties": ["name", "email", "replyTo", "textSignature", "htmlSignature", "mayDelete"],
         });
         let responses = self.call(&[SUBMISSION_CAPABILITY], &[("Identity/get", args)]).await?;
         Ok(identities_full_from(response(&responses, "Identity/get")?))
@@ -417,6 +419,7 @@ fn identities_full_from(get: &Value) -> Vec<IdentityFull> {
             email,
             reply_to: reply_to.join(", "),
             signature: text(&i["textSignature"]),
+            html_signature: text(&i["htmlSignature"]),
             // A server that does not say lets the user try: it refuses by itself.
             may_delete: i["mayDelete"].as_bool().unwrap_or(true),
         })
@@ -460,7 +463,8 @@ mod tests {
     #[test]
     fn identities_carry_their_reply_to_and_whether_they_can_go() {
         let get = json!({ "list": [
-            { "id": "i1", "name": "Me", "email": "me@x.org", "textSignature": "Bye", "mayDelete": false,
+            { "id": "i1", "name": "Me", "email": "me@x.org", "textSignature": "Bye",
+              "htmlSignature": "<b>Bye</b>", "mayDelete": false,
               "replyTo": [{ "name": "Desk", "email": "desk@x.org" }, { "email": "b@x.org" }] },
             { "id": "i2", "email": "alias@x.org" },
             { "id": "i3", "name": "No address" },
@@ -471,6 +475,7 @@ mod tests {
             (got[0].reply_to.as_str(), got[0].signature.as_str(), got[0].may_delete),
             ("desk@x.org, b@x.org", "Bye", false)
         );
+        assert_eq!((got[0].html_signature.as_str(), got[1].html_signature.as_str()), ("<b>Bye</b>", ""));
         assert_eq!((got[1].reply_to.as_str(), got[1].may_delete), ("", true));
         assert_eq!(reply_to_json(&["a@x.org".into()]), json!([{ "email": "a@x.org" }]));
     }

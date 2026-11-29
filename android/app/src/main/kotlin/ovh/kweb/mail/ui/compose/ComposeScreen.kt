@@ -35,6 +35,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -78,6 +82,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -89,7 +94,10 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -122,7 +130,11 @@ import ovh.kweb.mail.ui.thread.SizeFormat
 import ovh.kweb.mail.ui.thread.ThreadRules
 import uniffi.kweb_core.Address
 import uniffi.kweb_core.AiTask
+import uniffi.kweb_core.FormatKind
 import uniffi.kweb_core.RewriteStyle
+
+/** The words a link is being added to, and the address to start the dialog with. */
+private data class LinkTarget(val start: Int, val end: Int, val initial: String)
 
 /**
  * Writing a message: the draft with [draftId] from the core. [onLeave] goes back, [onSent] goes
@@ -147,7 +159,28 @@ fun ComposeScreen(draftId: String, prefillTo: Address?, onLeave: () -> Unit, onS
 
     // The text field keeps its own value so that the selection is known; it is rebuilt from the view model, never saved.
     var bodyField by remember { mutableStateOf(TextFieldValue(s.body)) }
-    LaunchedEffect(s.body) { if (bodyField.text != s.body) bodyField = TextFieldValue(s.body) }
+    // A change made elsewhere (a new sender's signature) reaches the field in the same composition,
+    // not an effect later, so no keystroke is applied to the text it replaced; the cursor moves with
+    // the text around it.
+    var seenBody by remember { mutableStateOf(s.body) }
+    if (s.body != seenBody) {
+        seenBody = s.body
+        if (bodyField.text != s.body) {
+            val selection = bodyField.selection
+            val old = bodyField.text
+            bodyField = TextFieldValue(
+                s.body,
+                TextRange(FormatRules.moveWith(old, s.body, selection.start), FormatRules.moveWith(old, s.body, selection.end)),
+            )
+        }
+    }
+
+    // Rich text: a style turned on with nothing selected applies to the text typed next, and one
+    // turned off at the end of a run stops the run there; a link is asked for in a dialog over
+    // exactly the selected words.
+    var pending by remember { mutableStateOf(emptySet<FormatKind>()) }
+    var pendingOff by remember { mutableStateOf(emptySet<FormatKind>()) }
+    var linkTarget by remember { mutableStateOf<LinkTarget?>(null) }
 
     // The AI assistant: rewrites the user's own text only; the result is shown in a sheet and replaces on request.
     val assistant: AssistantViewModel = viewModel()
@@ -164,6 +197,95 @@ fun ComposeScreen(draftId: String, prefillTo: Address?, onLeave: () -> Unit, onS
     // selection, on the device only, and shown as one chip above the keyboard while the body has the focus.
     val completionOn = remember { prefs.smartCompletion }
     var bodyFocused by remember { mutableStateOf(false) }
+    // A style kept for the next word is dropped when the cursor is moved without typing. An IME
+    // change that leaves the cursor where it is clears the flag through the text it changed.
+    // A cursor moved (not typed) to the end of a run does not continue it: the run's styles are
+    // kept off for what is typed or pasted there, until the user turns one on (Gmail continues a
+    // run only while the user is typing on from it).
+    var typing by remember { mutableStateOf(false) }
+    LaunchedEffect(bodyField.selection, bodyField.text) {
+        if (typing) {
+            typing = false
+        } else {
+            pending = emptySet()
+            val selection = bodyField.selection
+            pendingOff = if (selection.collapsed) FormatRules.endingAt(vm.state.formats, selection.start) else emptySet()
+        }
+    }
+
+    fun bodySelection(): FormatRules.Sel {
+        val range = bodyField.selection
+        return FormatRules.Sel(range.start, range.end)
+    }
+
+    /** The stretch of the user's own text the selection begins in; the quote is never formatted. */
+    fun selectionWithinOwnText(): Pair<Int, Int>? {
+        val selection = bodySelection()
+        val start = selection.min
+        val range = FormatRules.ownRanges(vm.state.body).firstOrNull { start in it.first..(it.last + 1) }
+        if (range == null) {
+            scope.launch { snackbar.showSnackbar(resources.getString(R.string.compose_format_own_text_only)) }
+            return null
+        }
+        return start to minOf(selection.max, range.last + 1)
+    }
+
+    fun toggleKind(kind: FormatKind) {
+        val selection = bodySelection()
+        if (selection.min == selection.max) {
+            // A style turned on (or off) is only kept where the core draws the user's own text, or
+            // at the empty place it would begin (an empty message, the empty line under a quote).
+            if (!FormatRules.canFormatAt(vm.state.body, selection.min)) {
+                scope.launch { snackbar.showSnackbar(resources.getString(R.string.compose_format_own_text_only)) }
+                return
+            }
+            val on = when {
+                kind in pendingOff -> false
+                kind in pending -> true
+                else -> FormatRules.coversBefore(vm.state.formats, kind, selection.min)
+            }
+            if (on) {
+                pending = pending - kind
+                // At the end of a run the next word would continue it: this stops that.
+                if (FormatRules.coversBefore(vm.state.formats, kind, selection.min)) pendingOff = pendingOff + kind
+            } else {
+                pendingOff = pendingOff - kind
+                pending = pending + kind
+            }
+            return
+        }
+        val (from, to) = selectionWithinOwnText() ?: return
+        vm.setFormats(FormatRules.toggle(vm.state.formats, kind, from, to))
+        pendingOff = emptySet()
+    }
+
+    fun openLink() {
+        val selection = bodySelection()
+        if (selection.min == selection.max) {
+            scope.launch { snackbar.showSnackbar(resources.getString(R.string.compose_format_link_select)) }
+            return
+        }
+        val (from, to) = selectionWithinOwnText() ?: return
+        val shown = vm.state.body.substring(from, to)
+        linkTarget = LinkTarget(from, to, if (FormatRules.isLink(shown)) shown else "")
+    }
+
+    fun toggleList(numbered: Boolean) {
+        val result = FormatRules.toggleList(vm.state.body, vm.state.formats, bodyField.selection.start, bodyField.selection.end, numbered)
+        if (result.text == vm.state.body && result.formats == vm.state.formats) return
+        vm.setBodyAndFormats(result.text, result.formats)
+        val range = TextRange(result.start, maxOf(result.start, result.end))
+        bodyField = TextFieldValue(result.text, range)
+        pending = emptySet()
+        pendingOff = emptySet()
+    }
+
+    fun clearFormats() {
+        val selection = bodySelection()
+        vm.setFormats(FormatRules.clear(vm.state.formats, selection.min, selection.max))
+        pending = emptySet()
+        pendingOff = emptySet()
+    }
     val senderName = s.identities.firstOrNull { it.id == s.identityId }?.name.orEmpty()
     val completion = if (completionOn && bodyFocused && s.ready && !s.sending) {
         CompletionRules.suggest(bodyField.text, bodyField.selection.start, bodyField.selection.end, s.to, senderName)
@@ -293,6 +415,24 @@ fun ComposeScreen(draftId: String, prefillTo: Address?, onLeave: () -> Unit, onS
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
             Column(Modifier.background(MaterialTheme.colorScheme.background)) {
+                // The format toolbar sits above the keyboard while the body is being written. Signed or
+                // encrypted mail stays plain text, so the tool is replaced by a line that says so.
+                if (bodyFocused && s.ready && !s.sending) {
+                    if (s.protection.sign || s.protection.encrypt) {
+                        FormatBarHint()
+                    } else {
+                        FormatBar(
+                            formats = s.formats,
+                            selection = bodyField.selection,
+                            pending = pending,
+                            pendingOff = pendingOff,
+                            onToggle = ::toggleKind,
+                            onLink = ::openLink,
+                            onList = ::toggleList,
+                            onClear = ::clearFormats,
+                        )
+                    }
+                }
                 // A slot of fixed height while the body has focus, so the chip coming and going does not move the text.
                 if (completionOn && bodyFocused && s.ready) {
                     Box(Modifier.height(48.dp).padding(horizontal = 16.dp), contentAlignment = Alignment.CenterStart) {
@@ -327,17 +467,66 @@ fun ComposeScreen(draftId: String, prefillTo: Address?, onLeave: () -> Unit, onS
             }
             Phase.Ready -> Column(Modifier.padding(padding).fillMaxSize()) {
                 Notices(s, vm)
-                Form(s, vm, toFocus, bodyField, onBodyFocus = { bodyFocused = it }) { value ->
+                Form(s, vm, toFocus, bodyField, onBodyFocus = { bodyFocused = it }) { incoming ->
                     // A body that is being sent is not edited; the field then keeps what the state has (the selection may move).
-                    if (vm.state.sending && value.text != vm.state.body) return@Form
+                    if (vm.state.sending && incoming.text != vm.state.body) return@Form
+                    var value = incoming
+                    val before = vm.state.body
+                    val beforeSelection = bodySelection()
+                    var afterSelection = FormatRules.Sel(value.selection.start, value.selection.end)
+                    var known: FormatRules.Edit? = null
+                    // A keystroke made on text a change elsewhere has since replaced (the field not yet in
+                    // step) is made again on the current text instead of putting the old text back.
+                    val old = bodyField.text
+                    if (old != before) {
+                        val moved = if (value.text == old) null else FormatRules.rebase(old, value.text, before, beforeSelection, afterSelection)
+                        afterSelection = moved?.selection ?: FormatRules.Sel(
+                            FormatRules.moveWith(old, before, afterSelection.start),
+                            FormatRules.moveWith(old, before, afterSelection.end),
+                        )
+                        known = moved?.edit
+                        value = TextFieldValue(moved?.text ?: before, TextRange(afterSelection.start, afterSelection.end))
+                    }
                     bodyField = value
-                    if (value.text != vm.state.body) vm.setBody(value.text)
+                    if (value.text != before) {
+                        // The selections place the change, so typing (or replacing) among repeated
+                        // letters keeps the formats where they belong.
+                        val edit = known ?: FormatRules.change(before, value.text, beforeSelection, afterSelection)
+                        vm.setBody(value.text, edit)
+                        typing = true
+                        // A style kept for the next word is put on it as it is typed, and one turned
+                        // off at the end of a run keeps the run where it was.
+                        val own = FormatRules.ownRanges(value.text).any { edit.at in it.first..(it.last + 1) }
+                        if (own && edit.removed == 0 && edit.inserted > 0) {
+                            var formats = vm.state.formats
+                            for (kind in pending) formats = FormatRules.insertFormat(formats, edit.at, edit.inserted, kind)
+                            for (kind in pendingOff) {
+                                formats = FormatRules.removeKind(formats, kind, edit.at, edit.at + edit.inserted)
+                            }
+                            if (formats != vm.state.formats) vm.setFormats(formats)
+                        }
+                    }
                 }
             }
         }
     }
 
     assistantState.session?.takeIf { it.owner == owner }?.let { AssistantSheet(it, assistant, onReplace = ::replaceWith) }
+    linkTarget?.let { target ->
+        LinkDialog(
+            initial = target.initial,
+            canRemove = FormatRules.linked(vm.state.formats, target.start, target.end),
+            onAdd = { url ->
+                vm.setFormats(FormatRules.link(vm.state.formats, target.start, target.end, url))
+                linkTarget = null
+            },
+            onRemove = {
+                vm.setFormats(FormatRules.unlink(vm.state.formats, target.start, target.end))
+                linkTarget = null
+            },
+            onDismiss = { linkTarget = null },
+        )
+    }
     s.passphrasePrompt?.let { prompt ->
         PassphraseDialog(
             keyName = prompt.keyName,
@@ -561,6 +750,18 @@ private fun Form(
     val colors = MaterialTheme.colorScheme
     val subjectFocus = remember { FocusRequester() }
     val bodyFocus = remember { FocusRequester() }
+    // The line being written is kept in view: the form scrolls so the cursor stands above the
+    // keyboard (and the bars over it) as the text grows, also below the quote.
+    val cursorInView = remember { BringIntoViewRequester() }
+    var bodyLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
+    var bodyHasFocus by remember { mutableStateOf(false) }
+    val cursorMargin = with(LocalDensity.current) { 24.dp.toPx() }
+    LaunchedEffect(body.selection, body.text, bodyLayout, bodyHasFocus) {
+        val layout = bodyLayout ?: return@LaunchedEffect
+        if (!bodyHasFocus || layout.layoutInput.text.text != body.text) return@LaunchedEffect
+        val cursor = layout.getCursorRect(body.selection.end.coerceIn(0, body.text.length))
+        cursorInView.bringIntoView(Rect(cursor.left, cursor.top - cursorMargin, cursor.right, cursor.bottom + cursorMargin))
+    }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         if (s.identities.size > 1) {
             FromField(s.identities, s.identityId, vm::setIdentity, enabled = !s.sending)
@@ -624,10 +825,20 @@ private fun Form(
         BasicTextField(
             value = body,
             onValueChange = onBody,
-            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 320.dp).focusRequester(bodyFocus).onFocusChanged { onBodyFocus(it.isFocused) }.padding(horizontal = 20.dp, vertical = 14.dp),
+            modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 320.dp).focusRequester(bodyFocus)
+                .onFocusChanged {
+                    bodyHasFocus = it.isFocused
+                    onBodyFocus(it.isFocused)
+                }
+                .padding(horizontal = 20.dp, vertical = 14.dp).bringIntoViewRequester(cursorInView),
+            onTextLayout = { bodyLayout = it },
             textStyle = MaterialTheme.typography.bodyLarge.copy(color = colors.onSurface),
             cursorBrush = SolidColor(colors.primary),
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+            // The formats are drawn where they are; offsets map one to one, so the selection never moves.
+            visualTransformation = VisualTransformation { text ->
+                TransformedText(formatAnnotated(text.text, s.formats, colors.primary), OffsetMapping.Identity)
+            },
             decorationBox = { inner ->
                 Box {
                     if (s.body.isEmpty()) {

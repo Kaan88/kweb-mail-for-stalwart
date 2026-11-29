@@ -627,6 +627,46 @@ impl Core {
     }
 }
 
+/// The phone's zone for the dates a quote or a forward carries. A fixed offset ("GMT+03:00",
+/// "UTC-05:30") is used as it is, since no IANA name carries it; UTC when the name cannot be
+/// read, so a draft is still made.
+fn draft_zone(time_zone: &str) -> compose::rules::Zone {
+    let name = time_zone.trim();
+    if let Some(offset) = fixed_offset(name) {
+        return compose::rules::Zone::Offset(offset);
+    }
+    name.parse::<chrono_tz::Tz>().map_or(compose::rules::Zone::default(), compose::rules::Zone::Named)
+}
+
+/// `GMT+03:00`, `GMT-5`, `UTC+05:30`: a sign, hours to two digits, and a half hour.
+fn fixed_offset(name: &str) -> Option<chrono::FixedOffset> {
+    let rest = name.strip_prefix("GMT").or_else(|| name.strip_prefix("UTC"))?;
+    let (sign, rest) = match rest.as_bytes().first()? {
+        b'+' => (1, &rest[1..]),
+        b'-' => (-1, &rest[1..]),
+        _ => return None,
+    };
+    let (hours, minutes) = match rest.split_once(':') {
+        Some((h, m)) => (h, Some(m)),
+        None => (rest, None),
+    };
+    let number = |text: &str| {
+        (!text.is_empty() && text.len() <= 2 && text.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| text.parse::<i32>().ok())
+            .flatten()
+    };
+    let hours = number(hours)?;
+    let minutes = match minutes {
+        None => 0,
+        Some(m) if m.len() == 2 => number(m)?,
+        Some(_) => return None,
+    };
+    if hours > 18 || minutes > 59 {
+        return None;
+    }
+    chrono::FixedOffset::east_opt(sign * (hours * 3600 + minutes * 60))
+}
+
 // ---- M4: sending ----
 #[uniffi::export]
 impl Core {
@@ -640,12 +680,17 @@ impl Core {
     /// source: recipients, subject ("Re: ", "Fwd: " added once), the original quoted in the
     /// text, and for a forward the original's attachments. The source's body is fetched when
     /// the cache does not have it (network, only then). `Existing` opens a server draft.
-    pub fn new_draft(&self, kind: DraftKind) -> Result<Draft> {
+    /// `time_zone` is the zone the phone is in (an IANA name, or a fixed offset the phone names
+    /// as "GMT+03:00"): the quote and the forward header carry the original's moment in it (UTC
+    /// when the name can be read as neither).
+    pub fn new_draft(&self, kind: DraftKind, time_zone: String) -> Result<Draft> {
+        let zone = draft_zone(&time_zone);
         let account_id = self.account_id()?;
         let identities = self.ordered_identities(&account_id)?;
         let (id, at) = (compose::new_id()?, now());
         // (the source was encrypted, its text was decrypted for the quote)
         let mut encrypted = (false, false);
+        let mut quote = None;
         let mut draft = match kind {
             DraftKind::New => compose::blank(&identities, id, at),
             DraftKind::Reply { message_id } => {
@@ -653,21 +698,29 @@ impl Core {
                 let (body, was, opened) = self.answer_source(&message_id, body);
                 encrypted = (was, opened);
                 let delivered = self.delivered_to(&identities, &header, &body);
-                compose::answer(false, (&header, &body), &identities, Some(&delivered), id, at)
+                let (draft, kept) =
+                    compose::answer(false, (&header, &body), &identities, Some(&delivered), id, at, zone);
+                quote = kept;
+                draft
             }
             DraftKind::ReplyAll { message_id } => {
                 let (header, body) = self.source(&account_id, &message_id)?;
                 let (body, was, opened) = self.answer_source(&message_id, body);
                 encrypted = (was, opened);
                 let delivered = self.delivered_to(&identities, &header, &body);
-                compose::answer(true, (&header, &body), &identities, Some(&delivered), id, at)
+                let (draft, kept) =
+                    compose::answer(true, (&header, &body), &identities, Some(&delivered), id, at, zone);
+                quote = kept;
+                draft
             }
             DraftKind::Forward { message_id } => {
                 let (header, body) = self.source(&account_id, &message_id)?;
                 let (body, was, opened) = self.answer_source(&message_id, body);
                 encrypted = (was, opened);
                 let delivered = self.delivered_to(&identities, &header, &body);
-                compose::forward((&header, &body), &identities, Some(&delivered), id, at)
+                let (draft, kept) = compose::forward((&header, &body), &identities, Some(&delivered), id, at, zone);
+                quote = kept;
+                draft
             }
             DraftKind::Existing { message_id } => {
                 return self.open_draft(&account_id, &message_id, &identities, id, at)
@@ -675,7 +728,11 @@ impl Core {
         };
         draft.protection = self.starting_protection(&account_id, &draft.identity_id, encrypted.0);
         draft.protection.quotes_decrypted = encrypted.1;
-        self.store.draft_insert(&account_id, &draft, None, false)?;
+        // A message that was encrypted is quoted as text: what was decrypted here is never kept.
+        if encrypted.0 {
+            quote = None;
+        }
+        self.store.draft_insert_quoted(&account_id, &draft, quote.as_ref(), None, false)?;
         Ok(draft)
     }
 
@@ -685,7 +742,25 @@ impl Core {
     pub fn save_draft(&self, draft: Draft) -> Result<Draft> {
         check_draft_id(&draft.id)?;
         let account_id = self.account_id()?;
-        let draft = self.with_swapped_signature(&account_id, draft)?;
+        let draft = self.prepared_draft(&account_id, draft)?;
+        let saved = self.store.draft_save(&account_id, &draft, now())?;
+        self.poke();
+        Ok(saved)
+    }
+
+    /// The user chose another sender: the draft as the screen shows it, with `identity_id` as its
+    /// sender and, when the signature of the sender it had stands there untouched, the new
+    /// sender's signature in its place (the formatting below it moves with the text). The result is
+    /// stored like [`Core::save_draft`], so the screen, the cache and what is sent are one text.
+    /// Never needs the network.
+    pub fn change_sender(&self, draft: Draft, identity_id: String) -> Result<Draft> {
+        check_draft_id(&draft.id)?;
+        let account_id = self.account_id()?;
+        // Whatever the screen did before (a sender changed elsewhere) is settled first.
+        let draft = self.prepared_draft(&account_id, draft)?;
+        let identities = self.store.identities_list(&account_id)?;
+        let quote = self.store.draft_get(&account_id, &draft.id)?.and_then(|row| row.quote);
+        let draft = with_sender(&identities, draft, identity_id, quote.as_ref().map(|q| q.plain.as_str()));
         let saved = self.store.draft_save(&account_id, &draft, now())?;
         self.poke();
         Ok(saved)
@@ -783,7 +858,7 @@ impl Core {
         if !self.store.identities_list(&account_id)?.iter().any(|i| i.id == draft.identity_id) {
             return Err(Error::invalid("choose an address to send from"));
         }
-        let draft = self.with_swapped_signature(&account_id, draft)?;
+        let draft = self.prepared_draft(&account_id, draft)?;
         let at = now();
         let send_at = at + i64::from(delay_secs);
         // A signed or encrypted message is made now, before anything is stored as sending: when it cannot be
@@ -878,6 +953,25 @@ fn check_draft_id(id: &str) -> Result<()> {
     } else {
         Err(Error::invalid("not a draft id"))
     }
+}
+
+/// `draft` (whose sender is still the one it had) with `identity_id` as its sender: the old
+/// sender's signature, if it stands there untouched, becomes the new one's, and the formatting
+/// below it moves with the text. The one place a sender change touches the body. `quoted` is the
+/// quoted original the draft holds (a signature inside it is never swapped).
+fn with_sender(identities: &[Identity], mut draft: Draft, identity_id: String, quoted: Option<&str>) -> Draft {
+    let signature_of = |id: &str| identities.iter().find(|i| i.id == id).map_or(String::new(), |i| i.signature.clone());
+    let (old, new) = (signature_of(&draft.identity_id), signature_of(&identity_id));
+    if draft.identity_id != identity_id {
+        if let Some(swapped) = compose::rules::swap_signature_beside(&draft.body, &old, &new, quoted) {
+            // The ranges count UTF-16 units, the swap counts bytes: the moved text keeps its formats.
+            let (at, removed, inserted) = swapped.units(&draft.body);
+            draft.formats = compose::html::shift(&draft.formats, at, removed, inserted);
+            draft.body = swapped.body;
+        }
+    }
+    draft.identity_id = identity_id;
+    draft
 }
 
 fn read_error(e: std::io::Error) -> Error {
@@ -998,21 +1092,22 @@ impl Core {
         Ok(list)
     }
 
-    /// The draft as the user has it, with the signature of the sender swapped when the sender
-    /// was changed since the draft was stored and the old signature stands there untouched.
-    fn with_swapped_signature(&self, account_id: &str, mut draft: Draft) -> Result<Draft> {
+    /// The draft as it is to be stored or sent: one kind of line ending, with the formatting moved
+    /// with it, and the signature of the sender swapped when the sender was changed since the draft
+    /// was stored and the old signature stands there untouched (the formatting below it moves too).
+    fn prepared_draft(&self, account_id: &str, draft: Draft) -> Result<Draft> {
+        let (body, formats) = compose::html::normalize(&draft.body, &draft.formats);
+        let mut draft = Draft { body, formats, ..draft };
         let Some(stored) = self.store.draft_get(account_id, &draft.id)? else { return Ok(draft) };
         if stored.draft.identity_id == draft.identity_id {
             return Ok(draft);
         }
+        // The sender was changed without `change_sender` (the CLI, an older caller): the swap is
+        // made here, from the sender the cache has.
         let identities = self.store.identities_list(account_id)?;
-        let signature_of =
-            |id: &str| identities.iter().find(|i| i.id == id).map_or(String::new(), |i| i.signature.clone());
-        let (old, new) = (signature_of(&stored.draft.identity_id), signature_of(&draft.identity_id));
-        if let Some(body) = compose::rules::swap_signature(&draft.body, &old, &new) {
-            draft.body = body;
-        }
-        Ok(draft)
+        let new = std::mem::take(&mut draft.identity_id);
+        draft.identity_id = stored.draft.identity_id;
+        Ok(with_sender(&identities, draft, new, stored.quote.as_ref().map(|q| q.plain.as_str())))
     }
 
     /// Asks the server to hold a message that was just sent for the time it has left. Best
@@ -2041,8 +2136,9 @@ impl Core {
     /// makes one for the user's own mail: `kind` names the message (its `message_id` is an id
     /// in `account`) and must be a reply, reply to all or forward. The draft is the user's own,
     /// sent from the user's own address; attachments of a forwarded message are copied into
-    /// the user's own account so they can be sent.
-    pub fn new_draft_from_shared(&self, account: String, kind: DraftKind) -> Result<Draft> {
+    /// the user's own account so they can be sent. `time_zone`: as [`Core::new_draft`].
+    pub fn new_draft_from_shared(&self, account: String, kind: DraftKind, time_zone: String) -> Result<Draft> {
+        let zone = draft_zone(&time_zone);
         let (all, forward, message_id) = match kind {
             DraftKind::Reply { message_id } => (false, false, message_id),
             DraftKind::ReplyAll { message_id } => (true, false, message_id),
@@ -2060,10 +2156,10 @@ impl Core {
             Ok((conn.shared_message(shared, mid).await?, conn.shared_header_ids(shared, mid).await?))
         })?;
         let source = (&message.header, &message.body);
-        let mut draft = if forward {
-            compose::forward(source, &identities, None, id, at)
+        let (mut draft, mut quote) = if forward {
+            compose::forward(source, &identities, None, id, at, zone)
         } else {
-            compose::answer(all, source, &identities, None, id, at)
+            compose::answer(all, source, &identities, None, id, at, zone)
         };
         // The source is not a message of the user's own account: sending must not mark an own
         // message of the same id as answered, and the threading is taken from here.
@@ -2076,11 +2172,17 @@ impl Core {
                     self.with_connection(|conn| async move { conn.shared_copy_files(shared, files).await })?;
             }
         }
+        // The pictures of the original are files of the shared account, not of the one that
+        // sends: the HTML is kept without them, so no picture arrives broken.
+        if let Some(kept) = &mut quote {
+            kept.html = compose::clean::clean(&kept.html, &[]);
+            kept.inline.clear();
+        }
         let threading = if forward { Threading::default() } else { compose::answer_threading(&ids) };
         // Copied files are referenced by nothing on the server yet: a dirty draft makes the
         // Drafts copy at once, which pins them (as `add_attachment` does).
         let copied = !draft.attachments.is_empty();
-        self.store.draft_insert(&account_id, &draft, Some(&threading), copied)?;
+        self.store.draft_insert_quoted(&account_id, &draft, quote.as_ref(), Some(&threading), copied)?;
         if copied {
             self.poke();
         }
@@ -2443,7 +2545,7 @@ impl Core {
         if self.store.identities_list(&self.account_id()?)?.is_empty() {
             return Err(Error::invalid("The account has no address to send from."));
         }
-        let mut draft = self.new_draft(DraftKind::New)?;
+        let mut draft = self.new_draft(DraftKind::New, "UTC".into())?;
         draft.to = vec![Address { name: String::new(), email: mail.to }];
         draft.subject = mail.subject;
         draft.body = mail.body;
@@ -2514,7 +2616,7 @@ impl Core {
         }
         let at = now();
         compose::later::check_schedule(send_at, at)?;
-        let draft = self.with_swapped_signature(&account_id, draft)?;
+        let draft = self.prepared_draft(&account_id, draft)?;
         // The lock first: a pass that is running would take the row for a call that died and
         // make it a draft again. The row is written only once nothing else works on the mail.
         let _sending = self.rt.block_on(self.store.send_lock().lock());
@@ -2709,6 +2811,7 @@ impl Core {
                 name: i.name.clone(),
                 email: i.email.clone(),
                 signature: i.signature.clone(),
+                html_signature: i.html_signature.clone(),
             })
             .collect();
         self.store.identities_replace(account_id, &plain)?;

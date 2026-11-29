@@ -164,9 +164,14 @@ pub(super) async fn make_copy(
     let threading = threading_of(conn, store, account_id, row).await?;
     let replaces = row.draft.server_id.as_deref();
     let headers = (threading.in_reply_to.as_slice(), threading.references.as_slice());
-    let copy = conn.save_draft_copy(&row.draft, from, headers, drafts_id, replaces).await?;
-    store.draft_saved(account_id, &row.draft.id, &copy, row.rev)?;
-    Ok(copy)
+    let copy = conn.save_draft_copy(&row.draft, row.quote.as_ref(), from, headers, drafts_id, replaces).await?;
+    // A picture of the original that the server no longer had was left out of the copy: the
+    // draft remembers that, so the next send and the next look at it do not name it again.
+    if copy.quote != row.quote {
+        store.draft_set_quote(account_id, &row.draft.id, copy.quote.as_ref())?;
+    }
+    store.draft_saved(account_id, &row.draft.id, &copy.id, row.rev)?;
+    Ok(copy.id)
 }
 
 /// The Message-IDs an answer carries, looked up once (when the server can be asked) and kept.
