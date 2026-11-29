@@ -686,6 +686,7 @@ impl Core {
     pub fn new_draft(&self, kind: DraftKind, time_zone: String) -> Result<Draft> {
         let zone = draft_zone(&time_zone);
         let account_id = self.account_id()?;
+        self.refresh_identities_for_draft(&account_id);
         let identities = self.ordered_identities(&account_id)?;
         let (id, at) = (compose::new_id()?, now());
         // (the source was encrypted, its text was decrypted for the quote)
@@ -2797,6 +2798,20 @@ impl Core {
 }
 
 impl Core {
+    /// Opening a draft reads the sender identities (one small call, not one per key) so a signature or
+    /// name changed on the server shows at once; the hourly directory refresh alone left an old one in
+    /// compose. Quiet: a server that does not answer within a few seconds, or an error, leaves the
+    /// cached identities in use, so composing offline still works.
+    fn refresh_identities_for_draft(&self, account_id: &str) {
+        let fresh =
+            self.with_connection_within(Some(Duration::from_secs(4)), |conn| async move { conn.identities().await });
+        if let Ok(list) = fresh {
+            if !list.is_empty() {
+                let _ = self.store.identities_replace(account_id, &list);
+            }
+        }
+    }
+
     /// Puts the identities the server gave in the cache and returns them with the default
     /// first: the one chosen here if there still is one, else the server's first.
     fn remember_identities(

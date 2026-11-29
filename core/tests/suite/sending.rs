@@ -168,6 +168,49 @@ fn the_first_pass_caches_the_identities_and_later_ones_leave_them_for_an_hour() 
 }
 
 #[test]
+fn a_new_draft_uses_the_signature_the_server_has_now_and_a_silent_server_leaves_the_cache() {
+    let rig = Rig::synced();
+    // The signature is changed on the server; the hourly refresh has not run again.
+    rig.server.set_identities(&[
+        (
+            "i1",
+            "Alice Test",
+            USERNAME,
+            "New Name
+New Corp",
+        ),
+        ("i2", "Alias", "alias@example.test", ""),
+    ]);
+    let draft = rig.core.new_draft(DraftKind::New, "UTC".into()).unwrap();
+    assert_eq!(
+        draft.body,
+        "
+
+-- 
+New Name
+New Corp"
+    );
+    assert_eq!(
+        rig.core.identities().unwrap()[0].signature,
+        "New Name
+New Corp",
+        "the cache is made current too"
+    );
+    // An empty answer (or an error) does not wipe the cache: the next draft still has a sender.
+    rig.server.set_identities(&[]);
+    let again = rig.core.new_draft(DraftKind::New, "UTC".into()).unwrap();
+    assert_eq!(again.identity_id, "i1");
+    assert_eq!(
+        again.body,
+        "
+
+-- 
+New Name
+New Corp"
+    );
+}
+
+#[test]
 fn a_failed_directory_refresh_does_not_fail_the_pass_and_is_tried_again() {
     let rig = Rig::new();
     rig.server.set_identities(&[]);
