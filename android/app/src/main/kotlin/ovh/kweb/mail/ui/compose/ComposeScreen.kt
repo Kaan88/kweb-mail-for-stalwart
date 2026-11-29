@@ -80,6 +80,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -467,7 +473,21 @@ fun ComposeScreen(draftId: String, prefillTo: Address?, onLeave: () -> Unit, onS
             }
             Phase.Ready -> Column(Modifier.padding(padding).fillMaxSize()) {
                 Notices(s, vm)
-                Form(s, vm, toFocus, bodyField, onBodyFocus = { bodyFocused = it }) { incoming ->
+                Form(s, vm, toFocus, bodyField, onBodyFocus = { bodyFocused = it }, onEnter = {
+                    val selection = bodyField.selection
+                    if (vm.state.sending || !selection.collapsed || bodyField.text != vm.state.body) {
+                        false
+                    } else {
+                        FormatRules.enterInList(vm.state.body, vm.state.formats, selection.start)?.let { listed ->
+                            vm.setBodyAndFormats(listed.text, listed.formats)
+                            bodyField = TextFieldValue(listed.text, TextRange(listed.start))
+                            pending = emptySet()
+                            pendingOff = emptySet()
+                            typing = true
+                            true
+                        } ?: false
+                    }
+                }) { incoming ->
                     // A body that is being sent is not edited; the field then keeps what the state has (the selection may move).
                     if (vm.state.sending && incoming.text != vm.state.body) return@Form
                     var value = incoming
@@ -504,6 +524,17 @@ fun ComposeScreen(draftId: String, prefillTo: Address?, onLeave: () -> Unit, onS
                                 formats = FormatRules.removeKind(formats, kind, edit.at, edit.at + edit.inserted)
                             }
                             if (formats != vm.state.formats) vm.setFormats(formats)
+                        }
+                        // Enter in a list starts the next item; Enter on an empty item ends the list.
+                        if (edit.removed == 0 && edit.inserted == 1 && afterSelection.start == afterSelection.end &&
+                            afterSelection.start == edit.at + 1
+                        ) {
+                            FormatRules.continueList(vm.state.body, vm.state.formats, edit.at)?.let { listed ->
+                                vm.setBodyAndFormats(listed.text, listed.formats)
+                                bodyField = TextFieldValue(listed.text, TextRange(listed.start))
+                                pending = emptySet()
+                                pendingOff = emptySet()
+                            }
                         }
                     }
                 }
@@ -745,6 +776,7 @@ private fun Form(
     toFocus: FocusRequester,
     body: TextFieldValue,
     onBodyFocus: (Boolean) -> Unit,
+    onEnter: () -> Boolean,
     onBody: (TextFieldValue) -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -826,6 +858,12 @@ private fun Form(
             value = body,
             onValueChange = onBody,
             modifier = Modifier.fillMaxWidth().defaultMinSize(minHeight = 320.dp).focusRequester(bodyFocus)
+                // Enter from a hardware keyboard arrives as a key, not as typed text: in a list it does what the
+                // keyboard's Enter does; elsewhere the field types its own break.
+                .onPreviewKeyEvent { event ->
+                    (event.key == Key.Enter || event.key == Key.NumPadEnter) && !event.isShiftPressed &&
+                        event.type == KeyEventType.KeyDown && onEnter()
+                }
                 .onFocusChanged {
                     bodyHasFocus = it.isFocused
                     onBodyFocus(it.isFocused)

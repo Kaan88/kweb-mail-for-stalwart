@@ -427,7 +427,8 @@ pub fn forward(
     let quote = quote_of(body, &text);
     let draft = Draft {
         subject: rules::forward_subject(&header.subject),
-        body: rules::with_signature(&text, signature(identity)),
+        // Gmail puts the signature above the forwarded message, as in a reply.
+        body: rules::reply_with_signature(&text, signature(identity)),
         attachments: files(body),
         source_message_id: Some(header.id.clone()),
         is_forward: true,
@@ -685,7 +686,7 @@ Shop
         b.cc = vec![addr("Me", "me+x@x.org")];
         let d = pass_on((&header(), &b), &ids(), Some(&[]));
         assert_eq!(d.identity_id, "2");
-        assert!(d.body.ends_with("\n\n-- \nMe\nAcme"));
+        assert!(d.body.starts_with("\n\n-- \nMe\nAcme\n\n"), "{}", d.body);
         b.cc = Vec::new();
         assert_eq!(pass_on((&header(), &b), &ids(), Some(&[])).identity_id, "1");
     }
@@ -938,7 +939,7 @@ Shop
         assert_eq!(quote.html, "<p>Hello there</p><p><img src=\"cid:logo\"></p>");
         assert_eq!(quote.inline.len(), 1);
         assert_eq!(d.attachments, vec![file("f1", false)], "the file goes as a file");
-        assert!(d.body.starts_with(&quote.plain), "the forwarded text stands as it was made");
+        assert!(d.body.ends_with(&quote.plain), "the forwarded text stands as it was made");
     }
 
     #[test]
@@ -949,11 +950,16 @@ Shop
         assert!(d.is_forward);
         assert_eq!(d.source_message_id.as_deref(), Some("m1"));
         assert_eq!(d.attachments, vec![file("f1", false)]);
-        assert!(d.body.starts_with("\n\n---------- Forwarded message ---------\nFrom: Ann <ann@x.org>\n"));
+        // Gmail's order: room to write, the signature, then the forwarded message.
+        assert!(
+            d.body.starts_with("\n\n-- \nMe\nAcme\n\n---------- Forwarded message ---------\nFrom: Ann <ann@x.org>\n"),
+            "{}",
+            d.body
+        );
         let header_block =
             "Date: Fri, Jan 2, 2026 at 3:03 AM\nSubject: Plans\nTo: Me <me@x.org>, Bo <bo@x.org>\nCc: Cy <cy@x.org>\n\nHello\nthere";
         assert!(d.body.contains(header_block), "{}", d.body);
-        assert!(d.body.ends_with("\n\n-- \nMe\nAcme"));
+        assert!(d.body.ends_with("Hello\nthere"), "{}", d.body);
     }
 
     #[test]

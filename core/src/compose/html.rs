@@ -1183,6 +1183,25 @@ mod tests {
     }
 
     #[test]
+    fn a_forward_with_the_signature_above_puts_it_before_gmails_header() {
+        let header = "---------- Forwarded message ---------\nFrom: Ann <ann@x.org>\nSubject: Plans\n\nHello";
+        let plain = format!("\n\n{header}");
+        let body = format!("Look\n\n-- \nMe\nAcme{plain}");
+        for html in [
+            body_html(&body),
+            body_html_with(
+                &body,
+                Extras { quote: Some(Quote { plain: &plain, html: "<p>Hello</p>" }), ..Default::default() },
+            ),
+        ] {
+            let signature = html.find("gmail_signature\">Me<br>Acme</div>").expect("the signature is drawn");
+            let forwarded = html.find("---------- Forwarded message ---------").expect("the header is drawn");
+            assert!(signature < forwarded, "{html}");
+            assert_eq!(html.matches("gmail_signature\"").count(), 1, "{html}");
+        }
+    }
+
+    #[test]
     fn a_forward_to_html_mail_keeps_gmails_header_and_the_html() {
         let header = "---------- Forwarded message ---------\nFrom: Ann <ann@x.org>\n\
                       Date: Tue, Nov 25, 2026 at 10:30 PM\nSubject: Plans\nTo: Me <me@x.org>";

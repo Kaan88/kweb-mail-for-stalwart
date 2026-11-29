@@ -162,4 +162,75 @@ class QuoteFoldingTest {
         val text = "a\n> q\nb\n\n> r\n\n> s\nc\n"
         assertEquals(text, QuoteFolding.splitText(text, foldAll = true).joinToString("\n") { it.text })
     }
+
+    private val outlookWeb = "<html><body><div>Thanks, see below.</div><div id=\"appendonsend\"></div>" +
+        "<hr style=\"display:inline-block;width:98%\" tabindex=\"-1\">" +
+        "<div id=\"divRplyFwdMsg\" dir=\"ltr\"><font face=\"Calibri\"><b>From:</b> Ann &lt;ann@x.org&gt;<br><b>Sent:</b> Monday<br>" +
+        "<b>To:</b> Me<br><b>Subject:</b> Plans</font><div>&nbsp;</div></div>" +
+        "<div><div>the older message</div><div>more</div></div></body></html>"
+
+    @Test fun outlooksHistoryIsFoldedFromItsRuleToTheEndOfTheBody() {
+        val out = QuoteFolding.foldHtml(outlookWeb, label, foldAll = true)
+        assertTrue(out, out.contains("<div>Thanks, see below.</div><details class=\"kq\"><summary>… Quoted text</summary><div id=\"appendonsend\"></div><hr "))
+        assertTrue(out, out.contains("<div>more</div></div></details></body></html>"))
+        // Nothing is lost: the fold only adds its wrapper.
+        assertEquals(outlookWeb, out.replace("<details class=\"kq\"><summary>… Quoted text</summary>", "").replace("</details>", ""))
+    }
+
+    @Test fun outlooksIdsMayBeWrittenWithoutQuotes() {
+        val html = outlookWeb.replace("\"appendonsend\"", "appendonsend").replace("\"divRplyFwdMsg\"", "divRplyFwdMsg")
+        assertTrue(QuoteFolding.foldHtml(html, label, foldAll = true).contains("<details class=\"kq\">"))
+    }
+
+    @Test fun outlooksHistoryStaysOpenInAShortConversationWhenItIsShort() {
+        assertEquals(outlookWeb, QuoteFolding.foldHtml(outlookWeb, label, foldAll = false))
+    }
+
+    @Test fun aLongOutlookHistoryIsFoldedInAShortConversation() {
+        val html = outlookWeb.replace("the older message", "word ".repeat(400))
+        assertTrue(QuoteFolding.foldHtml(html, label, foldAll = false).contains("<details class=\"kq\">"))
+    }
+
+    @Test fun outlooksNewReferenceContainerAndDesktopBlockAreFoldedToo() {
+        val container = "<div>Reply</div><div id=\"mail-editor-reference-message-container\"><div>old stuff</div></div>"
+        assertTrue(QuoteFolding.foldHtml(container, label, foldAll = true).contains("<details class=\"kq\"><summary>… Quoted text</summary><div id=\"mail-editor-reference-message-container\">"))
+        val desktop = "<div class=WordSection1><p>Reply</p><div><div style='border:none;border-top:solid #E1E1E1 1.0pt;padding:3.0pt 0in 0in 0in'>" +
+            "<p class=MsoNormal><b><span>From:</span></b><span> Ann</span><br><b>Sent:</b> Monday</p></div></div><p>old text</p></div>"
+        val out = QuoteFolding.foldHtml(desktop, label, foldAll = true)
+        assertTrue(out, out.contains("<p>Reply</p><details class=\"kq\"><summary>… Quoted text</summary><div><div style="))
+        assertTrue(out, out.contains("<p>old text</p></details></div>"))
+    }
+
+    @Test fun aRuleThatIsNotOutlooksIsNotFolded() {
+        val html = "<p>Hi</p><hr><p>Footer</p><div style=\"border-top:solid #E1E1E1 1pt\">Plain note</div>"
+        assertEquals(html, QuoteFolding.foldHtml(html, label, foldAll = true))
+    }
+
+    @Test fun anOutlookHistoryWithAGmailQuoteInsideIsOneFold() {
+        val html = outlookWeb.replace("the older message", "<div class=\"gmail_quote\">older</div>")
+        val out = QuoteFolding.foldHtml(html, label, foldAll = true)
+        assertEquals(1, Regex("<details").findAll(out).count())
+    }
+
+    @Test fun outlooksPlainTextHistoryIsCutOut() {
+        val text = "Thanks, see below.\n\n________________________________\nFrom: Ann <ann@x.org>\nSent: Monday, November 24, 2026 9:00 AM\n" +
+            "To: Me\nSubject: Plans\n\nOlder text\n> deeper\nmore"
+        val parts = QuoteFolding.splitText(text, foldAll = true)
+        assertEquals(2, parts.size)
+        assertFalse(parts[0].quoted)
+        assertEquals("Thanks, see below.\n", parts[0].text)
+        assertTrue(parts[1].quoted)
+        assertTrue(parts[1].text.startsWith("________________________________\nFrom: Ann"))
+        assertEquals(text, parts.joinToString("\n") { it.text })
+        // The older form, and the same with a short conversation and a short history: left open.
+        val old = "Ok\n\n-----Original Message-----\nFrom: Ann\nSent: Monday\nTo: Me\nSubject: x\n\nbody"
+        assertEquals(2, QuoteFolding.splitText(old, foldAll = true).size)
+        assertEquals(1, QuoteFolding.splitText(old, foldAll = false).size)
+        // A forward's header with "Date:" is not Outlook's history.
+        val forward = "FYI\n\nFrom: Ann <ann@x.org>\nDate: Monday\nSubject: x\nTo: Me\n\nbody"
+        assertEquals(1, QuoteFolding.splitText(forward, foldAll = true).size)
+        // A message of nothing but the history is left open.
+        val only = "________________________________\nFrom: Ann\nSent: Monday\nTo: Me\n\nbody"
+        assertEquals(1, QuoteFolding.splitText(only, foldAll = true).size)
+    }
 }

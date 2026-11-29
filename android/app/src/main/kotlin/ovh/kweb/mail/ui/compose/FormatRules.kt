@@ -552,6 +552,73 @@ object FormatRules {
         return ListEdit(text, newFormats, mapped.first, mapped.second)
     }
 
+    /**
+     * What Enter does in a list, as Gmail does it. [text] is the body after a line break was typed at [at] (with [formats]
+     * already moved by that break): a break at the end of an item (or inside it) starts the next item, with the next number
+     * in a numbered list and the items below it numbered again; a break at the end of an empty item ends the list (the marker
+     * and the break are taken out and the cursor stays on that line, plain). Null when this is not a list's Enter (the line is
+     * not an item, it is not the user's own text, or [at] is not a lone line break), and nothing is changed then.
+     */
+    fun continueList(text: String, formats: List<TextFormat>, at: Int): ListEdit? {
+        if (at < 0 || at >= text.length || text[at] != '\n') return null
+        val lineStart = if (at > 0) text.lastIndexOf('\n', at - 1) + 1 else 0
+        val line = text.substring(lineStart, at)
+        val (kind, content) = item(line) ?: return null
+        if (ownRanges(text).none { lineStart in it.first..(it.last + 1) }) return null
+        val lineEnd = text.indexOf('\n', at + 1).let { if (it < 0) text.length else it }
+        if (content.isEmpty() && at + 1 == lineEnd) {
+            // The empty item the user pressed Enter on: the list ends here.
+            val out = text.substring(0, lineStart) + text.substring(at + 1)
+            val moved = applyEdits(formats, listOf(Edit(lineStart, at + 1 - lineStart, 0)), out.length)
+            return ListEdit(out, moved, lineStart, lineStart)
+        }
+        val number = if (kind == Kind.Number) (line.takeWhile { it in '0'..'9' }.toIntOrNull() ?: return null) + 1 else 0
+        val marker = if (kind == Kind.Bullet) BULLET else "$number. "
+        // Every change, in the offsets of [text]: the new item's marker, and the new number of each numbered line below it.
+        val edits = arrayListOf(Edit(at + 1, 0, marker.length))
+        val replacement = hashMapOf<Int, String>(at + 1 to marker)
+        if (kind == Kind.Number) {
+            var next = number + 1
+            var start = lineEnd + 1
+            while (start <= text.length) {
+                val end = text.indexOf('\n', start).let { if (it < 0) text.length else it }
+                val below = text.substring(start, end)
+                val (k, rest) = item(below) ?: break
+                if (k != Kind.Number) break
+                val oldLength = below.length - rest.length
+                val wanted = "$next. "
+                if (below.substring(0, oldLength) != wanted) {
+                    edits.add(Edit(start, oldLength, wanted.length))
+                    replacement[start] = wanted
+                }
+                next++
+                if (end >= text.length) break
+                start = end + 1
+            }
+        }
+        val out = StringBuilder()
+        var done = 0
+        for (e in edits.sortedBy { it.at }) {
+            out.append(text, done, e.at).append(replacement.getValue(e.at))
+            done = e.at + e.removed
+        }
+        out.append(text, done, text.length)
+        val cursor = at + 1 + marker.length
+        return ListEdit(out.toString(), applyEdits(formats, edits, out.length), cursor, cursor)
+    }
+
+    /**
+     * The same as [continueList] for an Enter that arrives as a key (a hardware keyboard), where the field has not yet
+     * typed the line break: the break is put at [cursor] here and then handled as [continueList] does. Null when this is
+     * not a list's Enter; the field then types its own break, so there is never a double one.
+     */
+    fun enterInList(text: String, formats: List<TextFormat>, cursor: Int): ListEdit? {
+        if (cursor < 0 || cursor > text.length) return null
+        val broken = text.substring(0, cursor) + "\n" + text.substring(cursor)
+        val moved = applyEdits(formats, listOf(Edit(cursor, 0, 1)), broken.length)
+        return continueList(broken, moved, cursor)
+    }
+
     private fun mapSelection(edits: List<Edit>, start: Int, end: Int, limit: Int): Pair<Int, Int> {
         val sorted = edits.sortedBy { it.at }
         return mapOffset(sorted, start).coerceIn(0, limit) to mapOffset(sorted, end).coerceIn(0, limit)

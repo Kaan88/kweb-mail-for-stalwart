@@ -457,4 +457,66 @@ class FormatRulesTest {
         val at = body.indexOf("> quoted")
         assertEquals(body, FormatRules.toggleList(body, emptyList(), at, at + 5, false).text)
     }
+
+    @Test
+    fun enter_in_a_list_starts_the_next_item_and_enter_on_an_empty_one_ends_it() {
+        val b = "\u2022 "
+        // Enter at the end of the last bullet.
+        val one = FormatRules.continueList("${b}milk\n", emptyList(), 6)!!
+        assertEquals("${b}milk\n$b", one.text)
+        assertEquals(one.text.length, one.start)
+        // Enter on that empty item (typed again): the marker and the break go, the cursor stays on the plain line.
+        val ended = FormatRules.continueList("${b}milk\n$b\n", emptyList(), 9)!!
+        assertEquals("${b}milk\n", ended.text)
+        assertEquals(7, ended.start)
+        // In the middle of an item the rest of it becomes the next item.
+        val split = FormatRules.continueList("${b}ab\ncd", emptyList(), 4)!!
+        assertEquals("${b}ab\n${b}cd", split.text)
+        assertEquals(7, split.start)
+        // Numbers continue, and the items below are numbered again.
+        val numbered = FormatRules.continueList("1. a\n\n2. b\n3. c\nafter", emptyList(), 4)!!
+        assertEquals("1. a\n2. \n3. b\n4. c\nafter", numbered.text)
+        assertEquals(8, numbered.start)
+        // A numbered list ended on an empty item.
+        assertEquals("1. a\n", FormatRules.continueList("1. a\n2. \n", emptyList(), 8)!!.text)
+        // Not a list, a line break that is not at an item, and the quote or signature are left alone.
+        assertEquals(null, FormatRules.continueList("hello\n", emptyList(), 5))
+        assertEquals(null, FormatRules.continueList("-- \n${b}Sig\n", emptyList(), 9))
+        assertEquals(null, FormatRules.continueList("x", emptyList(), 0))
+    }
+
+    @Test
+    fun a_hardware_enter_does_what_the_keyboards_enter_does() {
+        val b = "• "
+        // The break is not typed yet: the rule puts it in and continues, with no double break.
+        val one = FormatRules.enterInList("${b}milk", emptyList(), 6)!!
+        assertEquals("${b}milk\n$b", one.text)
+        assertEquals(one.text.length, one.start)
+        // On the empty item the list ends.
+        val ended = FormatRules.enterInList("${b}milk\n$b", emptyList(), 9)!!
+        assertEquals("${b}milk\n", ended.text)
+        assertEquals(7, ended.start)
+        // Numbers: the next number, the ones below renumbered.
+        val numbered = FormatRules.enterInList("1. a\n2. b\n3. c", emptyList(), 4)!!
+        assertEquals("1. a\n2. \n3. b\n4. c", numbered.text)
+        assertEquals(8, numbered.start)
+        // Numbered list ended on an empty item.
+        assertEquals("1. a\n", FormatRules.enterInList("1. a\n2. ", emptyList(), 8)!!.text)
+        // Not a list: null, so the field types its own break.
+        assertEquals(null, FormatRules.enterInList("hello", emptyList(), 5))
+        assertEquals(null, FormatRules.enterInList("x", emptyList(), 9))
+        // Same result as the on-screen path for the same keystroke.
+        val typed = FormatRules.continueList("${b}milk\n", emptyList(), 6)!!
+        assertEquals(typed, FormatRules.enterInList("${b}milk", emptyList(), 6))
+    }
+
+    @Test
+    fun enter_in_a_list_moves_the_formats_with_the_text() {
+        val b = "\u2022 "
+        // The break was typed after "a"; "b" (offsets 7..8) is bold.
+        val result = FormatRules.continueList("${b}a\n\n${b}b", listOf(bold(7, 8)), 3)!!
+        assertEquals("${b}a\n$b\n${b}b", result.text)
+        assertEquals(listOf(bold(9, 10)), result.formats)
+        assertEquals("b", result.text.substring(9, 10))
+    }
 }

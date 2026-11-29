@@ -392,7 +392,7 @@ pub fn swap_signature_beside(body: &str, old: &str, new: &str, quoted: Option<&s
     // one. The last one: in a forward the draft's own signature ends the body, after the
     // forwarded text (which can carry the same block); in a reply it stands before the quote,
     // whose lines start "> ". Never inside the quoted original the draft holds.
-    let at = body
+    let found: Vec<usize> = body
         .match_indices(old_core)
         .map(|(at, _)| at)
         .filter(|&at| {
@@ -401,7 +401,13 @@ pub fn swap_signature_beside(body: &str, old: &str, new: &str, quoted: Option<&s
                 && (rest.is_empty() || rest.starts_with('\n'))
                 && !quote.as_ref().is_some_and(|q| q.start < at + old_core.len() && at < q.end)
         })
-        .last()?;
+        .collect();
+    // A forward has the signature above the forwarded header (as Gmail writes it): one there is the
+    // user's. Drafts made before that (the signature at the end) still swap, by the last match.
+    let above_forward = body
+        .find("\n---------- Forwarded message ---------")
+        .and_then(|forward_at| found.iter().copied().find(|&at| at < forward_at));
+    let at = above_forward.or_else(|| found.last().copied())?;
     // The line breaks above the "-- " line go with it: two while the blank line is there, one
     // when the user wrote on it, none at the start of the body.
     let lead = if body[..at].ends_with("\n\n") { 2 } else { usize::from(at > 0) };
@@ -1073,6 +1079,13 @@ mod tests {
     fn the_signature_of_a_forward_is_swapped_at_the_end_not_inside_the_forwarded_text() {
         let body = "Hi\n\n-- \nOld\n\n-- \nOld";
         assert_eq!(body_of(swap_signature(body, "Old", "New")).as_deref(), Some("Hi\n\n-- \nOld\n\n-- \nNew"));
+        // Gmail's order, with no stored quote to tell them apart: the one above the forwarded header is the user's.
+        let above =
+            "Hi\n\n-- \nOld\n\n\n---------- Forwarded message ---------\nFrom: Me <me@x.org>\n\nPlan\n\n-- \nOld";
+        assert_eq!(
+            body_of(swap_signature(above, "Old", "New")).as_deref(),
+            Some("Hi\n\n-- \nNew\n\n\n---------- Forwarded message ---------\nFrom: Me <me@x.org>\n\nPlan\n\n-- \nOld")
+        );
         // A reply: the signature stands before the quote.
         let reply = "\n\n-- \nOld\n\nOn Monday Bo wrote:\n> hi";
         assert_eq!(

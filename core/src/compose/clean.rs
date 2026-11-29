@@ -153,7 +153,144 @@ pub fn clean(html: &str, keep_cids: &[String]) -> String {
             }
             Some(Cow::Borrowed(value))
         });
-    builder.clean(html).to_string()
+    builder.clean(&without_trackers(html)).to_string()
+}
+
+/// `html` without its tracking pictures: a remote `<img>` that is not meant to be seen (a zero or
+/// one pixel size, `display:none`, `visibility:hidden`, `opacity:0` or the `hidden` attribute) is
+/// only there to tell the sender who opened the mail, and a quote must not carry it into a new
+/// message. A real remote picture and a `cid:` or `data:` one are kept. Tags are read one at a
+/// time with their quotes respected; a comment is skipped whole; the work is linear.
+fn without_trackers(html: &str) -> Cow<'_, str> {
+    if !html.as_bytes().windows(4).any(|w| w[0] == b'<' && w[1..4].eq_ignore_ascii_case(b"img")) {
+        return Cow::Borrowed(html);
+    }
+    let bytes = html.as_bytes();
+    let mut out = String::with_capacity(html.len());
+    let (mut copied, mut at) = (0, 0);
+    while at < bytes.len() {
+        if bytes[at] != b'<' {
+            at += 1;
+            continue;
+        }
+        if bytes[at..].starts_with(b"<!--") {
+            at = html[at + 4..].find("-->").map_or(bytes.len(), |end| at + 4 + end + 3);
+            continue;
+        }
+        let Some(end) = tag_end(bytes, at) else { break };
+        let named_img = end - at > 4 && bytes[at + 1..at + 4].eq_ignore_ascii_case(b"img") && {
+            let next = bytes[at + 4];
+            next.is_ascii_whitespace() || next == b'/' || next == b'>'
+        };
+        if named_img && is_tracker(&html[at..end]) {
+            out.push_str(&html[copied..at]);
+            copied = end;
+        }
+        at = end;
+    }
+    out.push_str(&html[copied..]);
+    Cow::Owned(out)
+}
+
+/// The end (exclusive) of the tag that starts at `at`, which has its quotes closed; `None` when
+/// the tag never ends.
+fn tag_end(bytes: &[u8], at: usize) -> Option<usize> {
+    let mut quote: Option<u8> = None;
+    for (i, &b) in bytes.iter().enumerate().skip(at + 1) {
+        match (quote, b) {
+            (Some(q), _) if b == q => quote = None,
+            (Some(_), _) => {}
+            (None, b'"' | b'\'') => quote = Some(b),
+            (None, b'>') => return Some(i + 1),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The attributes of a start tag as (lower-case name, value).
+fn attributes(tag: &str) -> Vec<(String, String)> {
+    let inner = tag.trim_start_matches('<').trim_end_matches('>');
+    let bytes = inner.as_bytes();
+    let mut out = Vec::new();
+    // Past the tag's name.
+    let mut at = bytes.iter().position(|b| b.is_ascii_whitespace()).unwrap_or(bytes.len());
+    while at < bytes.len() {
+        while at < bytes.len() && (bytes[at].is_ascii_whitespace() || bytes[at] == b'/') {
+            at += 1;
+        }
+        let start = at;
+        while at < bytes.len() && !bytes[at].is_ascii_whitespace() && bytes[at] != b'=' && bytes[at] != b'/' {
+            at += 1;
+        }
+        let name = inner[start..at].to_ascii_lowercase();
+        while at < bytes.len() && bytes[at].is_ascii_whitespace() {
+            at += 1;
+        }
+        let mut value = String::new();
+        if at < bytes.len() && bytes[at] == b'=' {
+            at += 1;
+            while at < bytes.len() && bytes[at].is_ascii_whitespace() {
+                at += 1;
+            }
+            if at < bytes.len() && (bytes[at] == b'"' || bytes[at] == b'\'') {
+                let q = bytes[at];
+                let from = at + 1;
+                let to = bytes[from..].iter().position(|&b| b == q).map_or(bytes.len(), |p| from + p);
+                value = inner[from..to].to_string();
+                at = (to + 1).min(bytes.len());
+            } else {
+                let from = at;
+                while at < bytes.len() && !bytes[at].is_ascii_whitespace() {
+                    at += 1;
+                }
+                value = inner[from..at].to_string();
+            }
+        }
+        if !name.is_empty() {
+            out.push((name, value));
+        }
+    }
+    out
+}
+
+/// A length such as `1`, `1px` or `0.0px` as a number; `None` for anything else (a percentage, `auto`).
+fn pixels(value: &str) -> Option<f64> {
+    let value = value.trim().to_ascii_lowercase();
+    value.strip_suffix("px").unwrap_or(&value).trim().parse::<f64>().ok()
+}
+
+/// Whether an `<img>` start tag is a hidden remote picture (see [`without_trackers`]).
+fn is_tracker(tag: &str) -> bool {
+    let attrs = attributes(tag);
+    let get = |name: &str| attrs.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str());
+    let src = get("src").unwrap_or("").trim().to_ascii_lowercase();
+    if !(src.starts_with("http:") || src.starts_with("https:") || src.starts_with("//")) {
+        return false;
+    }
+    let (mut width, mut height) = (get("width").and_then(pixels), get("height").and_then(pixels));
+    let mut hidden = attrs.iter().any(|(n, _)| n == "hidden");
+    for declaration in get("style").unwrap_or("").split(';') {
+        let Some((name, value)) = declaration.split_once(':') else { continue };
+        let value = value.replace("!important", "");
+        let value = value.trim().to_ascii_lowercase();
+        match name.trim().to_ascii_lowercase().as_str() {
+            "display" => hidden |= value == "none",
+            "visibility" => hidden |= value == "hidden" || value == "collapse",
+            "opacity" => hidden |= pixels(&value) == Some(0.0),
+            "width" => width = pixels(&value).or(width),
+            "height" => height = pixels(&value).or(height),
+            _ => {}
+        }
+    }
+    // Nothing a reader can see: a side of zero, or one pixel (and no larger other side).
+    let tiny = |side: Option<f64>| side.is_some_and(|v| v <= 1.0);
+    let small_or_unset = |side: Option<f64>| side.is_none_or(|v| v <= 1.0);
+    hidden
+        || width.is_some_and(|v| v <= 0.0)
+        || height.is_some_and(|v| v <= 0.0)
+        || (tiny(width) && small_or_unset(height))
+        || (tiny(height) && small_or_unset(width))
 }
 
 /// The most an HTML body may nest before it is not worth quoting: the cleaner is quadratic in
@@ -524,6 +661,46 @@ fn find_ci(bytes: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hidden_remote_pictures_are_dropped_and_real_ones_kept() {
+        let trackers = [
+            "<img src=\"https://t.example/o.gif\" width=\"1\" height=\"1\">",
+            "<IMG SRC='http://t.example/o.gif' Width=1 height=1 />",
+            "<img src=\"//t.example/o.gif\" width=\"0\" height=\"0\" border=\"0\">",
+            "<img src=\"https://t.example/o.gif\" style=\"display:none\">",
+            "<img src=\"https://t.example/o.gif\" style=\"visibility: hidden\">",
+            "<img src=\"https://t.example/o.gif\" style=\"width:1px;height:1px\">",
+            "<img src=\"https://t.example/o.gif\" style=\"opacity:0\">",
+            "<img src=\"https://t.example/o.gif\" width=\"1px\">",
+            "<img src=\"https://t.example/o.gif?a=1>2\" height=\"0\">",
+            "<img src=\"https://t.example/o.gif\" hidden>",
+        ];
+        for tracker in trackers {
+            let cleaned = clean(&format!("<p>Hello</p>{tracker}<p>Bye</p>"), &[]);
+            assert!(!cleaned.contains("<img") && !cleaned.contains("t.example"), "{tracker} -> {cleaned}");
+            assert!(cleaned.contains("Hello") && cleaned.contains("Bye") && balanced(&cleaned), "{cleaned}");
+        }
+        let real = [
+            "<img src=\"https://x.example/photo.jpg\" width=\"600\" height=\"400\">",
+            "<img src=\"https://x.example/photo.jpg\">",
+            "<img src=\"https://x.example/line.png\" width=\"600\" height=\"1\">",
+            "<img src=\"https://x.example/logo.png\" style=\"width:120px;height:40px\">",
+        ];
+        for picture in real {
+            let cleaned = clean(&format!("<p>Hello</p>{picture}"), &[]);
+            assert!(cleaned.contains("<img") && cleaned.contains("x.example"), "{picture} -> {cleaned}");
+        }
+        // An inline picture is kept whatever its size says.
+        let cleaned = clean("<img src=\"cid:logo\" width=\"1\" height=\"1\">", &["logo".to_string()]);
+        assert!(cleaned.contains("cid:logo"), "{cleaned}");
+        // Text that only looks like a tag, and a comment, do not confuse it.
+        let cleaned =
+            clean("<!-- <img src=\"https://t.example/a.gif\" width=1 height=1> --><p>a &lt;img width=1&gt; b</p>", &[]);
+        assert!(cleaned.contains("a &lt;img width=1&gt; b"), "{cleaned}");
+        // A tag that never ends is left to the cleaner.
+        let _ = clean("<p>x</p><img src=\"https://t.example/a.gif width=1", &[]);
+    }
 
     /// Whether every element the HTML opens is closed again inside it.
     fn balanced(html: &str) -> bool {

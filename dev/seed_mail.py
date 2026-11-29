@@ -6,6 +6,8 @@
     python dev/seed_mail.py bulk 200   # 200 short mails, for lists and search
     python dev/seed_mail.py wide       # a 640-pixel newsletter of fixed-width tables (fit and zoom)
     python dev/seed_mail.py signature  # an Outlook reply: running text and a 550-pixel signature table (text size)
+    python dev/seed_mail.py outlook    # an Outlook.com reply with its history after the rule (folds in the thread view)
+    python dev/seed_mail.py tracker    # a mail with a real picture and a 1x1 tracking image (a reply's quote drops the tracker)
     python dev/seed_mail.py table      # running text and a table of short cells with no width of its own (third layout)
 
 See dev/README.md for the server itself.
@@ -161,6 +163,35 @@ def signature():
     return html("Jane Example <jane@example.com>", "RE: Figures (550 px signature)", long + "\n", markup)
 
 
+def outlook_web():
+    """An Outlook.com reply (2026-11-29): a short answer, then the history after an empty `appendonsend` div, a rule and
+    the `divRplyFwdMsg` block, with no wrapper (the thread view folds from the rule to the end of the body)."""
+    markup = ("<html><head><meta charset=utf-8></head><body dir=ltr><div style='font-family:Aptos,Arial;font-size:12pt'>"
+              "Thanks, that works for me.</div><div id=appendonsend></div>"
+              "<hr style='display:inline-block;width:98%' tabindex=-1>"
+              "<div id=divRplyFwdMsg dir=ltr><font face=Calibri style='font-size:11pt'><b>From:</b> Tester &lt;tester@kweb.test&gt;"
+              "<br><b>Sent:</b> Monday, November 24, 2026 9:00 AM<br><b>To:</b> Jane Example<br><b>Subject:</b> Plans</font>"
+              "<div>&nbsp;</div></div><div><div style='font-family:Aptos,Arial;font-size:12pt'>Could we meet on Thursday?</div>"
+              "<div style='font-family:Aptos,Arial;font-size:12pt'>The older message, with a second line.</div>"
+              + "<div style='font-family:Aptos,Arial;font-size:12pt'>" + "More of the older message. " * 50 + "</div></div></body></html>")
+    text = ("Thanks, that works for me.\n\n" + "_" * 32 + "\nFrom: Tester <tester@kweb.test>\n"
+            "Sent: Monday, November 24, 2026 9:00 AM\nTo: Jane Example\nSubject: Plans\n\n"
+            "Could we meet on Thursday?\nThe older message, with a second line.\n")
+    return html("Jane Example <jane@example.com>", "RE: Plans (Outlook history)", text, markup)
+
+
+def tracker():
+    """A newsletter-like mail with a real remote picture and a one-pixel open-tracking image (a quote must keep the
+    first and drop the second)."""
+    markup = ("<html><body><p>Hello, here is this week's news.</p>"
+              "<p><img src='https://pics.example.org/photo.jpg' width=600 height=300 alt='Photo'></p>"
+              "<p>Read more on our site.</p>"
+              "<img src='https://track.example.org/open.gif?u=abc123' width=1 height=1 style='display:none' alt=''>"
+              "</body></html>")
+    return html("News Desk <news@example.org>", "Weekly news (with a tracker)",
+                "Hello, here is this week's news.\nRead more on our site.\n", markup)
+
+
 def table():
     """A request with a data table of short, unbreakable cells and no width of its own, as in the owner's example
     (2026-11-25): with the text made larger the table grew too, and the running text wrapped at two thirds of the window."""
@@ -292,6 +323,10 @@ if __name__ == "__main__":
         send([signature()])
     elif mode == "table":
         send([table()])
+    elif mode == "outlook":
+        send([outlook_web()])
+    elif mode == "tracker":
+        send([tracker()])
     elif mode == "widetable":
         send([widetable()])
     elif mode == "scripts":

@@ -823,9 +823,13 @@ fn a_reply_and_a_forward_get_the_signature_of_the_sender_the_reply_goes_out_as()
     assert_eq!(reply.identity_id, "i2");
     assert!(reply.body.starts_with("\n\n-- \nTwo sig\n\nOn "), "{}", reply.body);
     assert!(reply.body.contains(" Maria Keller <maria@example.test> wrote:\n> Are you free?"), "{}", reply.body);
-    // The forward has it under the text, after the forwarded message.
+    // The forward has it above the forwarded message, as Gmail writes it.
     let forward = rig.core.new_draft(DraftKind::Forward { message_id: E1.into() }, "UTC".into()).unwrap();
-    assert!(forward.body.ends_with("\n\n-- \nTwo sig"), "{}", forward.body);
+    assert!(
+        forward.body.starts_with("\n\n-- \nTwo sig\n\n---------- Forwarded message ---------\n"),
+        "{}",
+        forward.body
+    );
     // A default the user chose is what a message to an unknown address gets.
     rig.core.set_default_identity("i2".into()).unwrap();
     let blank = rig.core.new_draft(DraftKind::New, "UTC".into()).unwrap();

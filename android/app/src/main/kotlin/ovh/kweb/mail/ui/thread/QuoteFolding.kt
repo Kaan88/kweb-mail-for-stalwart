@@ -144,7 +144,89 @@ object QuoteFolding {
             found.add(m.range.first until end)
             at = end
         }
-        return found
+        return withOutlook(html, found)
+    }
+
+    // Outlook (web, new and desktop) writes no wrapper round the history of a reply: a rule, a From/Sent/To/Subject block and
+    // then the older messages, all as siblings up to the end of the message. The fold starts at the rule (or at the block) and
+    // runs to the end of the element they stand in.
+    private val outlookBlock = Regex("<div\\b[^<>]*\\bid\\s*=\\s*[\"']?(divRplyFwdMsg|mail-editor-reference-message-container)(?=[\"'\\s>/])[^<>]*>", RegexOption.IGNORE_CASE)
+    private val outlookDesktop = Regex("<div\\b[^<>]*border-top:\\s*solid\\s*#(?:E1E1E1|B5C4DF)[^<>]*>", RegexOption.IGNORE_CASE)
+    private val rule = Regex("<hr\\b[^<>]*>\\s*$", RegexOption.IGNORE_CASE)
+    private val appendOnSend = Regex("<div\\b[^<>]*\\bid\\s*=\\s*[\"']?appendonsend(?=[\"'\\s>/])[^<>]*>\\s*</div>\\s*$", RegexOption.IGNORE_CASE)
+    private val bareDiv = Regex("<div>\\s*$", RegexOption.IGNORE_CASE)
+    private val anyTag = Regex("<[^<>]*>")
+    private val headerStart = Regex("^\\s*(From|Von|De|Da|Desde|Gönderen|Od)\\s*:", RegexOption.IGNORE_CASE)
+    private val tagToken = Regex("<(/?)([a-zA-Z][a-zA-Z0-9]*)\\b[^<>]*>")
+    private val voidTags = setOf("br", "hr", "img", "meta", "link", "input", "col", "area", "base", "embed", "wbr", "source", "param", "track")
+
+    /** How far from the start of the block the sender's name line is looked for (characters of HTML). */
+    private const val HEADER_LOOK = 800
+
+    /** The start of Outlook's history in [html], or -1. */
+    private fun outlookStart(html: String): Int {
+        var best = -1
+        val block = outlookBlock.find(html)
+        if (block != null) best = block.range.first
+        for (m in outlookDesktop.findAll(html)) {
+            if (best in 0..m.range.first) break
+            val window = anyTag.replace(html.substring(m.range.last + 1, (m.range.last + 1 + HEADER_LOOK).coerceAtMost(html.length)), "")
+            if (headerStart.containsMatchIn(window.replace("&nbsp;", " "))) {
+                best = m.range.first
+                // Word writes the block in a bare `<div>` of its own, with the older messages after that wrapper.
+                while (true) {
+                    val head = html.substring((best - 40).coerceAtLeast(0), best)
+                    val wrapper = bareDiv.find(head) ?: break
+                    best -= head.length - wrapper.range.first
+                }
+                break
+            }
+        }
+        if (best < 0) return -1
+        // The rule above the block and the empty "append on send" mark above that belong to it.
+        val before = html.substring((best - 400).coerceAtLeast(0), best)
+        val hr = rule.find(before)
+        if (hr != null) best -= before.length - hr.range.first
+        val before2 = html.substring((best - 400).coerceAtLeast(0), best)
+        val mark = appendOnSend.find(before2)
+        if (mark != null) best -= before2.length - mark.range.first
+        return best
+    }
+
+    /** The end (exclusive) of the element that [from] stands in: the first closing tag that has no opener after [from]; the end of the text if none. */
+    private fun enclosingEnd(html: String, from: Int): Int {
+        val open = HashMap<String, Int>()
+        val stack = ArrayList<String>()
+        var at = from
+        while (true) {
+            val m = tagToken.find(html, at) ?: return html.length
+            at = m.range.last + 1
+            val name = m.groupValues[2].lowercase()
+            if (name in voidTags || m.value.endsWith("/>")) continue
+            if (m.groupValues[1].isEmpty()) {
+                stack.add(name)
+                open[name] = (open[name] ?: 0) + 1
+            } else if ((open[name] ?: 0) > 0) {
+                while (stack.isNotEmpty()) {
+                    val top = stack.removeAt(stack.lastIndex)
+                    open[top] = open.getValue(top) - 1
+                    if (top == name) break
+                }
+            } else if (name == "div" || name == "body" || name == "html" || name == "td" || name == "blockquote") {
+                return m.range.first
+            }
+        }
+    }
+
+    /** [found] with Outlook's history added; a quote inside it goes into it, and a history inside a quote is that quote's. */
+    private fun withOutlook(html: String, found: List<IntRange>): List<IntRange> {
+        val start = outlookStart(html)
+        if (start < 0) return found
+        if (found.any { start > it.first && start < it.last + 1 }) return found
+        val end = enclosingEnd(html, start)
+        if (end <= start) return found
+        val outer = found.filter { it.last + 1 <= start || it.first >= end }
+        return (outer + listOf(start until end)).sortedBy { it.first }
     }
 
     /**
@@ -194,6 +276,33 @@ object QuoteFolding {
 
     private fun isQuoteLine(line: String) = line.trimStart().startsWith(">")
 
+    private val outlookRule = Regex("^_{8,}\\s*$")
+    private val originalMessage = Regex("^\\s*-{3,}\\s*(Original Message|Ursprüngliche Nachricht|Message d'origine|Mensaje original|Messaggio originale|Orijinal [İI]leti|Orijinal Mesaj)\\s*-{3,}\\s*$", RegexOption.IGNORE_CASE)
+    private val fromLine = Regex("^\\s*(From|Von|De|Da|Desde|Gönderen|Od)\\s*:.*$", RegexOption.IGNORE_CASE)
+    private val sentLine = Regex("^\\s*(Sent|Date|Gesendet|Datum|Envoyé|Enviado|Inviato|Gönderilen|Tarih|Wysłano)\\s*:.*$", RegexOption.IGNORE_CASE)
+
+    private val bareSent = Regex("^\\s*(Sent|Gesendet|Envoyé|Enviado|Inviato|Gönderilen|Wysłano)\\s*:", RegexOption.IGNORE_CASE)
+
+    /**
+     * The line where Outlook's quoted history starts in a plain-text message, or -1: a line of underscores, or "-----Original
+     * Message-----", followed by a From line and a Sent or Date line; or a bare From line followed by a Sent or Date line and a To
+     * or Subject line (what desktop Outlook writes with no rule).
+     */
+    private fun outlookTextStart(lines: List<String>): Int {
+        for (i in lines.indices) {
+            val line = lines[i]
+            val separator = outlookRule.matches(line) || originalMessage.matches(line)
+            val from = if (separator) i + 1 else i
+            if (from >= lines.size || !fromLine.matches(lines[from])) continue
+            val header = lines.subList(from + 1, minOf(lines.size, from + 5))
+            if (header.none { sentLine.matches(it) }) continue
+            // With no rule above it the block must be Outlook's own ("Sent:", not a forward's "Date:").
+            if (!separator && header.none { bareSent.containsMatchIn(it) }) continue
+            return i
+        }
+        return -1
+    }
+
     /**
      * [text] cut into open and quoted parts: runs of lines that start with ">" (blank lines between two quoted lines belong to
      * the run), with the "On ... wrote:" line before a run (one line, or two when the sender's mail program wrapped it). A run is
@@ -231,11 +340,19 @@ object QuoteFolding {
             runs.add(first..last)
             i = last + 1
         }
+        // Outlook's history: from its separator line to the end of the text (what is quoted in it with ">" goes with it).
+        val outlook = outlookTextStart(lines)
+        if (outlook >= 0) {
+            val before = runs.filter { it.last < outlook }
+            runs.clear()
+            runs.addAll(before)
+            runs.add(outlook..lines.lastIndex)
+        }
         // As for HTML: in a long conversation only a quote with nothing to read after it is folded for that; a long one always.
         val inRun = BooleanArray(lines.size)
         for (r in runs) for (k in r) inRun[k] = true
         val lastOpen = lines.indices.lastOrNull { !inRun[it] && lines[it].isNotBlank() } ?: -1
-        val folded = runs.filter { run -> (foldAll && run.first > lastOpen) || run.count { isQuoteLine(lines[it]) } >= LONG_TEXT_QUOTE }
+        val folded = runs.filter { run -> (foldAll && run.first > lastOpen) || run.count { if (run.first == outlook) lines[it].isNotBlank() else isQuoteLine(lines[it]) } >= LONG_TEXT_QUOTE }
         if (folded.isEmpty()) return listOf(Part(text, false))
         val parts = mutableListOf<Part>()
         var from = 0
