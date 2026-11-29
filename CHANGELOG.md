@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.3.1
+
+- Writing: replies and forwards look like Gmail's (the quoted mail under a "On ... wrote:" line, the forwarded header in Gmail's form), and the compose field takes rich text (bold, italic, lists and links) that is sent as HTML with a plain-text copy.
+- Writing: a forward puts your signature above the forwarded header, as Gmail does; Enter continues a list and ends it on an empty item, also from a hardware keyboard.
+- Writing: a signature or name changed on the server shows at once in a new draft, not after the next hourly refresh; offline, the saved one is used.
+- Reading: the long history of an Outlook reply folds in the thread view like other quotes.
+- Replies: hidden tracking pixels in the quoted mail are no longer copied into your reply.
+
 ## 0.3.0
 
 - Reading: a mail with a table much wider than the screen now shows its text at full size; only the table is made smaller, as in Gmail, and a wide table in a folded quote is fitted when the quote is opened.

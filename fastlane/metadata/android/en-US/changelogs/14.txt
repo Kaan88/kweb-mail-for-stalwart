@@ -1,0 +1,3 @@
+- Replies and forwards look like Gmail's; rich-text writing with lists that continue on Enter.
+- Outlook reply history folds; tracking pixels are not copied into replies.
+- A signature changed on the server shows at once in a new draft.
