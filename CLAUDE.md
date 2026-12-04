@@ -58,7 +58,7 @@ A native Android mail client for Stalwart 1.1+, JMAP only. Rust core (`core/`, c
     - Marking a mail unread brings its notification back with the old time.
     - Gmail-style account switch: swipe up or down on the avatar at the top right.
     - Thread view: long threads stutter while scrolling; scrolling feels non-standard for Android (fling too quick in some places, too slow in others); opening a long thread should land on the mail that matters (the first unread).
-    - A hands-on review of navigation on the emulator, looking for quality-of-life improvements; findings go to the owner to pick from before anything changes.
+    - A hands-on review of navigation on the emulator, looking for quality-of-life improvements, done independently by the Astra worker and by Fable at high effort, then judged by Fable at high effort; findings go to the owner to pick from before anything changes.
   - Google push (overnight, several days and after a reboot work on the owner's phone, owner, 2026-11-29): switching back on the bound road, and the device check and audit from the handoff above.
   - Not built: "always show pictures" (owner, 2026-11-16: to be proposed with the rest of the settings in the design review); a download that survives leaving the app; a bento home (proposed, to be judged in the design review); M9 stage 5. "Sign in with ChatGPT" and on-device Gemini Nano are not planned: no supported way for a third-party app, and Nano is not offered on the owner's Galaxy S24 FE (Samsung support starts at the S25; see the session of 2026-11-16).
   - Not seen on any screen: the "Not allowed for this account" rows, the drawer entry for the dashboard (the owner's phone had no key stored at the time), every M9 screen, the Service dropdown and the tools note.
