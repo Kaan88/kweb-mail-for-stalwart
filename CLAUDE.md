@@ -53,12 +53,12 @@ A native Android mail client for Stalwart 1.1+, JMAP only. Rust core (`core/`, c
 - **Open (owner's list, 2026-11-16):**
   - To do (owner, 2026-11-29): the assistant's `search_mail` tool returns up to 50 results per search (now 20, default 10; `core/src/assistant/tools.rs`). Brevo, the owner's outgoing relay, breaks Gmail's quote folding with its open-tracking pixel (PLAN.md, "Brevo is to blame"); the owner is weighing Amazon SES instead.
   - To do (owner, 2026-12-05), not started:
-    - Assistant: saved prompt templates (sentences to reuse) and a history of earlier prompts; a more reachable assistant button.
+    - Compose: saved sentence templates to insert into a mail. Assistant: a history of earlier prompts to pick from again; a more reachable assistant button.
     - Assistant chat does not scroll to follow a new answer.
     - Marking a mail unread brings its notification back with the old time.
     - Gmail-style account switch: swipe up or down on the avatar at the top right.
     - Thread view: long threads stutter while scrolling; scrolling feels non-standard for Android (fling too quick in some places, too slow in others); opening a long thread should land on the mail that matters (the first unread).
-    - Small navigation improvements (to be listed with the owner).
+    - A hands-on review of navigation on the emulator, looking for quality-of-life improvements; findings go to the owner to pick from before anything changes.
   - Google push (overnight, several days and after a reboot work on the owner's phone, owner, 2026-11-29): switching back on the bound road, and the device check and audit from the handoff above.
   - Not built: "always show pictures" (owner, 2026-11-16: to be proposed with the rest of the settings in the design review); a download that survives leaving the app; a bento home (proposed, to be judged in the design review); M9 stage 5. "Sign in with ChatGPT" and on-device Gemini Nano are not planned: no supported way for a third-party app, and Nano is not offered on the owner's Galaxy S24 FE (Samsung support starts at the S25; see the session of 2026-11-16).
   - Not seen on any screen: the "Not allowed for this account" rows, the drawer entry for the dashboard (the owner's phone had no key stored at the time), every M9 screen, the Service dropdown and the tools note.
