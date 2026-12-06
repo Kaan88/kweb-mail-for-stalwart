@@ -189,14 +189,14 @@ val keystoreProperties = Properties().also { props ->
 
 android {
     namespace = "ovh.kweb.mail"
-    compileSdk = 36
+    compileSdk = 37
     // Pinned for the same bytes everywhere (r28c); the recipe in dev/fdroid names the same one.
     ndkVersion = "28.2.13676358"
 
     defaultConfig {
         applicationId = "ovh.kweb.mail"
         minSdk = minSdkVersion
-        targetSdk = 36
+        targetSdk = 37
         versionCode = appVersionCode
         versionName = appVersionName
         // Also filters the ABIs of JNA's bundled libjnidispatch.
