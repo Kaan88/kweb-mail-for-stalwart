@@ -54,7 +54,9 @@ impl Core {
             return Ok(());
         }
         let mut list = self.recent_searches()?;
-        list.retain(|q| *q != query);
+        // The same words in another case are the same search; the newest spelling stays.
+        let same = query.to_lowercase();
+        list.retain(|q| q.to_lowercase() != same);
         list.insert(0, query);
         list.truncate(RECENT_SEARCHES_MAX);
         self.store.kv_set(&account_id, RECENT_SEARCHES_KEY, &list.join("\n"))
@@ -65,7 +67,8 @@ impl Core {
         let account_id = self.account_id()?;
         let Some(query) = query else { return self.store.kv_delete(&account_id, RECENT_SEARCHES_KEY) };
         let mut list = self.recent_searches()?;
-        list.retain(|q| *q != query);
+        let same = query.to_lowercase();
+        list.retain(|q| q.to_lowercase() != same);
         if list.is_empty() {
             self.store.kv_delete(&account_id, RECENT_SEARCHES_KEY)
         } else {

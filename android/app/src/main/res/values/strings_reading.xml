@@ -100,6 +100,7 @@
     <string name="search_none">No mail matches.</string>
     <string name="search_none_in_folder">Nothing in %1$s matches.</string>
     <string name="search_none_filtered">No mail matches these words and filters.</string>
+    <string name="search_none_filtered_in_folder">Nothing in %1$s matches these words and filters.</string>
     <string name="search_all_mail_button">Search all mail</string>
     <string name="search_clear_filters">Clear filters</string>
     <string name="search_scope_all">All mail</string>

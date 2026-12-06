@@ -40,6 +40,8 @@ data class SearchState(
     val filters: SearchFilters = SearchFilters(),
     /** The folder the search was opened from, named by the "This folder" chip; null when it was opened from nowhere in particular. */
     val folder: Mailbox? = null,
+    /** The folders "This folder" searches: [folder], and its subfolders when the list showed them. */
+    val scope: List<String> = emptyList(),
     /** All the account's folders, to name the folder of each result. */
     val mailboxes: List<Mailbox> = emptyList(),
     /** The last searches, newest first; shown while the field is empty. */
@@ -64,17 +66,19 @@ class SearchViewModel(app: Application, private val session: AccountSession) : A
     init {
         viewModelScope.launch { SessionState.signedIn.collect { if (it == false) clear() } }
         viewModelScope.launch { session.cacheChanges.collect { refreshShown() } }
+        // After the app was recreated the search opens at once, so its recent list must not wait for openFrom.
+        loadRecents()
     }
 
     /** Forget the query, the results, the chips and the folder (the Search screen was left for good). */
     fun clear() {
         onQueryChange("")
-        stateFlow.update { it.copy(filters = SearchFilters(), folder = null) }
+        stateFlow.update { it.copy(filters = SearchFilters(), folder = null, scope = emptyList()) }
     }
 
     /** The search is about to open from [folder] (null: from nowhere in particular); the scope starts as all mail. */
-    fun openFrom(folder: Mailbox?) {
-        stateFlow.update { it.copy(folder = folder, filters = SearchFilters()) }
+    fun openFrom(folder: Mailbox?, scope: List<String>) {
+        stateFlow.update { it.copy(folder = folder, scope = if (folder == null) emptyList() else scope.ifEmpty { listOf(folder.id) }, filters = SearchFilters()) }
         loadRecents()
     }
 
@@ -162,19 +166,27 @@ class SearchViewModel(app: Application, private val session: AccountSession) : A
     private fun start(query: String, debounce: Boolean) {
         job?.cancel()
         snippets.clear()
-        val now = stateFlow.value
-        val narrow = SearchRules.coreFilter(now.filters, now.folder?.id, System.currentTimeMillis() / 1000)
         stateFlow.update { it.copy(query = query, results = SearchResults.Searching) }
         job = viewModelScope.launch {
             if (debounce) delay(SearchRules.DEBOUNCE_MILLIS)
             val results = try {
                 // A search that was replaced meanwhile still finishes, but withContext sees the
                 // cancellation when it returns, so its answer is never shown.
-                val (found, folders) = withContext(Dispatchers.IO) {
-                    val core = session.core
-                    core.searchWith(query.trim(), narrow, SearchRules.LIMIT) to core.mailboxes()
+                val folders = withContext(Dispatchers.IO) {
+                    try {
+                        session.core.mailboxes()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // Only the names of the folders are missing; the search itself goes on.
+                        Log.w(Background.TAG, "reading the folders for the search failed: ${e.javaClass.simpleName}")
+                        null
+                    }
                 }
-                stateFlow.update { it.copy(mailboxes = folders) }
+                if (folders != null) dropGoneFolders(folders)
+                val now = stateFlow.value
+                val narrow = SearchRules.coreFilter(now.filters, now.scope, System.currentTimeMillis() / 1000)
+                val found = withContext(Dispatchers.IO) { session.core.searchWith(query.trim(), narrow, SearchRules.LIMIT) }
                 SearchResults.Found(found.messages, found.fromCache)
             } catch (e: CancellationException) {
                 throw e
@@ -193,6 +205,18 @@ class SearchViewModel(app: Application, private val session: AccountSession) : A
                 labels.load(ids)
                 // After the list is up, and only for the words that were searched.
                 snippets.request(query.trim(), ids)
+            }
+        }
+    }
+
+    /** Remembers the folders and, when the folder the search is scoped to was deleted meanwhile, searches all mail instead. */
+    private fun dropGoneFolders(folders: List<Mailbox>) {
+        stateFlow.update {
+            val live = SearchRules.liveScope(it.scope, folders.map { m -> m.id })
+            if (it.scope.isNotEmpty() && live.isEmpty()) {
+                it.copy(mailboxes = folders, scope = emptyList(), folder = null, filters = it.filters.copy(thisFolder = false))
+            } else {
+                it.copy(mailboxes = folders, scope = live)
             }
         }
     }

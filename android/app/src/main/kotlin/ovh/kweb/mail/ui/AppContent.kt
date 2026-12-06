@@ -219,7 +219,8 @@ private fun SignedInContent(app: AppViewModel, snackbar: SnackbarHostState) {
                 Route.MailList -> MailListScreen(
                     onOpenThread = { threadId, mailboxId, messageId -> app.open(Route.Thread(threadId, mailboxId, messageId, single = messageId != null)) },
                     onOpenSearch = {
-                        search.openFrom(mailList.state.value.current)
+                        val here = mailList.state.value
+                        search.openFrom(here.current, here.scope)
                         app.open(Route.Search)
                     },
                     onOpenDeliveryCheck = { app.open(Route.DeliveryCheck) },
@@ -251,7 +252,7 @@ private fun SignedInContent(app: AppViewModel, snackbar: SnackbarHostState) {
                         openTasks = { calendar.showTasks(); app.switchTo(Route.Calendar) },
                         openFiles = { app.switchTo(Route.Files) },
                         openSearch = {
-                            search.openFrom(null)
+                            search.openFrom(null, emptyList())
                             app.open(Route.Search)
                         },
                         openDeliveryCheck = { app.open(Route.DeliveryCheck) },

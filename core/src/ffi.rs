@@ -547,16 +547,26 @@ impl Core {
     /// be reached the cached headers are searched instead and `from_cache` is set. A blank
     /// query finds nothing and asks nothing.
     pub fn search(&self, query: String, mailbox_id: Option<String>, limit: u32) -> Result<SearchResult> {
-        self.search_with(query, SearchFilter { mailbox_id, ..SearchFilter::default() }, limit)
+        self.search_with(query, SearchFilter::in_mailbox(mailbox_id.as_deref()), limit)
     }
 
     /// Like [`Core::search`], narrowed by a folder, a sender, an attachment, a date and unread (the
     /// server's own filter conditions; offline, the same over the cached headers).
-    pub fn search_with(&self, query: String, narrow: SearchFilter, limit: u32) -> Result<SearchResult> {
+    pub fn search_with(&self, query: String, mut narrow: SearchFilter, limit: u32) -> Result<SearchResult> {
         let account_id = self.account_id()?;
         let query = query.trim();
         if query.is_empty() {
             return Ok(SearchResult { messages: Vec::new(), from_cache: false });
+        }
+        // A folder that is gone (deleted elsewhere) is not searched: the server would refuse the
+        // condition and the answer would look like a lost connection. Nothing of the scope left is
+        // an error the caller can say in words, not a search of all mail it did not ask for.
+        if !narrow.mailbox_ids.is_empty() {
+            let known: Vec<String> = self.store.list_mailboxes(&account_id)?.into_iter().map(|m| m.id).collect();
+            narrow.mailbox_ids.retain(|id| known.contains(id));
+            if narrow.mailbox_ids.is_empty() {
+                return Err(Error::invalid("that folder no longer exists"));
+            }
         }
         let (store, id, narrowed) = (&self.store, &account_id, &narrow);
         let found = self.with_connection(|conn| async move {

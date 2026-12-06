@@ -48,7 +48,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -66,6 +68,11 @@ fun SearchScreen(onBack: () -> Unit, onOpen: (threadId: String, messageId: Strin
     val focus = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
     LaunchedEffect(Unit) { focus.requestFocus() }
+    // The field keeps its own cursor; words put there from outside (a recent search) leave it at the end.
+    var field by remember { mutableStateOf(TextFieldValue(state.query, TextRange(state.query.length))) }
+    LaunchedEffect(state.query) {
+        if (field.text != state.query) field = TextFieldValue(state.query, TextRange(state.query.length))
+    }
 
     // A Surface, so the text inside takes onBackground (a bare Column would leave it black in the dark theme).
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background, contentColor = MaterialTheme.colorScheme.onBackground) {
@@ -80,8 +87,12 @@ fun SearchScreen(onBack: () -> Unit, onOpen: (threadId: String, messageId: Strin
                     Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
                 }
                 TextField(
-                    value = state.query,
-                    onValueChange = vm::onQueryChange,
+                    value = field,
+                    onValueChange = {
+                        val changed = it.text != field.text
+                        field = it
+                        if (changed) vm.onQueryChange(it.text)
+                    },
                     modifier = Modifier.weight(1f).focusRequester(focus),
                     placeholder = { Text(stringResource(R.string.search_hint)) },
                     singleLine = true,
@@ -144,7 +155,7 @@ private fun FilterRow(state: SearchState, onChange: (SearchFilters) -> Unit) {
     ) {
         item(key = "all") {
             FilterChip(
-                selected = !SearchRules.scopedToFolder(filters, folder?.id),
+                selected = !SearchRules.scopedToFolder(filters, state.scope),
                 onClick = { onChange(filters.copy(thisFolder = false)) },
                 label = { Text(stringResource(R.string.search_scope_all)) },
             )
@@ -152,7 +163,7 @@ private fun FilterRow(state: SearchState, onChange: (SearchFilters) -> Unit) {
         if (folder != null) {
             item(key = "folder") {
                 FilterChip(
-                    selected = SearchRules.scopedToFolder(filters, folder.id),
+                    selected = SearchRules.scopedToFolder(filters, state.scope),
                     onClick = { onChange(filters.copy(thisFolder = true)) },
                     label = { Text(stringResource(R.string.search_scope_folder, folderName(folder))) },
                 )
@@ -217,6 +228,11 @@ private fun FilterRow(state: SearchState, onChange: (SearchFilters) -> Unit) {
                     onValueChange = { text = it },
                     label = { Text(stringResource(R.string.search_from_label)) },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = {
+                        askFrom = false
+                        onChange(filters.copy(from = text.trim()))
+                    }),
                 )
             },
             confirmButton = {
@@ -243,7 +259,7 @@ private fun dateLabel(range: DateRange?): String = when (range) {
 @Composable
 private fun Recents(recents: List<String>, onPick: (String) -> Unit, onForget: (String?) -> Unit) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 16.dp)) {
-        item(key = "head") {
+        item(key = "recent-header") {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     stringResource(R.string.search_recent_title),
@@ -254,7 +270,7 @@ private fun Recents(recents: List<String>, onPick: (String) -> Unit, onForget: (
                 TextButton(onClick = { onForget(null) }) { Text(stringResource(R.string.search_recent_clear)) }
             }
         }
-        itemsIndexed(recents, key = { _, q -> q }) { _, query ->
+        itemsIndexed(recents, key = { _, q -> "recent:$q" }) { _, query ->
             Row(Modifier.fillMaxWidth().clickable { onPick(query) }, verticalAlignment = Alignment.CenterVertically) {
                 Icon(painterResource(R.drawable.ic_history), contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(query, modifier = Modifier.weight(1f).padding(horizontal = 14.dp, vertical = 12.dp), maxLines = 1)
@@ -277,6 +293,7 @@ private fun Found(
     val snippets by vm.snippets.state.collectAsStateWithLifecycle()
     val labels by vm.labels.state.collectAsStateWithLifecycle()
     val names = state.mailboxes.associate { it.id to folderName(it) }
+    val showFolder = SearchRules.showFolderOnRows(state.filters, state.scope)
     val listState = rememberLazyListState()
     // Scrolling the results puts the keyboard away, so it does not cover them.
     LaunchedEffect(listState.isScrollInProgress) { if (listState.isScrollInProgress) onScroll() }
@@ -311,7 +328,7 @@ private fun Found(
                             message,
                             LabelRules.namesOf(labels.byMessage[message.id], labels.labels),
                             snippets.byMessage[message.id],
-                        ).copy(folder = where.ifEmpty { null }),
+                        ).copy(folder = if (showFolder) where.ifEmpty { null } else null),
                         onClick = { onOpen(message.threadId, message.id) },
                         shape = Groups.shape(index, results.messages.size),
                     )
@@ -324,12 +341,16 @@ private fun Found(
 /** Nothing was found: say where it looked, and offer the one step that widens it. */
 @Composable
 private fun Empty(state: SearchState, vm: SearchViewModel) {
-    val kind = SearchRules.emptyKind(state.filters, state.folder?.id)
+    val kind = SearchRules.emptyKind(state.filters, state.scope)
     Column(Modifier.fillMaxSize().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         val text = when (kind) {
             EmptyKind.PLAIN -> stringResource(R.string.search_none)
             EmptyKind.IN_FOLDER -> stringResource(R.string.search_none_in_folder, state.folder?.let { folderName(it) }.orEmpty())
-            EmptyKind.FILTERED -> stringResource(R.string.search_none_filtered)
+            EmptyKind.FILTERED -> if (SearchRules.scopedToFolder(state.filters, state.scope) && state.folder != null) {
+                stringResource(R.string.search_none_filtered_in_folder, folderName(state.folder))
+            } else {
+                stringResource(R.string.search_none_filtered)
+            }
         }
         Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
         if (kind == EmptyKind.FILTERED) {
@@ -337,7 +358,7 @@ private fun Empty(state: SearchState, vm: SearchViewModel) {
                 Text(stringResource(R.string.search_clear_filters))
             }
         }
-        if (SearchRules.scopedToFolder(state.filters, state.folder?.id)) {
+        if (SearchRules.scopedToFolder(state.filters, state.scope)) {
             TextButton(onClick = { vm.setFilters(state.filters.copy(thisFolder = false)) }) {
                 Text(stringResource(R.string.search_all_mail_button))
             }

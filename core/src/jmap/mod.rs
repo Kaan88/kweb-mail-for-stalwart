@@ -347,8 +347,12 @@ impl Connection {
         limit: usize,
     ) -> Result<Vec<String>> {
         let mut conditions = vec![Filter::from(email::query::Filter::text(query))];
-        if let Some(mailbox) = &narrow.mailbox_id {
-            conditions.push(email::query::Filter::in_mailbox(mailbox.as_str()).into());
+        match narrow.mailbox_ids.as_slice() {
+            [] => {}
+            [one] => conditions.push(email::query::Filter::in_mailbox(one.as_str()).into()),
+            several => conditions.push(Filter::or(
+                several.iter().map(|m| Filter::from(email::query::Filter::in_mailbox(m.as_str()))).collect::<Vec<_>>(),
+            )),
         }
         if let Some(from) = narrow.sender() {
             conditions.push(email::query::Filter::from(from).into());

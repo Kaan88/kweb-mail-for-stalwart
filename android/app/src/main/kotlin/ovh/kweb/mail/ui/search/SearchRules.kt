@@ -36,9 +36,9 @@ object SearchRules {
     /** Blanks around the query do not count; one letter would match everything. */
     fun isSearchable(query: String): Boolean = query.trim().codePointCount(0, query.trim().length) >= MIN_LENGTH
 
-    /** What the core is asked, from the chips; [folderId] is the folder the search was opened from. */
-    fun coreFilter(filters: SearchFilters, folderId: String?, nowSecs: Long): SearchFilter = SearchFilter(
-        mailboxId = if (scopedToFolder(filters, folderId)) folderId else null,
+    /** What the core is asked, from the chips; [scope] is the folder the search was opened from, with its subfolders when the list showed them. */
+    fun coreFilter(filters: SearchFilters, scope: List<String>, nowSecs: Long): SearchFilter = SearchFilter(
+        mailboxIds = if (scopedToFolder(filters, scope)) scope else emptyList(),
         from = filters.from.trim().ifEmpty { null },
         hasAttachment = filters.hasAttachment,
         afterSecs = filters.date.days?.let { nowSecs - it * DAY_SECONDS },
@@ -46,13 +46,20 @@ object SearchRules {
     )
 
     /** "This folder" counts only while the search has a folder to be in. */
-    fun scopedToFolder(filters: SearchFilters, folderId: String?): Boolean = filters.thisFolder && folderId != null
+    fun scopedToFolder(filters: SearchFilters, scope: List<String>): Boolean = filters.thisFolder && scope.isNotEmpty()
 
-    fun emptyKind(filters: SearchFilters, folderId: String?): EmptyKind = when {
+    fun emptyKind(filters: SearchFilters, scope: List<String>): EmptyKind = when {
         filters.narrowed -> EmptyKind.FILTERED
-        scopedToFolder(filters, folderId) -> EmptyKind.IN_FOLDER
+        scopedToFolder(filters, scope) -> EmptyKind.IN_FOLDER
         else -> EmptyKind.PLAIN
     }
+
+    /** The scope with the folders that no longer exist taken out; empty when none is left. */
+    fun liveScope(scope: List<String>, existing: Collection<String>): List<String> = scope.filter { it in existing }
+
+    /** A row names its folder unless the whole search is inside one folder, where the line would say the same on every row. */
+    fun showFolderOnRows(filters: SearchFilters, scope: List<String>): Boolean =
+        !(scopedToFolder(filters, scope) && scope.size == 1)
 
     /** The folder ids of a result as names, in the order the mail lists them, each once; ids unknown here are left out. */
     fun folderNames(mailboxIds: List<String>, names: Map<String, String>): List<String> =

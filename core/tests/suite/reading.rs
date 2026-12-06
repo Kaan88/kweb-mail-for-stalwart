@@ -506,7 +506,19 @@ fn a_search_can_be_narrowed_by_sender_attachment_date_unread_and_folder() {
     assert_eq!(found_ids(&rig.core, "example", narrow(&|n| n.has_attachment = true)), [E3]);
     assert_eq!(found_ids(&rig.core, "example", narrow(&|n| n.unread_only = true)), [E1, E2]);
     assert_eq!(found_ids(&rig.core, "example", narrow(&|n| n.after_secs = Some(now - 12 * 3600))), ["e5", E1, E2]);
-    assert_eq!(found_ids(&rig.core, "example", narrow(&|n| n.mailbox_id = Some(ARCHIVE_ID.into()))), ["e4"]);
+    assert_eq!(found_ids(&rig.core, "example", narrow(&|n| n.mailbox_ids = vec![ARCHIVE_ID.into()])), ["e4"]);
+    // The sender is matched by whole words, as Stalwart does (probed on 1.1): a part of a word finds nothing.
+    assert!(found_ids(&rig.core, "example", narrow(&|n| n.from = Some("mar".into()))).is_empty());
+    assert_eq!(found_ids(&rig.core, "example", narrow(&|n| n.from = Some("keller MARIA".into()))), [E1]);
+    assert_eq!(found_ids(&rig.core, "example", narrow(&|n| n.from = Some("maria@example.test".into()))), [E1]);
+    // A folder and the folders below it: any of them.
+    assert_eq!(
+        found_ids(&rig.core, "example", narrow(&|n| n.mailbox_ids = vec![ARCHIVE_ID.into(), INBOX_ID.into()])).len(),
+        4
+    );
+    // A folder that is gone is refused in words, never searched as "all mail" and never taken for being offline.
+    let gone = rig.core.search_with("example".into(), narrow(&|n| n.mailbox_ids = vec!["gone".into()]), 20);
+    assert!(matches!(gone, Err(Error::Invalid { .. })));
     // Together they all have to hold; a blank sender counts as none.
     assert_eq!(
         found_ids(
@@ -537,6 +549,11 @@ fn a_narrowed_search_offline_uses_the_same_conditions_on_the_cache() {
     assert_eq!(offline("lunch", SearchFilter::default()), ["e5", E1]);
     assert_eq!(offline("lunch", SearchFilter { unread_only: true, ..Default::default() }), [E1]);
     assert_eq!(offline("lunch", SearchFilter { from: Some("MARIA".into()), ..Default::default() }), [E1]);
+    assert!(offline("lunch", SearchFilter { from: Some("mar".into()), ..Default::default() }).is_empty());
+    assert_eq!(
+        offline("lunch", SearchFilter { mailbox_ids: vec![INBOX_ID.into(), ARCHIVE_ID.into()], ..Default::default() }),
+        [E1]
+    );
     assert_eq!(offline("invoice", SearchFilter { has_attachment: true, ..Default::default() }), [E3]);
     assert!(offline("invoice", SearchFilter { after_secs: Some(now - 3600), ..Default::default() }).is_empty());
 }
@@ -558,6 +575,11 @@ lines",
     assert_eq!(rig.core.recent_searches().unwrap(), ["gamma", "beta", "alpha"]);
     rig.core.recent_search_add("alpha".into()).unwrap();
     assert_eq!(rig.core.recent_searches().unwrap(), ["alpha", "gamma", "beta"]);
+    // Another case is the same search; the newest spelling stays.
+    rig.core.recent_search_add("BETA".into()).unwrap();
+    assert_eq!(rig.core.recent_searches().unwrap(), ["BETA", "alpha", "gamma"]);
+    rig.core.recent_search_add("beta".into()).unwrap();
+    assert_eq!(rig.core.recent_searches().unwrap(), ["beta", "alpha", "gamma"]);
     for i in 0..12 {
         rig.core.recent_search_add(format!("query {i}")).unwrap();
     }

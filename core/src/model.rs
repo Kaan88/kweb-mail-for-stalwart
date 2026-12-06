@@ -164,9 +164,11 @@ pub struct MessageBody {
 /// What narrows a search besides its words. Every field is optional; an empty filter is "all mail".
 #[derive(Debug, Clone, Default, PartialEq, uniffi::Record)]
 pub struct SearchFilter {
-    /// Only mail in this folder.
-    pub mailbox_id: Option<String>,
-    /// Only mail whose sender name or address contains this (blank counts as none).
+    /// Only mail in one of these folders (a folder and, when the user shows it so, its subfolders);
+    /// empty means all mail.
+    pub mailbox_ids: Vec<String>,
+    /// Only mail whose sender name or address has these words (blank counts as none). Like the
+    /// server's own `from` condition it matches whole words, not parts of a word.
     pub from: Option<String>,
     /// Only mail with a file attached.
     pub has_attachment: bool,
@@ -179,7 +181,19 @@ pub struct SearchFilter {
 impl SearchFilter {
     /// The folder alone, which is what a search without chips asks for.
     pub fn in_mailbox(mailbox_id: Option<&str>) -> Self {
-        Self { mailbox_id: mailbox_id.map(str::to_owned), ..Self::default() }
+        Self { mailbox_ids: mailbox_id.map(str::to_owned).into_iter().collect(), ..Self::default() }
+    }
+
+    /// Whether a sender (name and address) has every word of [`SearchFilter::sender`], the way the
+    /// server's `from` condition does (seen on Stalwart 1.1: whole words, any case, the words of an
+    /// address split at its punctuation, no folding of accents). No sender condition matches all.
+    pub fn sender_matches(&self, name: &str, email: &str) -> bool {
+        let Some(wanted) = self.sender() else { return true };
+        let words = |text: &str| -> Vec<String> {
+            text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect()
+        };
+        let have = [words(name), words(email)].concat();
+        words(wanted).iter().all(|w| have.contains(w))
     }
 
     /// The sender part, trimmed; None when blank.

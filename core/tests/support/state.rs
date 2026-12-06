@@ -1195,9 +1195,17 @@ impl Mail {
                         || e.text.as_deref().is_some_and(has)
                         || e.html.as_deref().is_some_and(has)
                 }
+                // Like Stalwart 1.1 (probed): every word of the condition is a whole word of the
+                // sender's name or address (the address split at its punctuation), any case.
                 "from" => {
-                    let s = s.to_lowercase();
-                    e.from_name.to_lowercase().contains(&s) || e.from_email.to_lowercase().contains(&s)
+                    let words = |t: &str| -> Vec<String> {
+                        t.split(|c: char| !c.is_alphanumeric())
+                            .filter(|w| !w.is_empty())
+                            .map(str::to_lowercase)
+                            .collect()
+                    };
+                    let have = [words(&e.from_name), words(&e.from_email)].concat();
+                    words(s).iter().all(|w| have.contains(w))
                 }
                 other => return Err(merr("unsupportedFilter", format!("filter condition '{other}'"))),
             };

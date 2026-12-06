@@ -203,21 +203,25 @@ impl Store {
         narrow: &crate::model::SearchFilter,
         limit: u32,
     ) -> Result<Vec<MessageHeader>> {
-        let mailbox_id = narrow.mailbox_id.as_deref();
-        let from = narrow.sender().map(like_pattern);
+        let folders = (!narrow.mailbox_ids.is_empty())
+            .then(|| serde_json::to_string(&narrow.mailbox_ids))
+            .transpose()
+            .map_err(|e| crate::Error::invalid(e.to_string()))?;
         let after = narrow.after_secs;
-        self.read(|c| {
+        // The sender is matched in Rust (whole words, like the server), so the page is cut afterwards.
+        let sql_limit = if narrow.sender().is_some() { u32::MAX } else { limit };
+        let found = self.read(|c| {
             let sql = format!(
                 "SELECT {COLUMNS} FROM messages m
                  WHERE m.account_id = ?1
                    AND (?3 IS NULL OR EXISTS (SELECT 1 FROM message_mailboxes mm
-                        WHERE mm.account_id = m.account_id AND mm.message_id = m.id AND mm.mailbox_id = ?3))
+                        WHERE mm.account_id = m.account_id AND mm.message_id = m.id
+                          AND mm.mailbox_id IN (SELECT value FROM json_each(?3))))
                    AND (m.subject LIKE ?2 ESCAPE '\\' OR m.from_name LIKE ?2 ESCAPE '\\'
                         OR m.from_email LIKE ?2 ESCAPE '\\' OR m.preview LIKE ?2 ESCAPE '\\')
-                   AND (?5 IS NULL OR m.from_name LIKE ?5 ESCAPE '\\' OR m.from_email LIKE ?5 ESCAPE '\\')
-                   AND (?6 = 0 OR m.has_attachment = 1)
-                   AND (?7 IS NULL OR m.received_at >= ?7)
-                   AND (?8 = 0 OR m.is_unread = 1)
+                   AND (?5 = 0 OR m.has_attachment = 1)
+                   AND (?6 IS NULL OR m.received_at >= ?6)
+                   AND (?7 = 0 OR m.is_unread = 1)
                  ORDER BY m.received_at DESC, m.id DESC LIMIT ?4"
             );
             query_headers(
@@ -226,15 +230,19 @@ impl Store {
                 params![
                     account_id,
                     like_pattern(query),
-                    mailbox_id,
-                    limit,
-                    from,
+                    folders,
+                    sql_limit,
                     narrow.has_attachment,
                     after,
                     narrow.unread_only
                 ],
                 account_id,
             )
-        })
+        })?;
+        Ok(found
+            .into_iter()
+            .filter(|m| narrow.sender_matches(&m.from_name, &m.from_email))
+            .take(limit as usize)
+            .collect())
     }
 }
