@@ -9,6 +9,7 @@
     python dev/seed_mail.py outlook    # an Outlook.com reply with its history after the rule (folds in the thread view)
     python dev/seed_mail.py tracker    # a mail with a real picture and a 1x1 tracking image (a reply's quote drops the tracker)
     python dev/seed_mail.py table      # running text and a table of short cells with no width of its own (third layout)
+    python dev/seed_mail.py long       # a report of about 30,000 characters (the assistant reads it in parts)
 
 See dev/README.md for the server itself.
 """
@@ -319,6 +320,10 @@ if __name__ == "__main__":
         send([plain("Ada Lovelace <ada@example.org>", f"Test at {time.strftime('%H:%M:%S')}", "A single new mail.\n")])
     elif mode == "wide":
         send([wide()])
+    elif mode == "long":
+        lines = [f"Section {n}: the figures for week {n} are in line with the plan, nothing to act on." for n in range(1, 400)]
+        text = "Hello,\n\nthe long report follows.\n\n" + "\n".join(lines) + "\n\nThe last line: all done.\n"
+        send([plain("Report Bot <reports@example.org>", "Long weekly report", text)])
     elif mode == "signature":
         send([signature()])
     elif mode == "table":

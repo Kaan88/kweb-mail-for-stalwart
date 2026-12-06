@@ -405,7 +405,7 @@ pub fn look(
         // The last request is made without tools: the model has to answer with what it has.
         let specs: &[ToolSpec] = if request == LOOK_STEPS { &[] } else { &offered };
         let fixed = chars(system) + specs_chars(specs);
-        if !chat::fit(&mut turns, fixed) {
+        if !chat::fit(&mut turns, fixed, super::request::REQUEST_CHARS) {
             return Err(Error::temporary("the mail was too long to look through"));
         }
         let size = fixed + turns.iter().map(turn_chars).sum::<usize>();
@@ -493,6 +493,7 @@ mod tests {
             base_url: String::new(),
             model: String::new(),
             effort: crate::model::AiEffort::Default,
+            context_size: crate::model::AiContextSize::Normal,
             has_key: false,
             consented: false,
             allow_summaries: false,

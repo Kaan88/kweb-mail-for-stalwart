@@ -477,7 +477,12 @@ impl Core {
 
         let about_subject = copy.about.as_ref().map(|a| a.subject.clone());
         let at = now();
-        let env = Env { zone: &time_zone, now: at, actions: settings.actions };
+        let env = Env {
+            zone: &time_zone,
+            now: at,
+            actions: settings.actions,
+            limits: assistant::request::Limits::of(settings.context_size),
+        };
         let today = today_in(zone, at);
         let reader = CoreReader { core: self, account_id: account_id.clone() };
         let mut model =
@@ -676,7 +681,11 @@ impl Core {
             None => None,
             Some(thread_id) => {
                 let ((mails, earlier), subject) = self.thread_mails(&account_id, &thread_id)?;
-                let (block, messages, is_cut) = assistant::request::about_block(mails, earlier)?;
+                let (block, messages, is_cut) = assistant::request::about_block(
+                    mails,
+                    earlier,
+                    assistant::request::Limits::of(settings.context_size),
+                )?;
                 Some(chat::About { thread_id, subject, messages, is_cut, block })
             }
         };

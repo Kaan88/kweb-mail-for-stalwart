@@ -6,6 +6,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.kweb_core.AiActionMode
+import uniffi.kweb_core.AiContextSize
 import uniffi.kweb_core.AiEffort
 import uniffi.kweb_core.AiPreview
 import uniffi.kweb_core.AiSettings
@@ -22,7 +23,7 @@ class ConsentRulesTest {
     private fun preview(messages: UInt, characters: UInt, cut: Boolean = false) = AiPreview("api.openai.com", "gpt-x", messages, characters, cut)
 
     private fun settings(consented: Boolean) = AiSettings(
-        enabled = true, serviceId = "s1", serviceName = "OpenAI", baseUrl = "https://api.openai.com/v1", model = "gpt-x", effort = AiEffort.DEFAULT, hasKey = false, consented = consented,
+        enabled = true, serviceId = "s1", serviceName = "OpenAI", baseUrl = "https://api.openai.com/v1", model = "gpt-x", effort = AiEffort.DEFAULT, contextSize = AiContextSize.NORMAL, hasKey = false, consented = consented,
         allowSummaries = true, allowDrafts = true, allowRewrites = true, allowIdeas = false, allowExtract = false, allowExplain = false, allowChat = false, chatConsented = false,
         actions = AiActionMode.ASK_FIRST, toolsUnsupported = false, instructions = "", services = emptyList(),
     )

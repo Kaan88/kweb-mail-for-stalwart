@@ -25,6 +25,7 @@ import uniffi.kweb_core.AiAbout
 import uniffi.kweb_core.AiChange
 import uniffi.kweb_core.AiChatEnd
 import uniffi.kweb_core.AiChatTurn
+import uniffi.kweb_core.AiContextSize
 import uniffi.kweb_core.AiEffort
 import uniffi.kweb_core.AiLink
 import uniffi.kweb_core.AiMessageRef
@@ -118,7 +119,7 @@ class ChatRulesTest {
     }
 
     private fun settings(enabled: Boolean = true, consented: Boolean = true, allowChat: Boolean = true, chatConsented: Boolean = true) = AiSettings(
-        enabled = enabled, serviceId = "s1", serviceName = "OpenAI", baseUrl = "https://api.openai.com/v1", model = "gpt-x", effort = AiEffort.DEFAULT, hasKey = false, consented = consented,
+        enabled = enabled, serviceId = "s1", serviceName = "OpenAI", baseUrl = "https://api.openai.com/v1", model = "gpt-x", effort = AiEffort.DEFAULT, contextSize = AiContextSize.NORMAL, hasKey = false, consented = consented,
         allowSummaries = true, allowDrafts = true, allowRewrites = true,
         allowIdeas = false, allowExtract = false, allowExplain = false, allowChat = allowChat, chatConsented = chatConsented, actions = AiActionMode.ASK_FIRST, toolsUnsupported = false, instructions = "",
         services = emptyList(),

@@ -206,6 +206,7 @@ pub fn save(
         base_url: new.base_url,
         model: new.model,
         effort: new.effort,
+        context_size: new.context_size,
         consented: new.consented,
         // Never taken from the caller: the yes for the chat lives only as long as the first one.
         chat_consented: before.chat_consented && new.consented,

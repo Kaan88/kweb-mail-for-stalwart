@@ -564,7 +564,7 @@ object ChatRules {
         AiToolKind.READ_THREAD -> StepKind.READ_THREAD
         AiToolKind.LIST_FOLDERS -> StepKind.FOLDERS
         AiToolKind.LIST_LABELS -> StepKind.LABELS
-        AiToolKind.LIST_EVENTS -> StepKind.EVENTS
+        AiToolKind.LIST_EVENTS, AiToolKind.FIND_FREE_TIME -> StepKind.EVENTS
         AiToolKind.READ_EVENT -> StepKind.EVENT
         AiToolKind.OPEN_MESSAGE -> StepKind.OPEN
         AiToolKind.DRAFT_REPLY -> StepKind.DRAFT

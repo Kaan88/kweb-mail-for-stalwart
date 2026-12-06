@@ -34,6 +34,14 @@
     <string name="assistant_switch_failed">The settings of that service could not be read.</string>
     <string name="assistant_effort">Effort</string>
     <string name="assistant_effort_detail">How much thinking the model may spend. Only the levels the service lists for this model are offered. Default sends nothing.</string>
+    <string name="assistant_context">Context size</string>
+    <string name="assistant_context_detail">How much mail the assistant may send to this service at once. More lets it read long mails and conversations whole; it also costs more with a service that bills by the word, and a small model may not take it.</string>
+    <string name="assistant_context_small">Small</string>
+    <string name="assistant_context_normal">Normal</string>
+    <string name="assistant_context_large">Large</string>
+    <string name="assistant_context_small_detail">About 12,000 characters of a mail, 60,000 per request, 600,000 per chat message</string>
+    <string name="assistant_context_normal_detail">About 100,000 characters of a mail, 400,000 per request, 1.6 million per chat message</string>
+    <string name="assistant_context_large_detail">About 200,000 characters of a mail, 800,000 per request, 3.2 million per chat message</string>
     <string name="assistant_effort_default">Default</string>
     <string name="assistant_effort_off">Off</string>
     <string name="assistant_effort_minimal">Minimal</string>

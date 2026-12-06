@@ -1754,7 +1754,9 @@ impl Core {
                 self.thread_mails(account_id, thread_id)?.0
             }
         };
-        assistant::request::build(task, mails, earlier)
+        // The service's Context size, read here so that a preview and its run send the same.
+        let size = assistant::load(&self.store, &*self.secrets, account_id)?.context_size;
+        assistant::request::build(task, mails, earlier, assistant::request::Limits::of(size))
     }
 
     /// The newest messages of a thread as the assistant reads them (oldest first) and how many
