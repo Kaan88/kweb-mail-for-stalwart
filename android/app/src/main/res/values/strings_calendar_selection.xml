@@ -1,0 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Choosing entries in the agenda and the Tasks view -->
+    <string name="cal_sel_move_date">Move date</string>
+    <string name="cal_sel_move_title">Move to</string>
+    <string name="cal_sel_move_pick">Pick a date</string>
+    <string name="cal_sel_delete_title_one">Delete this entry?</string>
+    <plurals name="cal_sel_delete_title">
+        <item quantity="one">Delete %d entry?</item>
+        <item quantity="other">Delete %d entries?</item>
+    </plurals>
+    <plurals name="cal_sel_delete_repeating">
+        <item quantity="one">%d of them repeats. Delete only the chosen repeats, or the whole series?</item>
+        <item quantity="other">%d of them repeat. Delete only the chosen repeats, or the whole series? This goes for all of them.</item>
+    </plurals>
+    <plurals name="cal_sel_delete_guests">
+        <item quantity="one">You organise %d of them and have guests: they are sent a cancellation, and Undo is not offered for it.</item>
+        <item quantity="other">You organise %d of them and have guests: they are sent a cancellation, and Undo is not offered for those.</item>
+    </plurals>
+    <plurals name="cal_sel_delete_invited">
+        <item quantity="one">You were invited to %d of them: it is only taken off your own calendar, and the organiser is not told.</item>
+        <item quantity="other">You were invited to %d of them: they are only taken off your own calendar, and the organisers are not told.</item>
+    </plurals>
+    <string name="cal_sel_delete_plain">Undo is offered.</string>
+    <string name="cal_sel_delete_chosen">Only the chosen</string>
+    <string name="cal_sel_delete_series">Whole series</string>
+
+    <plurals name="cal_sel_deleted_said">
+        <item quantity="one">%d entry deleted</item>
+        <item quantity="other">%d entries deleted</item>
+    </plurals>
+    <plurals name="cal_sel_deleted_partial">
+        <item quantity="one">%d entry deleted. Undo does not bring back the ones guests were told about.</item>
+        <item quantity="other">%d entries deleted. Undo does not bring back the ones guests were told about.</item>
+    </plurals>
+    <plurals name="cal_sel_done_said">
+        <item quantity="one">%d task done</item>
+        <item quantity="other">%d tasks done</item>
+    </plurals>
+    <plurals name="cal_sel_open_said">
+        <item quantity="one">%d task marked not done</item>
+        <item quantity="other">%d tasks marked not done</item>
+    </plurals>
+    <plurals name="cal_sel_moved_said">
+        <item quantity="one">%d task moved</item>
+        <item quantity="other">%d tasks moved</item>
+    </plurals>
+    <string name="cal_sel_delete_failed">Some entries could not be deleted.</string>
+    <string name="cal_sel_move_failed">Some tasks could not be moved.</string>
+    <string name="cal_sel_undo_failed">Some entries could not be put back.</string>
+    <string name="cal_sel_roles_failed">Could not check who is invited. Try again.</string>
+</resources>

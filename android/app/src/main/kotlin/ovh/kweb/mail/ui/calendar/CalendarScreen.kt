@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -107,6 +108,13 @@ fun CalendarScreen(
     val state by vm.state.collectAsStateWithLifecycle()
     val mode by vm.mode.collectAsStateWithLifecycle()
     val tasks by vm.tasks.collectAsStateWithLifecycle()
+    val selection by vm.selection.collectAsStateWithLifecycle()
+    val deleteRequest by vm.deleteRequest.collectAsStateWithLifecycle()
+    val selecting = selection.isNotEmpty()
+    val shownEntries = if (mode == CalendarMode.TASKS) tasks.entries else state.entries
+    val chosen = remember(shownEntries, selection) { CalendarSelectionRules.chosen(shownEntries, selection) }
+    var moving by rememberSaveable { mutableStateOf(false) }
+    androidx.activity.compose.BackHandler(enabled = selecting) { vm.clearSelection() }
     val found by attention.state.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     val resources = LocalResources.current
@@ -184,6 +192,17 @@ fun CalendarScreen(
     val sparkle: ovh.kweb.mail.ui.attention.SparkleRunViewModel = viewModel()
     ovh.kweb.mail.ui.attention.SparkleEvents(sparkle, attention, snackbar, onOpenDraft = attentionNav.openCompose)
     LaunchedEffect(vm) {
+        vm.undoNotices.collect { notice ->
+            snackbar.currentSnackbarData?.dismiss()
+            val result = snackbar.showSnackbar(
+                notice.text,
+                actionLabel = notice.undo?.let { resources.getString(R.string.att_undo) },
+                duration = if (notice.undo != null) SnackbarDuration.Long else SnackbarDuration.Short,
+            )
+            if (result == SnackbarResult.ActionPerformed) notice.undo?.invoke()
+        }
+    }
+    LaunchedEffect(vm) {
         vm.messages.collect {
             snackbar.currentSnackbarData?.dismiss()
             snackbar.showSnackbar(it.resolve(resources))
@@ -195,9 +214,38 @@ fun CalendarScreen(
         }
     }
 
+    deleteRequest?.let { request ->
+        DeleteSelectedDialog(request, onDelete = vm::confirmDelete, onDismiss = vm::dismissDelete)
+    }
+    if (moving && selecting) {
+        MoveDateDialog(
+            today = state.today,
+            onPick = {
+                moving = false
+                vm.moveSelected(it)
+            },
+            onDismiss = { moving = false },
+        )
+    }
     Scaffold(
         topBar = {
-            Column(Modifier.background(MaterialTheme.colorScheme.background).statusBarsPadding()) {
+            Column(Modifier.background(MaterialTheme.colorScheme.background)) {
+                androidx.compose.animation.Crossfade(targetState = selecting, animationSpec = androidx.compose.animation.core.tween(150), label = "top bar") { choosing ->
+                    if (choosing) {
+                        CalendarSelectionBar(
+                            count = selection.size,
+                            tasksOnly = CalendarSelectionRules.tasksOnly(chosen),
+                            marksDone = CalendarSelectionRules.marksDone(chosen),
+                            moveOffered = CalendarSelectionRules.moveOffered(chosen),
+                            allSelected = CalendarSelectionRules.allSelected(shownEntries, selection, state.readOnlyIds),
+                            onClose = vm::clearSelection,
+                            onDone = vm::markSelectedDone,
+                            onMove = { moving = true },
+                            onDelete = vm::requestDelete,
+                            onSelectAll = vm::selectAll,
+                        )
+                    } else {
+                        Column(Modifier.statusBarsPadding()) {
                 TitleRow(
                     title = if (tasksMode) stringResource(R.string.cal_tasks_title) else WeekRules.title(state.selected, locale),
                     shortTitle = if (tasksMode) null else WeekRules.shortTitle(state.selected, locale),
@@ -212,6 +260,9 @@ fun CalendarScreen(
                         if (boxOpen && !tasksMode) vm.goToToday()
                     },
                 )
+                        }
+                    }
+                }
                 // The chips sit above the week strip, so they stay put when the strip goes away in the Tasks view.
                 ModeChips(mode, vm::setMode)
                 if (!tasksMode) {
@@ -234,7 +285,9 @@ fun CalendarScreen(
             }
         },
         floatingActionButton = {
-            if (tasksMode) {
+            if (selecting) {
+                // Nothing is added while entries are chosen.
+            } else if (tasksMode) {
                 ovh.kweb.mail.ui.list.KwebFab(
                     Icons.Filled.Add,
                     stringResource(R.string.cal_new_task),
@@ -261,6 +314,8 @@ fun CalendarScreen(
                     zone = state.zone,
                     onOpen = { onOpenEvent(it.eventId, it.recurrenceId) },
                     onToggle = vm::setTaskDone,
+                    selection = selection,
+                    onSelect = vm::toggleSelect,
                     onRefresh = { vm.loadTasks(refreshing = true) },
                     modifier = Modifier.weight(1f).fillMaxWidth(),
                     listState = tasksListState,
@@ -318,8 +373,12 @@ fun CalendarScreen(
                                     zone = state.zone,
                                     locale = locale,
                                     words = words,
-                                    onOpen = { onOpenEvent(row.occurrence.eventId, row.occurrence.recurrenceId) },
-                                    onToggleDone = { vm.setTaskDone(row.occurrence, it) },
+                                    onOpen = {
+                                        if (selecting) vm.toggleSelect(row.occurrence) else onOpenEvent(row.occurrence.eventId, row.occurrence.recurrenceId)
+                                    },
+                                    onToggleDone = if (selecting) null else { done -> vm.setTaskDone(row.occurrence, done) },
+                                    onLongClick = { vm.toggleSelect(row.occurrence) },
+                                    selected = CalendarSelectionRules.key(row.occurrence) in selection,
                                 )
                             }
                         }
@@ -502,7 +561,13 @@ internal fun EntryCard(
     onOpen: () -> Unit,
     /** Null where a task cannot be ticked (a shared calendar): its box is only drawn. */
     onToggleDone: ((Boolean) -> Unit)?,
+    /** A long press chooses the entry; null where entries cannot be chosen. */
+    onLongClick: (() -> Unit)? = null,
+    /** The entry is among the chosen ones: it gets a border and a check. */
+    selected: Boolean = false,
 ) {
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val longClick: (() -> Unit)? = onLongClick?.let { act -> { haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress); act() } }
     val (container, content) = toneColors(tone)
     val span = remember(entry, zone) { Span.ofOccurrence(entry.startsAt, entry.endsAt, entry.allDay, entry.isTask, zone) }
     val continuesWord = stringResource(R.string.cal_continues)
@@ -520,7 +585,9 @@ internal fun EntryCard(
             .padding(horizontal = 14.dp, vertical = 3.dp)
             .clip(RoundedCornerShape(20.dp))
             .background(container)
-            .clickable(onClick = onOpen)
+            .then(if (selected) Modifier.border(selectedBorder(MaterialTheme.colorScheme), RoundedCornerShape(20.dp)) else Modifier)
+            .combinedClickable(onClick = onOpen, onLongClick = longClick, onLongClickLabel = if (longClick != null) stringResource(R.string.selection_select) else null)
+            .semantics { this.selected = selected }
             .padding(start = if (entry.isTask) 6.dp else 14.dp, end = 14.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -543,6 +610,9 @@ internal fun EntryCard(
             if (line.isNotEmpty()) {
                 Text(line, color = content.copy(alpha = 0.8f), style = MaterialTheme.typography.bodySmall)
             }
+        }
+        if (selected) {
+            Icon(Icons.Filled.Check, contentDescription = null, tint = content, modifier = Modifier.padding(start = 8.dp).size(20.dp))
         }
     }
 }
