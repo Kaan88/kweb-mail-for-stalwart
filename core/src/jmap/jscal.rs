@@ -311,6 +311,13 @@ fn my_participant_id(event: &Value, me: &[String]) -> Option<String> {
     found.find(|(_, p)| address_of(p).is_some_and(|a| me.contains(&a.to_lowercase()))).map(|(id, _)| id.clone())
 }
 
+/// The user organises the event and others are invited: deleting it should tell them.
+pub fn organises_with_guests(event: &Value, me: &[String]) -> bool {
+    let Some(mine) = my_participant_id(event, me) else { return false };
+    let people = event["participants"].as_object();
+    event["participants"][&mine]["roles"]["owner"] == true && people.is_some_and(|p| p.len() > 1)
+}
+
 /// What the app can show and edit of an event, with whether the rest is left alone.
 pub fn detail(event: &Value, calendars: &[Calendar], me: &[String]) -> Option<EventDetail> {
     let event_id = text(event, "id")?.to_string();

@@ -608,6 +608,21 @@ fn deleting_an_event_that_is_already_gone_is_done_and_changing_it_is_not() {
 }
 
 #[test]
+fn deleting_tells_the_guests_only_of_an_event_the_user_organises() {
+    let rig = Rig::new();
+    let mut mine = invitation();
+    mine["participants"]["m"]["roles"] = json!({"attendee": true, "owner": true});
+    mine["participants"]["o"]["roles"] = json!({"attendee": true});
+    let organised = rig.server.add_event(mine);
+    let invited = rig.server.add_event(invitation());
+    rig.core.delete_event(invited.clone(), None).unwrap();
+    assert!(rig.server.scheduled_events().is_empty(), "an invitee's delete tells nobody");
+    rig.core.delete_event(organised.clone(), None).unwrap();
+    assert_eq!(rig.server.scheduled_events(), vec![organised]);
+    assert!(rig.server.event(&invited).is_none());
+}
+
+#[test]
 fn several_entries_are_deleted_at_once_and_put_back() {
     let rig = Rig::new();
     let plain = rig.server.add_event(timed());

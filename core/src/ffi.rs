@@ -1407,7 +1407,7 @@ impl Core {
     }
 
     /// Deletes an event or task: the whole series, or with `recurrence_id` (the `recurrence_id`
-    /// of the [`Occurrence`]) that one occurrence only (network). Nobody is told: an invitation
+    /// of the [`Occurrence`]) that one occurrence only (network). Guests are told only when the user organises it (a cancellation); an invitation
     /// declined with [`Core::respond_to_event`] is.
     pub fn delete_event(&self, event_id: String, recurrence_id: Option<String>) -> Result<()> {
         let account_id = self.account_id()?;

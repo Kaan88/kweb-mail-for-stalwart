@@ -63,7 +63,8 @@ internal fun CalendarSelectionBar(
 ) {
     val colors = MaterialTheme.colorScheme
     Surface(
-        modifier = Modifier.statusBarsPadding().padding(horizontal = 14.dp, vertical = 8.dp).fillMaxWidth().height(52.dp),
+        // Top 8 + 52 dp, as high as the title row it replaces, so the list does not jump.
+        modifier = Modifier.statusBarsPadding().padding(start = 14.dp, end = 14.dp, top = 8.dp).fillMaxWidth().height(52.dp),
         shape = CircleShape,
         color = colors.secondaryContainer,
         contentColor = colors.onSecondaryContainer,

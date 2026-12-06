@@ -211,15 +211,36 @@ impl Connection {
 
     /// Deletes an event or task, or one occurrence of a repeating event.
     pub async fn delete_event(&self, id: &str, recurrence_id: Option<&str>) -> Result<()> {
-        self.delete_event_in(&self.calendar_account_id(), id, recurrence_id).await
+        // An event the user organises and has guests on: the server tells them (a cancellation).
+        let account = self.calendar_account_id();
+        // One that is already gone is as good as deleted: nothing to tell.
+        let notify = match self.event_get_in(&account, id).await {
+            Ok((event, _)) => jscal::organises_with_guests(&event, &self.my_addresses().await?),
+            Err(Error::Invalid { .. }) => false,
+            Err(e) => return Err(e),
+        };
+        self.delete_event_notifying(&account, id, recurrence_id, notify).await
     }
 
-    /// Like [`Connection::delete_event`], in the calendars of the account `account`.
     pub(super) async fn delete_event_in(&self, account: &str, id: &str, recurrence_id: Option<&str>) -> Result<()> {
+        self.delete_event_notifying(account, id, recurrence_id, false).await
+    }
+
+    /// Like [`Connection::delete_event`], in the calendars of the account `account` (nobody is told).
+    async fn delete_event_notifying(
+        &self,
+        account: &str,
+        id: &str,
+        recurrence_id: Option<&str>,
+        notify: bool,
+    ) -> Result<()> {
         if let Some(recurrence_id) = recurrence_id {
-            return self.change(account, id, false, |event| jscal::exclude_patch(event, recurrence_id)).await;
+            return self.change(account, id, notify, |event| jscal::exclude_patch(event, recurrence_id)).await;
         }
-        let args = json!({ "accountId": account, "destroy": [id] });
+        let mut args = json!({ "accountId": account, "destroy": [id] });
+        if notify {
+            args["sendSchedulingMessages"] = json!(true);
+        }
         let responses = self.calendar_call(&[("CalendarEvent/set", args)]).await?;
         destroyed(response(&responses, "CalendarEvent/set")?, id)
     }

@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- Choosing entries in the agenda and the Tasks view -->
+    <string name="cal_delete_guests_told">You organise this and have guests: they are sent a cancellation.</string>
     <string name="cal_sel_move_date">Move date</string>
     <string name="cal_sel_move_title">Move to</string>
     <string name="cal_sel_move_pick">Pick a date</string>
