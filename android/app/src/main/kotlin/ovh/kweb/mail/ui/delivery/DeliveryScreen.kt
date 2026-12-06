@@ -89,6 +89,7 @@ import java.time.format.FormatStyle
 import java.util.Locale
 import kotlinx.coroutines.delay
 import ovh.kweb.mail.R
+import ovh.kweb.mail.ui.accounts.AccountScopeHeader
 import ovh.kweb.mail.background.CheckRecord
 import ovh.kweb.mail.background.DeliveryMode
 import ovh.kweb.mail.background.ModeRules
@@ -170,15 +171,7 @@ fun DeliveryScreen(onBack: () -> Unit, onSignInAgain: () -> Unit, vm: DeliveryVi
         Column(Modifier.padding(padding).verticalScroll(rememberScrollState())) {
             if (state.signingOut) LinearProgressIndicator(Modifier.fillMaxWidth())
             // The checks and the three switches belong to the account that is shown; with several, the screen says which.
-            val accounts = LocalAccountsUi.current.rows
-            accounts.firstOrNull { it.active }?.takeIf { AccountRows.showsAccountNames(accounts.size) }?.let {
-                Text(
-                    stringResource(R.string.accounts_delivery_for, it.label),
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            AccountScopeHeader()
             Verdict(items)
             items.forEach { CheckRow(it) }
             GoogleModeSection(state.push, now, vm::askGoogleMode)

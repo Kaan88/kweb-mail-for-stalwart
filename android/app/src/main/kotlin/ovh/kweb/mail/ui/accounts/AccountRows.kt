@@ -33,6 +33,8 @@ object AccountRows {
     ): List<AccountRow> {
         val labels = AccountLabels.of(records, names)
         val sharedLogin = records.groupingBy { it.username.lowercase() }.eachCount()
+        val sources = records.associate { it.id to (names[it.id]?.takeIf { n -> n.isNotBlank() } ?: it.username) }
+        val letters = disambiguate(sources.values.toList())
         return records.mapIndexed { index, r ->
             AccountRow(
                 id = r.id,
@@ -44,7 +46,7 @@ object AccountRows {
                     labels[r.id] ?: r.username,
                     AccountLabels.host(r.serverUrl).takeIf { (sharedLogin[r.username.lowercase()] ?: 0) > 1 },
                 ),
-                initial = initial(names[r.id]?.takeIf { it.isNotBlank() } ?: r.username),
+                initial = letters[sources.getValue(r.id)] ?: initial(sources.getValue(r.id)),
                 tone = tone(index),
                 unread = unread[r.id],
                 active = r.id == activeId,
@@ -56,6 +58,41 @@ object AccountRows {
     /** The letter in the round picture of an account: the first letter or digit of the login, in capitals. */
     fun initial(username: String): String =
         username.firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString() ?: "?"
+
+    /**
+     * The letters of several accounts, keyed by the text they came from: one letter each, and two for those whose one letter
+     * another account shares ([twoLetters]); where those two still clash, the first two letters of the text. (The accent
+     * colour, which goes by place, tells apart what is left.)
+     */
+    fun disambiguate(texts: List<String>): Map<String, String> {
+        val distinct = texts.distinct()
+        val one = distinct.associateWith { initial(it) }
+        val clashing = one.values.groupingBy { it }.eachCount().filterValues { it > 1 }.keys
+        val two = distinct.associateWith { if (one.getValue(it) in clashing) twoLetters(it) else one.getValue(it) }
+        val stillClashing = distinct.filter { one.getValue(it) in clashing }.groupBy { two.getValue(it) }.filterValues { it.size > 1 }.keys
+        return distinct.associateWith { if (one.getValue(it) in clashing && two.getValue(it) in stillClashing) firstTwo(it) else two.getValue(it) }
+    }
+
+    /**
+     * Two letters for [text]: for an address the first of the part before the @ and of the domain, else the first of each
+     * of its first two words, else its first two letters or digits.
+     */
+    fun twoLetters(text: String): String {
+        fun first(part: String) = part.firstOrNull { it.isLetterOrDigit() }?.toString().orEmpty()
+        if ('@' in text) {
+            val letters = first(text.substringBefore('@')) + first(text.substringAfter('@'))
+            if (letters.length == 2) return letters.uppercase()
+        }
+        val words = text.split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotEmpty() }
+        val letters = when {
+            words.size >= 2 -> "${words[0].first()}${words[1].first()}"
+            words.size == 1 -> words[0].take(2)
+            else -> ""
+        }
+        return letters.uppercase().ifEmpty { "?" }
+    }
+
+    private fun firstTwo(text: String): String = text.filter { it.isLetterOrDigit() }.take(2).uppercase().ifEmpty { "?" }
 
     /** The accent pair of an account's letter: 0 primary, 1 secondary, 2 tertiary, by its place in the list (the registry's order). */
     fun tone(position: Int): Int = position.coerceAtLeast(0) % TONES

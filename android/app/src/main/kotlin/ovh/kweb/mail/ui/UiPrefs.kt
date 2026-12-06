@@ -148,6 +148,14 @@ class UiPrefs(context: Context) {
     /** The folders the Home unread tile covers for one account (mailbox ids); empty: the Inbox alone. */
     fun homeFolders(accountId: String): Set<String> = prefs.getStringSet(HOME_FOLDERS + accountId, null)?.toSet().orEmpty()
 
+    /**
+     * The Home tab, for the whole app (so the bottom bar looks the same in every account); null until it was decided.
+     * An older install had it per account in the core: the first account opened then settles it.
+     */
+    var homeTab: Boolean?
+        get() = if (prefs.contains(HOME_TAB)) prefs.getBoolean(HOME_TAB, false) else null
+        set(value) = prefs.edit { if (value == null) remove(HOME_TAB) else putBoolean(HOME_TAB, value) }
+
     /** Drops what is kept here for an account that was removed. */
     fun forgetAccount(accountId: String) = prefs.edit {
         remove(HOME_FOLDERS + accountId)
@@ -176,6 +184,7 @@ class UiPrefs(context: Context) {
     }
 
     private companion object {
+        const val HOME_TAB = "home_tab"
         const val HOME_FOLDERS = "home_folders_"
         const val COLLAPSED_FOLDERS = "collapsed_folders_"
         const val SWIPE_RIGHT = "actions_swipe_right"

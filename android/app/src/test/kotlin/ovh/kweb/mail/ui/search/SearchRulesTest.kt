@@ -94,4 +94,20 @@ class SearchRulesTest {
         assertEquals(listOf("Sfera", "Inbox"), SearchRules.folderNames(listOf("b", "a", "b", "zzz"), names))
         assertTrue(SearchRules.folderNames(listOf("zzz"), names).isEmpty())
     }
+
+    @Test fun chipsAloneAreASearch() {
+        assertFalse(SearchRules.canSearch("", SearchFilters()))
+        assertFalse(SearchRules.canSearch("a", SearchFilters(thisFolder = true)))
+        assertTrue(SearchRules.canSearch("", SearchFilters(hasAttachment = true)))
+        assertTrue(SearchRules.canSearch("a", SearchFilters(unreadOnly = true)))
+        assertTrue(SearchRules.canSearch("ab", SearchFilters()))
+        // A sender with no letter in it is no condition.
+        assertFalse(SearchRules.canSearch("", SearchFilters(from = " - ")))
+    }
+
+    @Test fun aTooShortQueryIsLeftOutOfAChipSearch() {
+        assertEquals("", SearchRules.words("a"))
+        assertEquals("", SearchRules.words("  "))
+        assertEquals("ab", SearchRules.words(" ab "))
+    }
 }

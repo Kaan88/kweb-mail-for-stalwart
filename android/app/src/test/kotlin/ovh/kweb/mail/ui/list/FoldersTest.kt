@@ -36,9 +36,15 @@ class FoldersTest {
         ),
     )
 
-    @Test fun aFolderUnderASystemFolderIsListedBelowIt() = assertEquals(
-        listOf("inbox" to 0, "work" to 1, "sent" to 0),
-        listed(box("sent", role = "sent"), box("work", parent = "inbox"), box("inbox", role = "inbox")),
+    @Test fun aFolderUnderASystemFolderStartsATreeAfterAllTheSystemFolders() = assertEquals(
+        listOf("inbox" to 0, "sent" to 0, "trash" to 0, "work" to 0, "work1" to 1),
+        listed(
+            box("sent", role = "sent"),
+            box("work", parent = "inbox"),
+            box("work1", parent = "work"),
+            box("trash", role = "trash"),
+            box("inbox", role = "inbox"),
+        ),
     )
 
     @Test fun aFolderWhoseParentIsMissingIsTopLevel() = assertEquals(listOf("x" to 0), listed(box("x", parent = "gone")))

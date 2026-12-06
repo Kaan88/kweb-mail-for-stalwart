@@ -209,7 +209,12 @@ fun MailListScreen(
     var collapsed by remember(accountId) { mutableStateOf(foldPrefs.collapsedFolders(accountId)) }
     // The target, not the settled value: the drawer is read and scrolled before it slides in.
     val drawerOpen = drawerState.targetValue == DrawerValue.Open
-    LaunchedEffect(drawerOpen) { if (drawerOpen) vm.refreshScheduled() }
+    LaunchedEffect(drawerOpen) {
+        if (drawerOpen) {
+            vm.refreshScheduled()
+            vm.refreshShared()
+        }
+    }
     val resources = LocalResources.current
     var accountSheet by rememberSaveable { mutableStateOf(false) }
     // The chosen conversations are asked about a folder to move to / a delete forever; one swiped row in Trash is asked about alone.
@@ -231,6 +236,10 @@ fun MailListScreen(
     // The label whose Delete was asked for; saved, so a rotation keeps the question.
     var deletingLabelId by rememberSaveable { mutableStateOf<String?>(null) }
     val labels by vm.labels.state.collectAsStateWithLifecycle()
+    // A label is shown like a folder; its own chip would be on every row, so rows leave it out.
+    val viewedLabel = labels.labels.firstOrNull { it.id == state.selectedLabelId }
+    val rowLabels = remember(labels.labels, state.selectedLabelId) { labels.labels.filter { it.id != state.selectedLabelId } }
+    val sharedPresent by vm.sharedPresent.collectAsStateWithLifecycle()
 
     // Coming back from a thread does not resume the activity, so ask for a fresh read here.
     LaunchedEffect(vm) { vm.reload() }
@@ -277,7 +286,7 @@ fun MailListScreen(
     }
     AskForNotificationsOnce()
     // Registered first, so the drawer's (below) is asked first when both are up: Back closes the drawer, then the selection.
-    BackHandler(enabled = !selecting && ListRules.backShowsInbox(state.current, state.filter, state.fromHome)) { vm.selectFolder(null) }
+    BackHandler(enabled = !selecting && ListRules.backShowsInbox(state.current, state.filter, state.fromHome, state.selectedLabelId != null)) { vm.selectFolder(null) }
     BackHandler(enabled = selecting) { vm.clearSelection() }
     // Leaving for a screen outside the list: the drawer is shut at once (not animated), so it is closed on the way back.
     val leaveDrawer: (() -> Unit) -> Unit = { go ->
@@ -370,7 +379,8 @@ fun MailListScreen(
             DrawerContent(
                 username = state.username,
                 folders = folders,
-                currentId = current?.id,
+                currentId = if (state.selectedLabelId != null) null else current?.id,
+                selectedLabelId = state.selectedLabelId,
                 withSubfolders = state.subfolderIds,
                 allFolders = state.mailboxes,
                 collapsed = collapsed,
@@ -408,10 +418,13 @@ fun MailListScreen(
                 },
                 onManageFolders = { leaveDrawer { onOpenFolders(null, null) } },
                 labels = labels.labels,
-                onLabel = { leaveDrawer { onOpenLabel(it.id, it.name) } },
+                onLabel = {
+                    scope.launch { drawerState.close() }
+                    vm.selectLabel(it.id)
+                },
                 onDeleteLabel = { deletingLabelId = it.id },
                 onShared = { leaveDrawer { onOpenShared() } },
-                onDeliveryCheck = { leaveDrawer { onOpenDeliveryCheck() } },
+                sharedShown = DrawerRules.sharedEntryShown(sharedPresent),
                 adminEntry = adminEntry,
                 onAdminEntry = { leaveDrawer { adminEntry?.let(onOpenAdminEntry) } },
                 onChat = if (chatOffered) {
@@ -468,12 +481,20 @@ fun MailListScreen(
                                 onMenu = { scope.launch { drawerState.open() } },
                                 onAccount = { accountSheet = true },
                                 onAssistant = if (chatOffered) onOpenChat else null,
+                                onMarkAllRead = if (state.selectedLabelId == null && current != null &&
+                                    MarkAllRules.offered(state.mailboxes, current.id, current.id in state.subfolderIds)
+                                ) {
+                                    { vm.markAllRead(current.id, current.id in state.subfolderIds) }
+                                } else {
+                                    null
+                                },
                             )
                         }
                     }
                     FilterChips(
-                        current?.let { if (SubfolderRules.isCombined(state.scope)) stringResource(R.string.list_with_subfolders, folderName(it)) else folderName(it) },
+                        viewedLabel?.name ?: current?.let { if (SubfolderRules.isCombined(state.scope)) stringResource(R.string.list_with_subfolders, folderName(it)) else folderName(it) },
                         current?.role,
+                        isLabel = state.selectedLabelId != null,
                         state.filter,
                         vm::selectFilter,
                         onFolder = { scope.launch { drawerState.open() } },
@@ -521,7 +542,7 @@ fun MailListScreen(
                                     row = row,
                                     shape = Groups.shape(index, state.rows.size),
                                     role = current?.role,
-                                    labelNames = LabelRules.namesOfAny(row.messageIds, labels.byMessage, labels.labels),
+                                    labelNames = LabelRules.namesOfAny(row.messageIds, labels.byMessage, rowLabels),
                                     folder = if (current != null && SubfolderRules.isCombined(state.scope)) {
                                         SubfolderRules.rowFolder(row, current.id, state.mailboxes, state.scope)?.let { folderName(it) }
                                     } else {
@@ -536,7 +557,9 @@ fun MailListScreen(
                                             if (ListRules.opensCompose(it.role)) {
                                                 vm.startDraft(DraftKind.Existing(row.newest.id))
                                             } else {
-                                                onOpenThread(row.newest.threadId, SubfolderRules.openFrom(row, it.id, state.mailboxes, state.scope), if (conversationView) null else row.newest.id)
+                                                // A label's mail is in any folder: open it from the folder it is in.
+                                                val from = if (state.selectedLabelId != null) row.newest.mailboxIds.firstOrNull() ?: it.id else SubfolderRules.openFrom(row, it.id, state.mailboxes, state.scope)
+                                                onOpenThread(row.newest.threadId, from, if (conversationView) null else row.newest.id)
                                             }
                                         }
                                     },
@@ -544,7 +567,8 @@ fun MailListScreen(
                                     swipeLeft = swipes.left,
                                     onSwipe = { action ->
                                         when (action) {
-                                            ActionRules.Swipe.ARCHIVE -> { vm.archive(row); true }
+                                            // In a label the archived mail still carries the label, so its row stays (the Undo bar says it was archived).
+                                            ActionRules.Swipe.ARCHIVE -> { vm.archive(row); state.selectedLabelId == null }
                                             ActionRules.Swipe.DELETE -> when (ActionRules.deleteAsk(inTrash, swipes.confirmDelete)) {
                                                 ActionRules.DeleteAsk.FOREVER -> { deleting = row; false }
                                                 ActionRules.DeleteAsk.CONFIRM -> { confirmingRow = row; false }
@@ -717,7 +741,15 @@ private fun SendingBar(onUndo: () -> Unit) {
 
 /** The rounded "Search mail" field with the account's round avatar at its right end. */
 @Composable
-private fun SearchPill(initial: String, onSearch: () -> Unit, onMenu: () -> Unit, onAccount: () -> Unit, onAssistant: (() -> Unit)? = null) {
+private fun SearchPill(
+    initial: String,
+    onSearch: () -> Unit,
+    onMenu: () -> Unit,
+    onAccount: () -> Unit,
+    onAssistant: (() -> Unit)? = null,
+    /** "Mark all as read" for the folder shown; null where it is not offered. */
+    onMarkAllRead: (() -> Unit)? = null,
+) {
     Surface(
         modifier = Modifier.statusBarsPadding().padding(horizontal = 14.dp, vertical = 8.dp).fillMaxWidth().height(52.dp),
         shape = CircleShape,
@@ -754,13 +786,32 @@ private fun SearchPill(initial: String, onSearch: () -> Unit, onMenu: () -> Unit
                     )
                 }
             }
+            if (onMarkAllRead != null) {
+                var more by remember { mutableStateOf(false) }
+                Box {
+                    IconButton(onClick = { more = true }) {
+                        Icon(
+                            Icons.Filled.MoreVert,
+                            contentDescription = stringResource(R.string.list_more),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
+                        DropdownMenuItem(
+                            text = { Text(stringResource(R.string.list_mark_all_read)) },
+                            leadingIcon = { Icon(painterResource(R.drawable.ic_mail), contentDescription = null) },
+                            onClick = { more = false; onMarkAllRead() },
+                        )
+                    }
+                }
+            }
             SwipeableAvatar(LocalAccountsUi.current, onOpen = onAccount, fallbackInitial = initial)
         }
     }
 }
 
 @Composable
-private fun FilterChips(folderName: String?, folderRole: String?, filter: ListFilter, onFilter: (ListFilter) -> Unit, onFolder: () -> Unit) {
+private fun FilterChips(folderName: String?, folderRole: String?, isLabel: Boolean, filter: ListFilter, onFilter: (ListFilter) -> Unit, onFolder: () -> Unit) {
     Row(
         Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -770,7 +821,9 @@ private fun FilterChips(folderName: String?, folderRole: String?, filter: ListFi
             onClick = onFolder,
             label = { Text(folderName ?: stringResource(R.string.folder_inbox)) },
             shape = RoundedCornerShape(10.dp),
-            leadingIcon = { FolderIcon(folderRole, Modifier.size(18.dp)) },
+            leadingIcon = {
+                if (isLabel) Icon(painterResource(R.drawable.ic_label), contentDescription = null, modifier = Modifier.size(18.dp)) else FolderIcon(folderRole, Modifier.size(18.dp))
+            },
             trailingIcon = { Icon(Icons.Filled.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(18.dp)) },
         )
         for ((value, label) in listOf(
@@ -803,6 +856,8 @@ private fun DrawerContent(
     username: String,
     folders: List<FolderEntry>,
     currentId: String?,
+    /** The label the list shows, if it shows one: its entry is the selected one. */
+    selectedLabelId: String?,
     withSubfolders: Set<String>,
     allFolders: List<Mailbox>,
     /** The folders folded up (their subfolders hidden), and the fold or unfold of one. */
@@ -822,7 +877,8 @@ private fun DrawerContent(
     onLabel: (Label) -> Unit,
     onDeleteLabel: (Label) -> Unit,
     onShared: () -> Unit,
-    onDeliveryCheck: () -> Unit,
+    /** The "Shared with me" entry is shown (hidden only when the server said that nothing is shared). */
+    sharedShown: Boolean,
     /** The server's admin area, when this account has an accepted key on the phone; null: no entry. */
     adminEntry: AdminEntry?,
     onAdminEntry: () -> Unit,
@@ -985,8 +1041,14 @@ private fun DrawerContent(
                 selected = false,
                 onClick = onManageFolders,
             )
-            DrawerLabels(labels, onLabel, onDeleteLabel)
+            DrawerLabels(labels, selectedLabelId, onLabel, onDeleteLabel)
             HorizontalDivider(Modifier.padding(vertical = 8.dp))
+            NavigationDrawerItem(
+                label = { Text(stringResource(R.string.settings_title)) },
+                icon = { Icon(Icons.Filled.Settings, contentDescription = null) },
+                selected = false,
+                onClick = onSettings,
+            )
             if (onChat != null) {
                 NavigationDrawerItem(
                     label = { Text(stringResource(R.string.chat_entry)) },
@@ -1003,12 +1065,14 @@ private fun DrawerContent(
                     onClick = onCatchUp,
                 )
             }
-            NavigationDrawerItem(
-                label = { Text(stringResource(R.string.shared_title)) },
-                icon = { Icon(Icons.Filled.Share, contentDescription = null) },
-                selected = false,
-                onClick = onShared,
-            )
+            if (sharedShown) {
+                NavigationDrawerItem(
+                    label = { Text(stringResource(R.string.shared_title)) },
+                    icon = { Icon(Icons.Filled.Share, contentDescription = null) },
+                    selected = false,
+                    onClick = onShared,
+                )
+            }
             if (adminEntry != null) {
                 NavigationDrawerItem(
                     label = { Text(stringResource(AdminEntryRules.label(adminEntry))) },
@@ -1017,18 +1081,6 @@ private fun DrawerContent(
                     onClick = onAdminEntry,
                 )
             }
-            NavigationDrawerItem(
-                label = { Text(stringResource(R.string.delivery_check_title)) },
-                icon = { Icon(Icons.Filled.Notifications, contentDescription = null) },
-                selected = false,
-                onClick = onDeliveryCheck,
-            )
-            NavigationDrawerItem(
-                label = { Text(stringResource(R.string.settings_title)) },
-                icon = { Icon(Icons.Filled.Settings, contentDescription = null) },
-                selected = false,
-                onClick = onSettings,
-            )
         }
     }
 }
@@ -1080,7 +1132,7 @@ private fun DrawerAccountHeader(username: String, onChosen: () -> Unit) {
 }
 
 @Composable
-private fun DrawerLabels(labels: List<Label>, onLabel: (Label) -> Unit, onDelete: (Label) -> Unit) {
+private fun DrawerLabels(labels: List<Label>, selectedId: String?, onLabel: (Label) -> Unit, onDelete: (Label) -> Unit) {
     if (labels.isEmpty()) return
     HorizontalDivider(Modifier.padding(vertical = 8.dp))
     // A small grey heading in capitals, as the agenda's days and the groups of the lists have.
@@ -1098,7 +1150,7 @@ private fun DrawerLabels(labels: List<Label>, onLabel: (Label) -> Unit, onDelete
             NavigationDrawerItem(
                 label = { Text(label.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 icon = { Icon(painterResource(R.drawable.ic_label), contentDescription = null) },
-                selected = false,
+                selected = label.id == selectedId,
                 onClick = { onLabel(label) },
                 modifier = Modifier.longPressMenu(stringResource(R.string.folders_options_for, label.name), press) { menuOpen = true },
             )
@@ -1144,9 +1196,9 @@ private fun EmptyState(state: MailListState, modifier: Modifier) {
         // Until the first read has finished, "empty" only means "not here yet".
         if (state.loaded) {
             EmptyNote(
-                R.drawable.ic_inbox,
-                stringResource(R.string.list_empty),
-                hint = if (!state.synced) stringResource(R.string.inbox_first_sync) else null,
+                if (state.selectedLabelId != null) R.drawable.ic_label else R.drawable.ic_inbox,
+                stringResource(if (state.selectedLabelId != null) R.string.labels_list_empty else R.string.list_empty),
+                hint = if (!state.synced && state.selectedLabelId == null) stringResource(R.string.inbox_first_sync) else null,
             )
         }
     }

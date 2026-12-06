@@ -54,6 +54,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import ovh.kweb.mail.R
+import ovh.kweb.mail.ui.accounts.AccountScopeHeader
 import ovh.kweb.mail.background.PreviewChoice
 import ovh.kweb.mail.ui.list.Groups
 import ovh.kweb.mail.ui.theme.KwebSwitch
@@ -100,7 +101,7 @@ fun NotificationsScreen(onBack: () -> Unit, onOpenFolders: () -> Unit, onOpenBut
         containerColor = MaterialTheme.colorScheme.background,
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-            state.account?.let { Title(stringResource(R.string.notifications_for, it)) }
+            AccountScopeHeader()
 
             Title(stringResource(R.string.notifications_mail))
             Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {

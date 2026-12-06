@@ -10,13 +10,16 @@ object Folders {
     val ROLE_ORDER = listOf("inbox", "drafts", "sent", "archive", "junk", "trash")
 
     /**
-     * The folders as the drawer lists them: those with a role first, in [ROLE_ORDER], then the
-     * rest as a tree by `parentId`, siblings by sort order and then name. A folder under a role
-     * folder is listed right below it. A folder whose parent is missing counts as a top-level one.
+     * The folders as the drawer lists them: those with a role first, together, in [ROLE_ORDER], then the
+     * rest as a tree by `parentId`, siblings by sort order and then name. A folder under a role folder
+     * (the Inbox's own subfolders, say) is not listed under it, so the system folders stay together: it
+     * starts a tree of its own after them. A folder whose parent is missing counts as a top-level one.
      */
     fun ordered(mailboxes: List<Mailbox>): List<FolderEntry> {
         val ids = mailboxes.map { it.id }.toSet()
-        val byParent = mailboxes.groupBy { it.parentId?.takeIf { parent -> parent in ids } }
+        val roleIds = mailboxes.filter { it.role in ROLE_ORDER }.map { it.id }.toSet()
+        // The parent of a folder below a system folder does not count: it is the top of a tree of its own.
+        val byParent = mailboxes.groupBy { it.parentId?.takeIf { parent -> parent in ids && parent !in roleIds } }
         val roleFolders = mailboxes.filter { it.role in ROLE_ORDER }
             .sortedWith(compareBy<Mailbox> { ROLE_ORDER.indexOf(it.role) }.then(SIBLINGS))
         val out = mutableListOf<FolderEntry>()
@@ -28,7 +31,7 @@ object Folders {
             byParent[mailbox.id].orEmpty().filter { it.role !in ROLE_ORDER }.sortedWith(SIBLINGS).forEach { add(it, depth + 1) }
         }
 
-        roleFolders.forEach { add(it, 0) }
+        roleFolders.forEach { if (seen.add(it.id)) out += FolderEntry(it, 0) }
         byParent[null].orEmpty().filter { it.role !in ROLE_ORDER }.sortedWith(SIBLINGS).forEach { add(it, 0) }
         // Folders in a parent cycle are not reachable from any top-level one; do not lose them.
         mailboxes.filter { it.id !in seen }.sortedWith(SIBLINGS).forEach { add(it, 0) }

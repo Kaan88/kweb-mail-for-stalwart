@@ -33,6 +33,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import ovh.kweb.mail.R
+import ovh.kweb.mail.ui.accounts.AccountScopeHeader
 import ovh.kweb.mail.ui.accounts.AccountRows
 import ovh.kweb.mail.ui.accounts.LocalAccountsUi
 import ovh.kweb.mail.ui.delivery.DeliveryViewModel
@@ -89,9 +90,8 @@ fun AccountManagementScreen(
             val accounts = LocalAccountsUi.current.rows
             val shown = accounts.firstOrNull { it.active }
             val several = AccountRows.showsAccountNames(accounts.size)
-            SectionTitle(
-                if (several && shown != null) stringResource(R.string.accounts_settings_account) + " · " + shown.label else stringResource(R.string.settings_account),
-            )
+            AccountScopeHeader()
+            SectionTitle(stringResource(R.string.settings_account))
             Group {
                 SettingsRow(
                     Groups.shape(0, 4),

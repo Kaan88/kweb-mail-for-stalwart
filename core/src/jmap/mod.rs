@@ -347,7 +347,9 @@ impl Connection {
         narrow: &crate::model::SearchFilter,
         limit: usize,
     ) -> Result<Vec<String>> {
-        let mut conditions = vec![Filter::from(email::query::Filter::text(query))];
+        // Without words only the conditions are asked (the caller has checked that there is one).
+        let mut conditions: Vec<Filter<email::query::Filter>> =
+            if query.is_empty() { Vec::new() } else { vec![Filter::from(email::query::Filter::text(query))] };
         match narrow.mailbox_ids.as_slice() {
             [] => {}
             [one] => conditions.push(email::query::Filter::in_mailbox(one.as_str()).into()),

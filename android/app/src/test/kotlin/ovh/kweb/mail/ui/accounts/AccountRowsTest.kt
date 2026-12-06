@@ -107,4 +107,28 @@ class AccountRowsTest {
         val plain = AccountRows.build(listOf(record("a", "bob"), record("b", "bob", "https://mail.example.org")), "a", emptyMap(), emptySet())
         assertEquals(listOf("bob", "bob"), plain.map { it.second })
     }
+
+    @Test
+    fun twoAccountsWithTheSameFirstLetterGetTwoLetters() {
+        val rows = AccountRows.build(
+            listOf(record("a", "mail@kweb.ovh"), record("b", "marie@example.org"), record("c", "bob@example.org")),
+            activeId = "a",
+            unread = emptyMap(),
+            needsSignIn = emptySet(),
+        )
+        assertEquals(listOf("MK", "ME", "B"), rows.map { it.initial })
+    }
+
+    @Test
+    fun twoLettersComeFromTwoWordsOrTheFirstTwoLetters() {
+        assertEquals("WP", AccountRows.twoLetters("Work private"))
+        assertEquals("MK", AccountRows.twoLetters("mail@kweb.ovh"))
+        assertEquals("7U", AccountRows.twoLetters("_7up"))
+        assertEquals("?", AccountRows.twoLetters("--"))
+    }
+
+    @Test
+    fun aLoneAccountKeepsOneLetter() {
+        assertEquals(mapOf("mail@kweb.ovh" to "M"), AccountRows.disambiguate(listOf("mail@kweb.ovh")))
+    }
 }

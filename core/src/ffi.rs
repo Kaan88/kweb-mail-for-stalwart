@@ -555,7 +555,8 @@ impl Core {
     pub fn search_with(&self, query: String, mut narrow: SearchFilter, limit: u32) -> Result<SearchResult> {
         let account_id = self.account_id()?;
         let query = query.trim();
-        if query.is_empty() {
+        // No words and no chip: nothing is asked for. Chips alone (unread, attachments, a sender, a date) are a search.
+        if query.is_empty() && !narrow.narrows() {
             return Ok(SearchResult { messages: Vec::new(), from_cache: false });
         }
         // A folder that is gone (deleted elsewhere) is not searched: the server would refuse the

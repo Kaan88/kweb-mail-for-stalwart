@@ -39,6 +39,12 @@ object SearchRules {
     /** Blanks around the query do not count; one letter would match everything. */
     fun isSearchable(query: String): Boolean = query.trim().codePointCount(0, query.trim().length) >= MIN_LENGTH
 
+    /** A search runs for words of two letters or more, or for the filter chips alone (unread, attachments, a sender, a date). */
+    fun canSearch(query: String, filters: SearchFilters): Boolean = isSearchable(query) || filters.narrowed
+
+    /** The words the core is asked for: the query when it is long enough, else none (a chip-only search). */
+    fun words(query: String): String = if (isSearchable(query)) query.trim() else ""
+
     /** What the core is asked, from the chips; [scope] is the folder the search was opened from, with its subfolders when the list showed them. */
     fun coreFilter(filters: SearchFilters, scope: List<String>, nowSecs: Long): SearchFilter = SearchFilter(
         mailboxIds = if (scopedToFolder(filters, scope)) scope else emptyList(),

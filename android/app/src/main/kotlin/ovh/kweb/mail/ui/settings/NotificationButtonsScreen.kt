@@ -45,6 +45,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import ovh.kweb.mail.R
+import ovh.kweb.mail.ui.accounts.AccountScopeHeader
 import ovh.kweb.mail.accounts.AccountSession
 import ovh.kweb.mail.background.MailAction
 import ovh.kweb.mail.background.NotificationActionRules
@@ -116,15 +117,7 @@ fun NotificationButtonsScreen(onBack: () -> Unit, vm: NotificationButtonsViewMod
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
             // The choice belongs to the account that is shown; with several, the screen says which.
-            val accounts = LocalAccountsUi.current.rows
-            accounts.firstOrNull { it.active }?.takeIf { AccountRows.showsAccountNames(accounts.size) }?.let {
-                Text(
-                    stringResource(R.string.accounts_delivery_for, it.label),
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 8.dp),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            AccountScopeHeader()
             SectionTitle(stringResource(R.string.notif_buttons_preview))
             Group { Preview(chosen) }
 

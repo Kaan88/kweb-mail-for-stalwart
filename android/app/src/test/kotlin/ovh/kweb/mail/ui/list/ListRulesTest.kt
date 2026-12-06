@@ -55,4 +55,9 @@ class ListRulesTest {
         assertTrue(ListRules.backShowsInbox(folder("inbox"), ListFilter.UNREAD))
         assertTrue(ListRules.backShowsInbox(folder("trash"), ListFilter.FLAGGED))
     }
+
+    @Test fun backFromALabelShowsTheInbox() {
+        assertTrue(ListRules.backShowsInbox(folder("inbox"), ListFilter.ALL, inLabel = true))
+        assertFalse(ListRules.backShowsInbox(folder("inbox"), ListFilter.ALL, fromHome = true, inLabel = true))
+    }
 }
