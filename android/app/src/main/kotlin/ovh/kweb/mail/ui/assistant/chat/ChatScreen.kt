@@ -78,6 +78,7 @@ fun ChatScreen(
     onOpenThread: (threadId: String, messageId: String) -> Unit,
     onOpenDraft: (draftId: String) -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenPromptTemplates: () -> Unit,
     /** The conversation this chat is opened about (from the thread screen); null for the plain chat. */
     aboutThreadId: String? = null,
 ) {
@@ -85,6 +86,7 @@ fun ChatScreen(
     val vm: ChatViewModel = viewModel()
     val state by vm.state.collectAsStateWithLifecycle()
     val resources = LocalResources.current
+    val context = androidx.compose.ui.platform.LocalContext.current
     val words = rememberChatWords()
     val listState = rememberLazyListState()
     var menuOpen by remember { mutableStateOf(false) }
@@ -92,6 +94,10 @@ fun ChatScreen(
     val history by vm.history.collectAsStateWithLifecycle()
     var promptsOpen by rememberSaveable { mutableStateOf(false) }
     val prompts by vm.prompts.collectAsStateWithLifecycle()
+    val promptTemplates by vm.promptTemplates.collectAsStateWithLifecycle()
+    val templateError by vm.templateError.collectAsStateWithLifecycle()
+    // The text being saved as a template (from the input or an earlier prompt), or null.
+    var savingText by rememberSaveable { mutableStateOf<String?>(null) }
     // The explanation before automatic changes go on: "" from the menu, the card's id from "Accept, and accept the rest".
     var explaining by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -107,6 +113,7 @@ fun ChatScreen(
             when (event) {
                 is ChatEvent.OpenThread -> onOpenThread(event.threadId, event.messageId)
                 is ChatEvent.OpenDraft -> onOpenDraft(event.draftId)
+                is ChatEvent.TemplateSaved -> android.widget.Toast.makeText(context, R.string.templates_saved, android.widget.Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -171,8 +178,26 @@ fun ChatScreen(
     if (promptsOpen) {
         PromptsSheet(
             prompts = prompts,
+            templates = promptTemplates,
+            input = vm.input,
             onPick = { text -> promptsOpen = false; vm.pickPrompt(text) },
+            canAdd = (promptTemplates?.size ?: 0) < PromptTemplateRules.COUNT_MAX,
+            onSaveAsTemplate = { text -> vm.clearTemplateError(); savingText = text },
+            onManage = { promptsOpen = false; onOpenPromptTemplates() },
             onDismiss = { promptsOpen = false },
+        )
+    }
+    savingText?.let { text ->
+        ovh.kweb.mail.ui.settings.TemplateForm(
+            initial = uniffi.kweb_core.ComposeTemplate("", PromptTemplateRules.suggestedName(text), PromptTemplateRules.clipped(text)),
+            error = templateError,
+            textMax = PromptTemplateRules.TEXT_MAX,
+            wasCut = PromptTemplateRules.wouldBeCut(text),
+            full = !PromptTemplateRules.canAdd(promptTemplates?.size ?: 0),
+            countMax = PromptTemplateRules.COUNT_MAX,
+            onSave = { t -> vm.saveAsTemplate(t) { kept -> if (kept) savingText = null } },
+            onDelete = null,
+            onDismiss = { vm.clearTemplateError(); savingText = null },
         )
     }
 

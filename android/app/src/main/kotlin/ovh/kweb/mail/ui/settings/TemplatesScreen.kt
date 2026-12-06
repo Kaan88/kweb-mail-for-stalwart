@@ -29,6 +29,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -46,10 +47,13 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import ovh.kweb.mail.R
 import ovh.kweb.mail.accounts.AccountSession
@@ -64,19 +68,45 @@ internal fun <T> moved(list: List<T>, index: Int, up: Boolean): List<T> {
     return list.toMutableList().also { java.util.Collections.swap(it, index, to) }
 }
 
-/** The saved sentence templates of the account that is shown. Every change is written to the core at once. */
-class TemplatesViewModel(app: Application, private val session: AccountSession) : AndroidViewModel(app) {
+/** Every write to a template list goes through this lock, from any screen: read, change, write, one at a time. */
+internal val templateWriteLock = Mutex()
+
+/**
+ * The saved sentence templates of the account that is shown. Every change is a read-modify-write against the core
+ * (under [templateWriteLock]), applied by id, so a screen that was kept while another one changed the list never writes
+ * its old copy back.
+ */
+open class TemplatesViewModel(app: Application, protected val session: AccountSession) : AndroidViewModel(app) {
     private val listFlow = MutableStateFlow<List<ComposeTemplate>?>(null)
     private val errorFlow = MutableStateFlow<String?>(null)
 
     val templates: StateFlow<List<ComposeTemplate>?> get() = listFlow
 
-    /** Why the last change was refused (the core's own words), or null. */
+    /** Why the last change was refused (the core's own words, or a plain message), or null. */
     val error: StateFlow<String?> get() = errorFlow
 
+    /** Reads the list from the core. */
+    protected open fun read(): List<ComposeTemplate> = session.core.composeTemplates()
+
+    /** Writes the whole list to the core and returns it as kept. */
+    protected open fun store(list: List<ComposeTemplate>): List<ComposeTemplate> = session.core.saveComposeTemplates(list)
+
+    /** The longest text the core keeps, for the form's counter. */
+    open val textMax: Int get() = 20_000
+
+    /** The most entries the core keeps. */
+    open val countMax: Int get() = 100
+
     init {
+        refresh()
+    }
+
+    /** Reads the list again (the screen came back to the top, or another screen may have changed it). */
+    fun refresh() {
         viewModelScope.launch {
-            listFlow.value = withContext(Dispatchers.IO) { try { session.core.composeTemplates() } catch (e: CoreException) { emptyList() } }
+            templateWriteLock.withLock {
+                listFlow.value = withContext(Dispatchers.IO) { try { read() } catch (e: CoreException) { listFlow.value ?: emptyList() } }
+            }
         }
     }
 
@@ -84,39 +114,46 @@ class TemplatesViewModel(app: Application, private val session: AccountSession) 
         errorFlow.value = null
     }
 
-    /** Replaces the list; on a refusal nothing changes and [error] says why. Returns whether it was kept. */
-    private suspend fun write(next: List<ComposeTemplate>): Boolean = withContext(Dispatchers.IO) {
-        try {
-            listFlow.value = session.core.saveComposeTemplates(next)
-            errorFlow.value = null
-            true
-        } catch (e: CoreException) {
-            errorFlow.value = e.message ?: e.javaClass.simpleName
-            false
+    /** Reads the core's list, applies [change] to it and writes the result. On a refusal nothing changes and [error] says why. */
+    private suspend fun mutate(change: (List<ComposeTemplate>) -> List<ComposeTemplate>): Boolean = templateWriteLock.withLock {
+        withContext(Dispatchers.IO) {
+            try {
+                listFlow.value = store(change(read()))
+                errorFlow.value = null
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: CoreException) {
+                errorFlow.value = e.message ?: getApplication<Application>().getString(R.string.templates_failed)
+                false
+            } catch (e: Exception) {
+                // Never the exception's text: it could hold the template's.
+                errorFlow.value = getApplication<Application>().getString(R.string.templates_failed)
+                false
+            }
         }
     }
 
     /** Keeps [template] (new when its id is empty) at its place, or at the end when it is new. [done] gets whether it was kept. */
     fun save(template: ComposeTemplate, done: (Boolean) -> Unit) {
-        val now = listFlow.value
-        if (now == null) {
-            errorFlow.value = getApplication<Application>().getString(R.string.templates_loading)
-            done(false)
-            return
-        }
-        val next = if (template.id.isEmpty()) now + template else now.map { if (it.id == template.id) template else it }
-        viewModelScope.launch { done(write(next)) }
+        viewModelScope.launch { done(mutate { TemplateEdits.upsert(it, template) }) }
     }
 
     fun delete(id: String) {
-        val now = listFlow.value ?: return
-        viewModelScope.launch { write(now.filter { it.id != id }) }
+        viewModelScope.launch { mutate { TemplateEdits.remove(it, id) } }
     }
 
-    fun move(index: Int, up: Boolean) {
-        val now = listFlow.value ?: return
-        viewModelScope.launch { write(moved(now, index, up)) }
+    fun move(id: String, up: Boolean) {
+        viewModelScope.launch { mutate { TemplateEdits.moveId(it, id, up) } }
     }
+}
+
+/** The assistant's prompt templates of the account that is shown (same list handling, its own list in the core). */
+class PromptTemplatesViewModel(app: Application, session: AccountSession) : TemplatesViewModel(app, session) {
+    override fun read(): List<ComposeTemplate> = session.core.aiPromptTemplates()
+    override fun store(list: List<ComposeTemplate>): List<ComposeTemplate> = session.core.saveAiPromptTemplates(list)
+    override val textMax: Int get() = 4_000
+    override val countMax: Int get() = 50
 }
 
 private val TemplateSaver = listSaver<ComposeTemplate?, String>(
@@ -125,17 +162,30 @@ private val TemplateSaver = listSaver<ComposeTemplate?, String>(
 )
 
 /** "Templates": the list with its order, and a form to add or change one. They stay on this phone. */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TemplatesScreen(onBack: () -> Unit, vm: TemplatesViewModel = viewModel()) {
+    TemplatesList(onBack, vm, R.string.templates_title, R.string.templates_note)
+}
+
+/** "Prompt templates" of the assistant: the same list, kept on its own. They stay on this phone. */
+@Composable
+fun PromptTemplatesScreen(onBack: () -> Unit, vm: PromptTemplatesViewModel = viewModel()) {
+    TemplatesList(onBack, vm, R.string.prompt_templates_title, R.string.prompt_templates_note)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TemplatesList(onBack: () -> Unit, vm: TemplatesViewModel, title: Int, note: Int) {
     val templates by vm.templates.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
+    // Coming back to this screen from another one puts it into the composition again: read the core's list afresh.
+    LaunchedEffect(vm) { vm.refresh() }
     // The entry being edited ("" id: a new one), or null.
     var editing by rememberSaveable(stateSaver = TemplateSaver) { mutableStateOf<ComposeTemplate?>(null) }
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(R.string.templates_title)) },
+                title = { Text(stringResource(title)) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
@@ -158,22 +208,24 @@ fun TemplatesScreen(onBack: () -> Unit, vm: TemplatesViewModel = viewModel()) {
                         .fillMaxWidth()
                         .clip(Groups.shape(list.size, list.size + 1))
                         .background(colors.surfaceContainerLow)
-                        .clickable(role = Role.Button) { editing = ComposeTemplate("", "", "") }
+                        .clickable(role = Role.Button, enabled = list.size < vm.countMax) { editing = ComposeTemplate("", "", "") }
                         .heightIn(min = 64.dp)
                         .padding(horizontal = 20.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Filled.Add, contentDescription = null, tint = colors.primary)
+                    val full = list.size >= vm.countMax
+                    val tint = if (full) colors.onSurfaceVariant else colors.primary
+                    Icon(Icons.Filled.Add, contentDescription = null, tint = tint)
                     Text(
-                        stringResource(R.string.templates_add),
+                        if (full) stringResource(R.string.templates_full, vm.countMax) else stringResource(R.string.templates_add),
                         modifier = Modifier.padding(start = 16.dp),
-                        color = colors.primary,
+                        color = tint,
                         style = MaterialTheme.typography.bodyLarge,
                     )
                 }
             }
             Text(
-                stringResource(R.string.templates_note),
+                stringResource(note),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 12.dp),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.onSurfaceVariant,
@@ -184,6 +236,9 @@ fun TemplatesScreen(onBack: () -> Unit, vm: TemplatesViewModel = viewModel()) {
         TemplateForm(
             initial = current,
             error = error,
+            textMax = vm.textMax,
+            full = current.id.isEmpty() && (templates?.size ?: 0) >= vm.countMax,
+            countMax = vm.countMax,
             onSave = { saved -> vm.save(saved) { kept -> if (kept) editing = null } },
             onDelete = if (current.id.isNotEmpty()) { { vm.delete(current.id); editing = null } } else null,
             onDismiss = {
@@ -218,10 +273,10 @@ private fun TemplateRow(
             Text(template.name, color = colors.onSurface, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(template.text, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        IconButton(onClick = { vm.move(index, true) }, enabled = index > 0) {
+        IconButton(onClick = { vm.move(template.id, true) }, enabled = index > 0) {
             Icon(Icons.Filled.KeyboardArrowUp, contentDescription = stringResource(R.string.templates_move_up, template.name))
         }
-        IconButton(onClick = { vm.move(index, false) }, enabled = index < count - 1) {
+        IconButton(onClick = { vm.move(template.id, false) }, enabled = index < count - 1) {
             Icon(Icons.Filled.KeyboardArrowDown, contentDescription = stringResource(R.string.templates_move_down, template.name))
         }
     }
@@ -229,15 +284,21 @@ private fun TemplateRow(
 
 /** One template's name and text; Delete only for one that exists. */
 @Composable
-private fun TemplateForm(
+internal fun TemplateForm(
     initial: ComposeTemplate,
     error: String?,
+    textMax: Int,
+    /** The text given was longer than [textMax] and was cut: said in the form. */
+    wasCut: Boolean = false,
+    /** A new template does not fit: the list is full. */
+    full: Boolean = false,
+    countMax: Int = 0,
     onSave: (ComposeTemplate) -> Unit,
     onDelete: (() -> Unit)?,
     onDismiss: () -> Unit,
 ) {
-    var name by remember { mutableStateOf(initial.name) }
-    var text by remember { mutableStateOf(initial.text) }
+    var name by rememberSaveable { mutableStateOf(initial.name) }
+    var text by rememberSaveable { mutableStateOf(initial.text) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(stringResource(if (initial.id.isEmpty()) R.string.templates_add else R.string.templates_edit)) },
@@ -253,18 +314,21 @@ private fun TemplateForm(
                 )
                 OutlinedTextField(
                     value = text,
-                    onValueChange = { text = it },
+                    onValueChange = { text = TemplateEdits.cut(it, textMax) },
                     label = { Text(stringResource(R.string.templates_text)) },
+                    supportingText = { Text(stringResource(R.string.prompt_templates_count, text.length, textMax)) },
                     minLines = 3,
                     maxLines = 8,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
+                if (wasCut) Text(stringResource(R.string.prompt_templates_clipped, textMax), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                if (full) Text(stringResource(R.string.templates_full, countMax), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
                 if (error != null) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
             }
         },
         confirmButton = {
-            TextButton(onClick = { onSave(initial.copy(name = name, text = text)) }, enabled = name.isNotBlank() && text.isNotBlank()) {
+            TextButton(onClick = { onSave(initial.copy(name = name, text = text)) }, enabled = name.isNotBlank() && text.isNotBlank() && !full) {
                 Text(stringResource(R.string.templates_save))
             }
         },

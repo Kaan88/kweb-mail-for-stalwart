@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -39,6 +40,8 @@ import uniffi.kweb_core.AiChatSummary
 import uniffi.kweb_core.AiChatListener
 import uniffi.kweb_core.AiLink
 import uniffi.kweb_core.AiStep
+import ovh.kweb.mail.ui.settings.templateWriteLock
+import uniffi.kweb_core.ComposeTemplate
 import uniffi.kweb_core.ConnectionStatus
 import uniffi.kweb_core.DraftKind
 
@@ -48,6 +51,9 @@ sealed interface ChatEvent {
 
     /** A reply draft the user asked for is ready: it opens in the composer. Nothing is sent. */
     data class OpenDraft(val draftId: String) : ChatEvent
+
+    /** A prompt was saved as a template: a short confirmation. */
+    data object TemplateSaved : ChatEvent
 }
 
 /**
@@ -83,6 +89,16 @@ class ChatViewModel(app: Application, private val session: AccountSession) : And
     /** What the user typed in earlier chats (latest first) for picking again; null until read. Stays on the device. */
     val prompts: StateFlow<List<String>?> get() = promptsFlow
 
+    private val templatesFlow = MutableStateFlow<List<ComposeTemplate>?>(null)
+
+    /** The saved prompt templates of this account; null until read. Stay on the device and are never logged. */
+    val promptTemplates: StateFlow<List<ComposeTemplate>?> get() = templatesFlow
+
+    private val templateErrorFlow = MutableStateFlow<String?>(null)
+
+    /** Why the last "save as template" was refused (the core's own words), or null. */
+    val templateError: StateFlow<String?> get() = templateErrorFlow
+
     /** Counts the times another conversation took the screen (a new chat, an earlier one opened): the list goes to its end. */
     var chatEpoch by mutableIntStateOf(0)
         private set
@@ -102,6 +118,7 @@ class ChatViewModel(app: Application, private val session: AccountSession) : And
                     stateFlow.value = ChatState()
                     input = ""
                     promptsFlow.value = null
+                    templatesFlow.value = null
                 }
             }
         }
@@ -165,6 +182,17 @@ class ChatViewModel(app: Application, private val session: AccountSession) : And
     /** Reads the user's earlier prompts (on the device only). A failure shows an empty list; the text is never logged. */
     fun loadPrompts() {
         promptsFlow.value = null
+        templatesFlow.value = null
+        viewModelScope.launch {
+            templatesFlow.value = try {
+                withContext(Dispatchers.IO) { session.core.aiPromptTemplates() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(Background.TAG, "reading the prompt templates failed: ${e.javaClass.simpleName}")
+                emptyList()
+            }
+        }
         viewModelScope.launch {
             promptsFlow.value = try {
                 withContext(Dispatchers.IO) { session.core.aiPromptHistory() }
@@ -174,6 +202,39 @@ class ChatViewModel(app: Application, private val session: AccountSession) : And
                 Log.w(Background.TAG, "reading the earlier prompts failed: ${e.javaClass.simpleName}")
                 emptyList()
             }
+        }
+    }
+
+    fun clearTemplateError() {
+        templateErrorFlow.value = null
+    }
+
+    /**
+     * Adds [template] (named by the user) at the end of the core's saved prompt templates (read, change, write, one at a
+     * time with every other template write). [done] gets whether it was kept.
+     */
+    fun saveAsTemplate(template: ComposeTemplate, done: (Boolean) -> Unit) {
+        viewModelScope.launch {
+            val kept = try {
+                templateWriteLock.withLock {
+                    withContext(Dispatchers.IO) {
+                        val now = session.core.aiPromptTemplates()
+                        session.core.saveAiPromptTemplates(PromptTemplateRules.appended(now, template))
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // The core's own words (a repeated name, too many); never the template's text.
+                templateErrorFlow.value = (e as? uniffi.kweb_core.Exception)?.message ?: getApplication<Application>().getString(R.string.templates_failed)
+                null
+            }
+            if (kept != null) {
+                templatesFlow.value = kept
+                templateErrorFlow.value = null
+                eventChannel.trySend(ChatEvent.TemplateSaved)
+            }
+            done(kept != null)
         }
     }
 
