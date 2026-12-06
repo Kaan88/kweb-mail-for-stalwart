@@ -82,7 +82,6 @@ import ovh.kweb.mail.ui.transfer.ActiveTransfer
 import ovh.kweb.mail.ui.transfer.DownloadFailure
 import ovh.kweb.mail.ui.transfer.DownloadRules
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ovh.kweb.mail.R
@@ -410,10 +409,10 @@ fun ThreadScreen(
         ActionRules.replyAllPrimary(actionPrefs.replyAllDefault, body?.let { it.to.size + it.cc.size } ?: target.to.size)
     } ?: false
 
-    // With a single recipient Reply all would do what Reply does, so the bar leaves it out.
+    // With the user's own address as the one recipient Reply all would do what Reply does, so the bar leaves it out.
     val replyAllOffered = replyTarget?.let { target ->
         val body = (state.bodies[target.id] as? BodyState.Loaded)?.body
-        ActionRules.replyAllOffered(body?.let { it.to.size + it.cc.size } ?: target.to.size.takeIf { it > 0 })
+        ActionRules.replyAllOffered(body?.let { b -> (b.to + b.cc).map { it.email } }, state.ownAddresses)
     } ?: true
 
     // The list is made here, above the bar: once the subject heading has scrolled out the bar shows it on one line.
@@ -574,21 +573,40 @@ fun ThreadScreen(
         // messages that arrive later land above it, and the list then goes to it.
         val landIndex = state.scrollToId?.let { id -> state.messages.indexOfFirst { it.id == id } }?.takeIf { it >= 1 }?.plus(1)
         // Coming back from a screen opened over this one (the assistant's chat), the list is rebuilt while the messages are
-        // read again; a saved position past the few items there are then is cut back to the top. The place is kept here and
-        // put back once the list has grown to it; it is only written after that, so the cut-back never overwrites it.
-        var savedIndex by rememberSaveable { androidx.compose.runtime.mutableIntStateOf(0) }
-        var savedOffset by rememberSaveable { androidx.compose.runtime.mutableIntStateOf(0) }
-        var placeBack by remember { mutableStateOf(savedIndex == 0) }
-        LaunchedEffect(listState, placeBack) {
-            if (!placeBack) {
-                snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > savedIndex }
-                if (listState.firstVisibleItemIndex != savedIndex) listState.scrollToItem(savedIndex, savedOffset)
-                placeBack = true
-            } else {
-                snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }.collect { (i, o) ->
-                    savedIndex = i
-                    savedOffset = o
+        // read again, and a saved position past the few items there are then is cut back to the top. The place is kept in a
+        // plain array (reading it does not recompose anything) and put back once the list has grown to it: at the latest
+        // one position per frame for SCROLL_FOLLOW_MS, until the item is tall enough for the offset, and never after a
+        // touch. It is written only after that, so the cut-back never overwrites it. A thread with a kept place does not
+        // land on the first unread again.
+        val place = rememberSaveable(saver = androidx.compose.runtime.saveable.listSaver<IntArray, Int>(save = { it.toList() }, restore = { it.toIntArray() })) { intArrayOf(0, 0) }
+        val hadPlace = remember { place[0] > 0 || place[1] > 0 }
+        LaunchedEffect(listState) {
+            if (hadPlace) {
+                scrollDone = true
+                var touched = false
+                val watch = launch {
+                    listState.interactionSource.interactions.collect { if (it is DragInteraction.Start) touched = true }
                 }
+                val started = android.os.SystemClock.elapsedRealtime()
+                try {
+                    while (!touched && android.os.SystemClock.elapsedRealtime() - started <= ThreadRules.SCROLL_FOLLOW_MS) {
+                        withFrameMillis { }
+                        if (listState.isScrollInProgress) touched = true
+                        val total = listState.layoutInfo.totalItemsCount
+                        if (total <= 1) continue
+                        val target = place[0].coerceAtMost(total - 1)
+                        if (listState.firstVisibleItemIndex != target || listState.firstVisibleItemScrollOffset != place[1]) {
+                            listState.scrollToItem(target, place[1])
+                        }
+                        if (target == place[0] && listState.firstVisibleItemIndex == target && listState.firstVisibleItemScrollOffset >= place[1]) break
+                    }
+                } finally {
+                    watch.cancel()
+                }
+            }
+            snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }.collect { (i, o) ->
+                place[0] = i
+                place[1] = o
             }
         }
         // A screen the user moved is theirs, also before the target is known (older messages still loading).

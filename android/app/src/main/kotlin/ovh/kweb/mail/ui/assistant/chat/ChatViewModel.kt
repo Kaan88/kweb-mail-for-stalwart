@@ -169,7 +169,7 @@ class ChatViewModel(app: Application, private val session: AccountSession) : And
     fun loadHistory() {
         viewModelScope.launch {
             historyFlow.value = try {
-                withContext(Dispatchers.IO) { session.core.aiChats() }
+                withContext(Dispatchers.IO) { session.core.aiChats() }.filterNot { it.id in pendingDeletes }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -267,41 +267,57 @@ class ChatViewModel(app: Application, private val session: AccountSession) : And
         }
     }
 
+    /** Chats taken out of the list and waiting for the end of their Undo; their fallback timers. */
     private val pendingDeletes = HashMap<String, kotlinx.coroutines.Job>()
 
+    /** The pending ones that were the chat on screen (a new chat was begun at once; Undo opens it again). */
+    private val pendingWasCurrent = HashSet<String>()
+
     /**
-     * Takes one earlier chat out of the list at once and deletes it after [UNDO_MILLIS] unless [undoDeleteEarlier] came
-     * first; when it is the one on screen a new chat begins then.
+     * Takes one earlier chat out of the list at once; the screen's snackbar then calls [commitDelete] (it ended) or
+     * [undoDeleteEarlier] (Undo). A timer ends it too, in case the snackbar went away with its screen, and clearing the view
+     * model deletes what is still pending. The chat on screen is replaced by a new one at once. Returns false when the chat is
+     * already pending (a second tap), so no second snackbar is shown.
      */
-    fun deleteEarlier(id: String) {
-        if (pendingDeletes.containsKey(id)) return
+    fun deleteEarlier(id: String): Boolean {
+        if (pendingDeletes.containsKey(id)) return false
         historyFlow.update { list -> list?.filterNot { it.id == id } }
-        pendingDeletes[id] = viewModelScope.launch {
-            kotlinx.coroutines.delay(UNDO_MILLIS)
-            pendingDeletes.remove(id)
-            deleteNow(id)
+        if (id == chatId) {
+            pendingWasCurrent += id
+            restart(restarted = false)
         }
+        pendingDeletes[id] = viewModelScope.launch {
+            kotlinx.coroutines.delay(FALLBACK_MILLIS)
+            commitDelete(id)
+        }
+        return true
     }
 
-    /** The Undo of [deleteEarlier]: the chat stays. */
-    fun undoDeleteEarlier(id: String) {
-        pendingDeletes.remove(id)?.cancel()
-        loadHistory()
-    }
-
-    private fun deleteNow(id: String) {
-        viewModelScope.launch {
+    /** The snackbar ended without Undo: the chat is deleted for good. */
+    fun commitDelete(id: String) {
+        val timer = pendingDeletes.remove(id) ?: return
+        timer.cancel()
+        pendingWasCurrent -= id
+        val core = session.core
+        deleteScope.launch {
             try {
-                withContext(Dispatchers.IO) { session.core.aiChatDelete(id) }
+                core.aiChatDelete(id)
                 promptsFlow.value = null
-                if (id == chatId) restart(restarted = false)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.w(Background.TAG, "deleting an earlier chat failed: ${e.javaClass.simpleName}")
                 stateFlow.update { it.copy(notice = UiMessage.Res(R.string.chat_earlier_delete_failed)) }
+                loadHistory()
             }
         }
+    }
+
+    /** The Undo of [deleteEarlier]: the chat stays, and is opened again when it was the one on screen. */
+    fun undoDeleteEarlier(id: String) {
+        pendingDeletes.remove(id)?.cancel() ?: return
+        loadHistory()
+        if (pendingWasCurrent.remove(id)) openEarlier(id)
     }
 
     // ---- about one conversation ----
@@ -508,6 +524,12 @@ class ChatViewModel(app: Application, private val session: AccountSession) : And
     }
 
     override fun onCleared() {
+        // Deletes still waiting for their Undo are made now: the screen is gone, so no Undo can come.
+        val core = session.core
+        for (id in pendingDeletes.keys.toList()) {
+            pendingDeletes.remove(id)?.cancel()
+            deleteScope.launch { runCatching { core.aiChatDelete(id) } }
+        }
         // The screen is gone for good: a request still out must not keep the core's one slot, and the conversation
         // with its suggestions and undo records goes. Neither call blocks.
         cancelCore(stateFlow.value.runId)
@@ -624,7 +646,10 @@ class ChatViewModel(app: Application, private val session: AccountSession) : And
     }
 
     private companion object {
-        const val UNDO_MILLIS = 5_000L
+        const val FALLBACK_MILLIS = 12_000L
+
+        /** Outlives the view model, so a delete that was asked for is made even when the screen is gone. */
+        private val deleteScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
         fun newChatId(): String = UUID.randomUUID().toString()
     }
 }

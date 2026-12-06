@@ -211,15 +211,17 @@ fun ChatScreen(
             onOpen = { id -> earlierOpen = false; vm.openEarlier(id) },
             onDelete = { id ->
                 earlierOpen = false
-                vm.deleteEarlier(id)
-                undoScope.launch {
-                    snackbarHost.currentSnackbarData?.dismiss()
-                    val result = snackbarHost.showSnackbar(
-                        message = deletedText,
-                        actionLabel = undoText,
-                        duration = androidx.compose.material3.SnackbarDuration.Short,
-                    )
-                    if (result == androidx.compose.material3.SnackbarResult.ActionPerformed) vm.undoDeleteEarlier(id)
+                if (vm.deleteEarlier(id)) {
+                    undoScope.launch {
+                        snackbarHost.currentSnackbarData?.dismiss()
+                        val result = snackbarHost.showSnackbar(
+                            message = deletedText,
+                            actionLabel = undoText,
+                            duration = androidx.compose.material3.SnackbarDuration.Short,
+                        )
+                        // The snackbar's own end decides (also when TalkBack keeps it longer).
+                        if (result == androidx.compose.material3.SnackbarResult.ActionPerformed) vm.undoDeleteEarlier(id) else vm.commitDelete(id)
+                    }
                 }
             },
             onDismiss = { earlierOpen = false },

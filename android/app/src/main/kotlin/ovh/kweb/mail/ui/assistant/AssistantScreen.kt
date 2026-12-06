@@ -122,7 +122,7 @@ fun AssistantScreen(
                 },
                 actions = {
                     // Save is in the top bar, not three screens down.
-                    TextButton(onClick = vm::save, enabled = !state.saving && !state.switching) {
+                    TextButton(onClick = vm::save, enabled = state.phase == AssistantPhase.READY && state.form != null && !state.saving && !state.switching && !state.removing) {
                         if (state.saving) {
                             CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                         } else {

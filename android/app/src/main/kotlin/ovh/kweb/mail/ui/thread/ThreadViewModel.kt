@@ -63,6 +63,8 @@ data class ThreadState(
     val remoteAllowed: Set<String> = emptySet(),
     val mailboxes: List<Mailbox> = emptyList(),
     val myAddress: String? = null,
+    /** The user's own addresses (the sign-in name and the identities), lower case. */
+    val ownAddresses: Set<String> = emptySet(),
     /** The cache has been read at least once. */
     val loaded: Boolean = false,
     /** The server has been asked which messages the thread has, and answered. */
@@ -409,6 +411,9 @@ class ThreadViewModel(app: Application, private val acct: AccountSession, privat
                 Triple(shown, core.mailboxes(), core.account()?.username) to refused
             }
             val (triple, refusedNow) = read
+            val own = withContext(Dispatchers.IO) {
+                runCatching { acct.core.identities().map { it.email.trim().lowercase() } }.getOrDefault(emptyList()).toSet()
+            }
             val (messages, mailboxes, me) = triple
             val before = stateFlow.value.messages
             val knownIds = before.map { it.id }.toSet()
@@ -426,6 +431,7 @@ class ThreadViewModel(app: Application, private val acct: AccountSession, privat
                     scrollToId = ThreadRules.keptTarget(old.scrollToId, old.messages.isEmpty(), messages, route.messageId),
                     mailboxes = mailboxes,
                     myAddress = me?.takeIf { '@' in it },
+                    ownAddresses = own + listOfNotNull(me?.takeIf { '@' in it }?.trim()?.lowercase()),
                     loaded = true,
                     refused = refusedNow,
                 )
