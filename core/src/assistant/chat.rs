@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use super::{
     changes::{self, Undo},
     prompts,
-    tools::{self, Env, Outcome, Ran, Reader, RESULT_CHARS},
+    tools::{self, Env, Outcome, Ran, Reader},
     wire::{specs_chars, turn_chars, Reply, ToolCall, ToolResult, ToolSpec, ToolsRefused, Turn},
 };
 use crate::{
@@ -50,7 +50,7 @@ const REPEATED: &str = "this was asked several times already; nothing more is lo
 const TOO_MANY_PROPOSALS: &str = "too many suggestions for one message; the user has to answer the open ones first";
 const NO_CHANGES: &str = "changes are switched off; nothing was suggested";
 const RESULT_TOO_LONG: &str = "the result was too long and was left out";
-/// A framed result may be this much longer than [`RESULT_CHARS`] (the frame and a note).
+/// A framed result may be this much longer than `Env::limits.result` (the frame and a note).
 const FRAME_SLACK: usize = 400;
 
 /// The service and model a conversation is held with. A chat is over when the settings name another.
@@ -329,6 +329,12 @@ fn drive(
     let mut user = String::new();
     // The conversation the chat is about goes in front of the first message, framed as data.
     if let (true, Some(about)) = (chat.turns.is_empty(), &chat.about) {
+        // The block was cut for the Context size of its time; a smaller one since does not take it.
+        if chars(&about.block) > env.limits.about + FRAME_SLACK {
+            return Err(Error::invalid(
+                "the conversation is longer than the Context size now allows; open the chat about it again",
+            ));
+        }
         user.push_str(&about.block);
         user.push_str("\n\n");
     }
@@ -431,6 +437,7 @@ fn drive(
                         | AiToolKind::ListEvents
                         | AiToolKind::ReadEvent
                         | AiToolKind::ListTasks
+                        | AiToolKind::FindFreeTime
                 )
             ) {
                 chat.mail_seen = true;
@@ -458,7 +465,7 @@ fn drive(
                 }
                 Outcome::Error(sentence) => (sentence, true),
             };
-            let (content, is_error) = match chars(&content) > RESULT_CHARS + FRAME_SLACK {
+            let (content, is_error) = match chars(&content) > env.limits.result + FRAME_SLACK {
                 true => (RESULT_TOO_LONG.to_string(), true),
                 false => (content, is_error),
             };
@@ -978,6 +985,41 @@ mod tests {
         go(&mut chat, "go", &mut model, &Fake::default()).0.unwrap();
         let result = &results_of(&chat.turns[2])[0];
         assert_eq!((result.content.as_str(), result.is_error), ("the result was too long and was left out", true));
+    }
+
+    #[test]
+    fn a_larger_context_size_takes_a_larger_result() {
+        let mut chat = Chat::new("c1", "a");
+        let mut model = Scripted::new(vec![asks(vec![call("1", "big", json!({"chars": 50_000}))]), says("ok")]);
+        let normal = Env { limits: crate::assistant::request::Limits::NORMAL, ..env(AiActionMode::AskFirst) };
+        drive(&mut chat, "go", &normal, "2026-11-15, Sunday", &mut model, &Fake::default(), &mut |_| {}, &mut |_| {})
+            .unwrap();
+        let result = &results_of(&chat.turns[2])[0];
+        assert!(!result.is_error && result.content.len() == 50_000, "kept whole at Normal");
+    }
+
+    #[test]
+    fn a_conversation_cut_for_a_larger_size_is_refused_at_a_smaller_one() {
+        let mut chat = Chat::new("c1", "a");
+        chat.about = Some(About {
+            thread_id: "t".into(),
+            subject: "s".into(),
+            messages: 1,
+            is_cut: false,
+            block: "x".repeat(100_000),
+        });
+        let mut model = Scripted::new(vec![says("ok")]);
+        let refused = go(&mut chat, "sum up", &mut model, &Fake::default()).0.unwrap_err();
+        assert!(refused.to_string().contains("open the chat about it again"), "{refused}");
+        assert!(chat.turns.is_empty(), "nothing was sent");
+    }
+
+    #[test]
+    fn free_time_counts_as_reading_what_others_wrote() {
+        let mut chat = Chat::new("c1", "a");
+        let mut model = Scripted::new(vec![asks(vec![call("1", "find_free_time", json!({}))]), says("ok")]);
+        go(&mut chat, "when am I free", &mut model, &Fake::default()).0.unwrap();
+        assert!(chat.mail_seen, "entry titles are written by whoever invited the user");
     }
 
     #[test]

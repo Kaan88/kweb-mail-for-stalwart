@@ -1,7 +1,7 @@
 [
   {"when": "free", "calls": [{"name": "find_free_time", "arguments": {"from": "{today}", "to": "{today}", "day_start": "07:00", "day_end": "23:00"}}]},
   {"when": "due", "calls": [{"name": "list_tasks", "arguments": {"include_done": true}}]},
-  {"when": "standup", "calls": [{"name": "list_events", "arguments": {"from": "{today}", "query": "standup"}}]},
+  {"when": "run", "calls": [{"name": "list_events", "arguments": {"from": "{today}", "query": "RUN"}}]},
   {"when": "long", "calls": [{"name": "search_mail", "arguments": {"query": "Long weekly report", "limit": 1}}],
    "then": [{"name": "read_message", "arguments": {"message_id": "{first_id}"}}]},
   {"when": "hello", "text": "Hello from the stub."}

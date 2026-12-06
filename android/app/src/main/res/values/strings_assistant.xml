@@ -39,9 +39,9 @@
     <string name="assistant_context_small">Small</string>
     <string name="assistant_context_normal">Normal</string>
     <string name="assistant_context_large">Large</string>
-    <string name="assistant_context_small_detail">About 12,000 characters of a mail, 60,000 in all</string>
-    <string name="assistant_context_normal_detail">About 100,000 characters of a mail, 400,000 in all</string>
-    <string name="assistant_context_large_detail">About 200,000 characters of a mail, 800,000 in all</string>
+    <string name="assistant_context_small_detail">About 12,000 characters of a mail, 60,000 per request, 600,000 per chat message</string>
+    <string name="assistant_context_normal_detail">About 100,000 characters of a mail, 400,000 per request, 1.6 million per chat message</string>
+    <string name="assistant_context_large_detail">About 200,000 characters of a mail, 800,000 per request, 3.2 million per chat message</string>
     <string name="assistant_effort_default">Default</string>
     <string name="assistant_effort_off">Off</string>
     <string name="assistant_effort_minimal">Minimal</string>

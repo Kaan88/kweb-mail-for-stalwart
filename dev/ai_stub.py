@@ -49,14 +49,17 @@ def text_of(content):
     return ""
 
 
-def fill(value):
-    today = datetime.date.today().isoformat()
+def fill(value, extra=None):
+    """The value with {today} and the names in `extra` replaced, inside strings only."""
+    names = {"{today}": datetime.date.today().isoformat(), **(extra or {})}
     if isinstance(value, str):
-        return value.replace("{today}", today)
+        for name, text in names.items():
+            value = value.replace(name, text)
+        return value
     if isinstance(value, dict):
-        return {k: fill(v) for k, v in value.items()}
+        return {k: fill(v, extra) for k, v in value.items()}
     if isinstance(value, list):
-        return [fill(v) for v in value]
+        return [fill(v, extra) for v in value]
     return value
 
 
@@ -66,22 +69,31 @@ def answer(messages, script):
     # A rule with `then`: after its first calls, the same calls again with {first_id} (the first
     # `id=` of the results) and {next_offset} (the offset a cut read_message names) filled in.
     if last.get("role") == "tool" and str(last.get("tool_call_id", "")).startswith("call_"):
-        rule = script[int(last["tool_call_id"].split("_")[1])] if script else {}
+        parts = last["tool_call_id"].split("_")
+        n = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else -1
+        rule = script[n] if 0 <= n < len(script) else {}
         if rule.get("then"):
-            results = "\n".join(text_of(m.get("content")) for m in messages if m.get("role") == "tool")
+            # Only the results of this round: the tool messages after the last assistant message.
+            recent = []
+            for m in reversed(messages):
+                if m.get("role") != "tool":
+                    break
+                recent.insert(0, text_of(m.get("content")))
+            results = "\n".join(recent)
             first = re.search(r"id=(\S+)", results)
             calls = [
                 {"id": f"then_{i}", "name": c["name"],
-                 "arguments": json.dumps(fill(c.get("arguments", {}))).replace("{first_id}", first.group(1) if first else "")}
+                 "arguments": json.dumps(fill(c.get("arguments", {}), {"{first_id}": first.group(1) if first else ""}))}
                 for i, c in enumerate(rule["then"])
             ]
             return "", calls
     if last.get("role") == "tool" and str(last.get("tool_call_id", "")).startswith("then_"):
         rule_text = text_of(last.get("content"))
         more = re.search(r"offset=(\d+)", rule_text)
-        prior = next(m for m in reversed(messages) if m.get("role") == "assistant")
-        if more and prior["tool_calls"][0]["function"]["name"] == "read_message" and len(messages) < 40:
-            args = json.loads(prior["tool_calls"][0]["function"]["arguments"])
+        prior = next((m for m in reversed(messages) if m.get("role") == "assistant"), {})
+        asked = (prior.get("tool_calls") or [{}])[0].get("function", {})
+        if more and asked.get("name") == "read_message" and len(messages) < 40:
+            args = json.loads(asked.get("arguments") or "{}")
             args["offset"] = int(more.group(1))
             return "", [{"id": f"then_{len(messages)}", "name": "read_message", "arguments": json.dumps(args)}]
     if last.get("role") == "tool":

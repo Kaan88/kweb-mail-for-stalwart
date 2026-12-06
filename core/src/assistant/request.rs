@@ -90,18 +90,33 @@ pub fn mail_input(header: &MessageHeader, body: &MessageBody) -> MailInput {
 }
 
 /// A mail's text without what HTML mail leaves behind that says nothing: invisible characters
-/// (zero-width spaces and joiners, the soft hyphen, the "preheader" filler U+034F, the byte order
-/// mark), runs of spaces and tabs, spaces at the ends of lines and more than one empty line in a
-/// row. Words are never dropped.
+/// (zero-width spaces, the soft hyphen, the "preheader" filler U+034F, the byte order mark,
+/// Unicode tag characters and bidi overrides; a zero-width joiner or non-joiner only where it
+/// does not join two letters or emoji), runs of spaces and tabs, spaces at the ends of lines
+/// and more than one empty line in a row. Words are never dropped.
 pub fn tidy(text: &str) -> String {
-    let invisible =
-        |c: char| matches!(c, '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}' | '\u{FEFF}' | '\u{034F}' | '\u{00AD}');
+    let invisible = |c: char| {
+        matches!(c, '\u{200B}' | '\u{2060}' | '\u{FEFF}' | '\u{034F}' | '\u{00AD}')
+            || ('\u{E0000}'..='\u{E007F}').contains(&c)
+            || ('\u{202A}'..='\u{202E}').contains(&c)
+            || ('\u{2066}'..='\u{2069}').contains(&c)
+    };
+    // A joiner stays between two characters that are neither spaces nor ASCII (letters of
+    // scripts that need it, emoji sequences).
+    let joins = |before: Option<char>, after: Option<char>| {
+        let inside = |c: Option<char>| c.is_some_and(|c| !c.is_whitespace() && !c.is_ascii());
+        inside(before) && inside(after)
+    };
     let mut out = String::with_capacity(text.len());
     let mut blank = 0;
     for line in text.lines() {
         let mut kept = String::with_capacity(line.len());
         let mut space = false;
-        for c in line.chars().filter(|c| !invisible(*c)) {
+        let all: Vec<char> = line.chars().filter(|c| !invisible(*c)).collect();
+        for (at, &c) in all.iter().enumerate() {
+            if (c == '\u{200C}' || c == '\u{200D}') && !joins(kept.chars().last(), all.get(at + 1).copied()) {
+                continue;
+            }
             let c = if c == '\u{00A0}' || c == '\t' { ' ' } else { c };
             if c == ' ' {
                 if !space {
@@ -426,6 +441,31 @@ pub fn strip_quoted(text: &str) -> (String, bool) {
     }
 }
 
+/// A body without the block of quoted older mail at its end: the `>` lines after the last
+/// unquoted line, with the "On ... wrote:" line that introduces them. Quotes between the
+/// writer's own lines (an inline reply) and a pasted copy of an older mail are kept. None when
+/// there is no such block, or when nothing of the writer's own would be left.
+pub fn strip_trailing_quote(text: &str) -> Option<String> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut end = lines.len();
+    while end > 0 && (lines[end - 1].trim().is_empty() || is_quoted(lines[end - 1])) {
+        end -= 1;
+    }
+    if !lines[end..].iter().any(|l| is_quoted(l)) {
+        return None;
+    }
+    // The attribution line(s) right above the block.
+    let mut cut = end;
+    for back in [1, 2] {
+        if cut >= back && attribution_lines(&lines, cut - back) == Some(back) {
+            cut -= back;
+            break;
+        }
+    }
+    let kept = lines[..cut].join("\n").trim_end().to_string();
+    (!kept.trim().is_empty()).then_some(kept)
+}
+
 fn is_quoted(line: &str) -> bool {
     line.trim_start().starts_with('>')
 }
@@ -475,6 +515,23 @@ mod tests {
         assert_eq!(tidy("\n\nstart\n"), "start");
         assert_eq!(tidy("> quoted\n>\n> more"), "> quoted\n>\n> more");
         assert_eq!(tidy(""), "");
+        // A joiner inside an emoji or a word of a script that needs it stays; tags and bidi overrides go.
+        assert_eq!(tidy("👩\u{200D}💻 and ab\u{200D}c"), "👩\u{200D}💻 and abc");
+        assert_eq!(tidy("می\u{200C}خواهم"), "می\u{200C}خواهم");
+        assert_eq!(tidy("pay\u{202E}lic\u{E0041}e\u{2066}x"), "paylicex");
+    }
+
+    #[test]
+    fn only_a_trailing_quote_is_stripped() {
+        let reply = "Thanks!\n\nOn Mon, 3 Nov 2026, Ann wrote:\n> the first mail\n> more\n";
+        assert_eq!(strip_trailing_quote(reply).as_deref(), Some("Thanks!"));
+        let inline = "> Can you come?\nYes.\n> And bring cake?\nSure.";
+        assert_eq!(strip_trailing_quote(inline), None, "an inline reply keeps every line");
+        let mixed = "> Can you come?\nYes.\n\n> old\n> older";
+        assert_eq!(strip_trailing_quote(mixed).as_deref(), Some("> Can you come?\nYes."));
+        assert_eq!(strip_trailing_quote("> only a quote"), None);
+        let pasted = "See below.\n-----Original Message-----\nFrom: Ann\nSubject: x\n\nthe old text";
+        assert_eq!(strip_trailing_quote(pasted), None, "a pasted copy stays");
     }
 
     #[test]

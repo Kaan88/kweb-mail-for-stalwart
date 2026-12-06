@@ -214,7 +214,8 @@ fn description(kind: AiToolKind) -> &'static str {
         AiToolKind::FindFreeTime => {
             "Finds when the user is free: the gaps between timed calendar entries on each day between two \
              local dates (at most 62 days), within the working hours given (08:00 to 18:00 if left out), at \
-             least min_minutes long. All-day entries are listed but do not make a day busy. Read only."
+             least min_minutes long, from now on for today. All-day entries are listed but do not make a day \
+             busy; entries the user declined are not busy. Read only."
         }
         AiToolKind::ListTasks => {
             "Lists the user's open tasks (not done) between two local dates, with their ids, titles and due \
@@ -327,7 +328,7 @@ fn schema(kind: AiToolKind) -> Value {
         AiToolKind::ReadMessage => (
             json!({
                 "message_id": message,
-                "offset": { "type": "integer", "minimum": 0, "description": "Where in the text to start, in characters; 0 if left out. A result that was cut says which offset comes next." },
+                "offset": { "type": "integer", "minimum": 0, "description": "Where in the text to start, in characters of the text as this tool gives it (with the same with_quotes); 0 if left out. A result that was cut says which offset comes next." },
                 "with_quotes": flag("true: keep the older mail quoted in it. Left out: it is left out when the older messages are on the phone."),
             }),
             &["message_id"],
@@ -888,13 +889,15 @@ fn list_messages(look: &Look<'_>, zone: Tz, args: &Value) -> Result<Vec<String>>
 }
 
 /// One message, or one part of a long one. Its text starts at `offset` (characters of the text
-/// as the app reads it); a part that does not reach the end says which offset comes next, so
-/// that nothing of a mail is out of reach. When an older message of its conversation is on the
-/// phone, the older mail quoted in it is left out (the model reads that message itself) unless
-/// `with_quotes` asks for it.
+/// as this tool gives it, so after a trailing quote was left out unless `with_quotes`); a part
+/// that does not reach the end says which offset comes next, so that nothing of a mail is out of
+/// reach. When an older message of its conversation is on the phone, the block of quoted mail
+/// at the end is left out unless `with_quotes` asks for it; quotes between the writer's own
+/// lines and a pasted copy of an older mail stay.
 fn read_message(look: &Look<'_>, env: &Env<'_>, args: &Value) -> Result<Vec<String>> {
     let id = id_arg(args, "message_id")?;
-    let offset = int_arg(args, "offset")?.unwrap_or(0) as usize;
+    let offset = usize::try_from(int_arg(args, "offset")?.unwrap_or(0))
+        .map_err(|_| Error::invalid("the argument 'offset' is too large"))?;
     let with_quotes = bool_arg(args, "with_quotes")?.unwrap_or(false);
     let header = look.header(&id)?.ok_or_else(|| Error::invalid(NO_MESSAGE))?;
     let body = look.body(&id)?;
@@ -912,12 +915,11 @@ fn read_message(look: &Look<'_>, env: &Env<'_>, args: &Value) -> Result<Vec<Stri
     let mut mail = request::mail_input(&header, &body);
     // The quoted history is the older messages; when one of them is here, it is not sent twice.
     if !with_quotes && has_older(look, &header)? {
-        let (text, _) = request::strip_quoted(&mail.text);
-        if chars(&text) < chars(&mail.text) {
+        if let Some(text) = request::strip_trailing_quote(&mail.text) {
             mail.text = text;
             lines.push(
-                "The older mail quoted at the end was left out: those messages are in the conversation \
-                 (read_thread). Ask with with_quotes true for it."
+                "The quoted older mail at the end was left out; it is probably an earlier message of this \
+                 conversation (read_thread). Ask with with_quotes true to read it here."
                     .into(),
             );
         }
@@ -947,8 +949,10 @@ fn read_message(look: &Look<'_>, env: &Env<'_>, args: &Value) -> Result<Vec<Stri
     let (block, cut) = request::one_block(&mail, Limits { body: room.max(1), request: usize::MAX / 2, ..env.limits });
     lines.push(block.trim_end().to_string());
     if goes_on {
+        let quotes = if with_quotes { " and with_quotes true" } else { "" };
         lines.push(format!(
-            "The text goes on ({total} characters in all): call read_message with offset={read} for the next part."
+            "The text goes on ({total} characters in all, counted in the text as this tool gives it): call \
+             read_message with offset={read}{quotes} for the next part."
         ));
     } else if cut || fetched_cut {
         lines.push(LEFT_OUT.into());
@@ -956,7 +960,7 @@ fn read_message(look: &Look<'_>, env: &Env<'_>, args: &Value) -> Result<Vec<Stri
     Ok(lines)
 }
 
-/// An older message of the same conversation is on the phone.
+/// An older message of the same conversation is on the phone (the quote may or may not be it).
 fn has_older(look: &Look<'_>, header: &MessageHeader) -> Result<bool> {
     if header.thread_id.is_empty() {
         return Ok(false);
@@ -1205,8 +1209,13 @@ fn query_arg(args: &Value) -> Result<Vec<String>> {
 
 /// Every word is in one of the fields (no words: everything matches).
 fn matches(words: &[String], fields: &[&str]) -> bool {
-    let all = fields.iter().map(|f| f.to_lowercase()).collect::<Vec<_>>().join("\n");
-    words.iter().all(|w| all.contains(w.as_str()))
+    let all = folded(&fields.join("\n"));
+    words.iter().all(|w| all.contains(folded(w).as_str()))
+}
+
+/// Lower case without the combining dot that lower-casing a dotted capital I leaves behind.
+fn folded(text: &str) -> String {
+    text.to_lowercase().chars().filter(|c| *c != '\u{0307}').collect()
 }
 
 /// A local time of day such as 08:00.
@@ -1264,10 +1273,12 @@ fn free_time(look: &Look<'_>, env: &Env<'_>, args: &Value) -> Result<Vec<String>
     let mut day = first;
     while day <= last {
         let (open, close) = (unix(day.and_time(day_start), zone), unix(day.and_time(day_end), zone));
+        // Time that has passed is not free time.
+        let open = open.max(env.now).min(close);
         let mut busy: Vec<(i64, i64)> = agenda
             .entries
             .iter()
-            .filter(|o| !o.is_task && !o.all_day && o.starts_at < close && o.ends_at > open)
+            .filter(|o| !o.is_task && !o.all_day && !declined(o) && o.starts_at < close && o.ends_at > open)
             .map(|o| (o.starts_at.max(open), o.ends_at.min(close)))
             .collect();
         busy.sort();
@@ -1313,6 +1324,11 @@ fn free_time(look: &Look<'_>, env: &Env<'_>, args: &Value) -> Result<Vec<String>
         };
     }
     Ok(lines)
+}
+
+/// The user said no to this entry, so it does not take their time.
+fn declined(o: &Occurrence) -> bool {
+    o.my_status.as_deref().is_some_and(|s| s.eq_ignore_ascii_case("declined"))
 }
 
 fn occurrence_line(o: &Occurrence, calendars: &[Calendar], zone: Tz) -> String {
@@ -2083,7 +2099,7 @@ mod tests {
         let full = text(&fake, "read_message", json!({ "message_id": "m1" }));
         assert!(full.chars().count() <= RESULT_CHARS, "{}", full.chars().count());
         assert!(full.chars().count() > RESULT_CHARS - 900, "{}", full.chars().count());
-        assert!(full.contains("</body>\n</message>\nThe text goes on (35999 characters in all)"), "{full}");
+        assert!(full.contains("</body>\n</message>\nThe text goes on (35999 characters in all, counted"), "{full}");
         // A short one says nothing of a cut.
         let short = text(&Fake::with_mail(1), "read_message", json!({ "message_id": "m1" }));
         assert!(!short.contains("left out"), "{short}");
@@ -2145,6 +2161,50 @@ mod tests {
         // The oldest of the conversation, and a message alone in one, keep their quotes.
         fake.texts.borrow_mut().insert("m1".into(), "Yes.\n> what was asked".into());
         assert!(text(&fake, "read_message", json!({ "message_id": "m1" })).contains("what was asked"));
+        // An inline reply keeps every quoted line, as they are its questions.
+        fake.texts.borrow_mut().insert("m2".into(), "> Can you come?\nYes.\n> Cake?\nSure.".into());
+        let inline = text(&fake, "read_message", json!({ "message_id": "m2" }));
+        assert!(inline.contains("Can you come?") && inline.contains("Cake?") && !inline.contains("with_quotes"));
+    }
+
+    #[test]
+    fn free_time_starts_now_and_leaves_out_declined_entries() {
+        let fake = Fake::new();
+        let zone = zone_of(ZONE).unwrap();
+        let today = wall(1_794_000_000, zone).date();
+        let at = |h: u32| unix(today.and_hms_opt(h, 0, 0).unwrap(), zone);
+        let mut declined = Occurrence {
+            event_id: "d".into(),
+            recurrence_id: None,
+            calendar_id: "home".into(),
+            title: "Declined".into(),
+            location: String::new(),
+            starts_at: at(0),
+            ends_at: at(23),
+            all_day: false,
+            is_task: false,
+            is_done: false,
+            is_recurring: false,
+            my_status: Some("declined".into()),
+        };
+        fake.entries.borrow_mut().push(declined.clone());
+        let now = wall(1_794_000_000, zone).format("%H:%M").to_string();
+        let free = text(
+            &fake,
+            "find_free_time",
+            json!({ "from": today.to_string(), "day_start": "00:00", "day_end": "23:59" }),
+        );
+        assert!(free.contains(&format!("{now} to 23:59")), "from now on, the declined entry is free: {free}");
+        declined.my_status = Some("accepted".into());
+        *fake.entries.borrow_mut() = vec![declined];
+        let busy = text(
+            &fake,
+            "find_free_time",
+            json!({ "from": today.to_string(), "day_start": "00:00", "day_end": "23:59" }),
+        );
+        assert!(busy.contains("23:00 to 23:59") && !busy.contains(&format!("{now} to")), "{busy}");
+        // A dotted capital I matches its lower case.
+        assert!(matches(&["istanbul".into()], &["İSTANBUL trip"]));
     }
 
     #[test]
