@@ -1090,6 +1090,8 @@ pub enum AiChange {
         zone: Option<String>,
         /// The length of the event, checked again at the tap with the rest of its time.
         duration_secs: u64,
+        /// The event's own time zone as the server has it (None: floating), checked at the tap.
+        time_zone: Option<String>,
         answer: String,
         previous: Option<String>,
         /// The address the reply goes to, then the organiser's name: "boss@example.org (Boss)".

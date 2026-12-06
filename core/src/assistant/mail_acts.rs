@@ -34,10 +34,14 @@ const OWN_ADDRESS: &str = "that is one of the user's own addresses; blocking it 
 const NO_LIST: &str = "this message offers no way to leave its list that the app can use (only a web page, or none)";
 const LIST_IN_JUNK: &str =
     "mail in Junk or the Trash is not answered: leaving its list would tell the sender the address works";
+const FOREIGN: &str = "another program's filters are running; the assistant does not switch them off";
 const ODD_MAIL: &str = "the list asks for a mail the assistant does not send (a long text or one with a link); leave it from the message itself";
 /// The longest text of an unsubscribe mail the assistant sends.
 const MAIL_BODY_CHARS: usize = 200;
 /// Shown when the rule was written but the filters could not be switched on.
+pub(crate) const BLOCK_NOT_READ: &str =
+    "The sender's rule was saved, but the filters could not be read back to keep a copy for Undo. Check it in the mail \
+     filters.";
 pub(crate) const BLOCK_NOT_RUNNING: &str =
     "The sender's rule was added, but the filters could not be switched on, so it blocks nothing yet. Switch them on in \
      the mail filters, or take it back.";
@@ -98,6 +102,13 @@ fn host_of(url: &str) -> Option<String> {
     url::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_string))
 }
 
+fn in_junk_or_trash(header: &MessageHeader, folders: &[Mailbox]) -> bool {
+    header
+        .mailbox_ids
+        .iter()
+        .any(|m| folders.iter().any(|f| &f.id == m && matches!(role_of(f).as_deref(), Some("junk" | "trash"))))
+}
+
 /// The way out of a list as the card shows it. A mail with a long text or a link is not sent.
 pub(crate) fn list_way(options: &crate::unsubscribe::Options) -> Result<ListWay> {
     let way = ListWay {
@@ -110,7 +121,11 @@ pub(crate) fn list_way(options: &crate::unsubscribe::Options) -> Result<ListWay>
         let text = format!("{} {body}", way.mail_subject.as_deref().unwrap_or("")).to_lowercase();
         let link = ["http:", "https:", "www.", "mailto:"].iter().any(|l| text.contains(l));
         if body.chars().count() > MAIL_BODY_CHARS || link {
-            return refuse(ODD_MAIL);
+            // That mail is not sent; the one-click way, if there is one, stays.
+            if way.one_click_host.is_none() {
+                return refuse(ODD_MAIL);
+            }
+            return Ok(ListWay { mail_to: None, mail_subject: None, mail_body: None, ..way });
         }
     }
     Ok(way)
@@ -118,9 +133,18 @@ pub(crate) fn list_way(options: &crate::unsubscribe::Options) -> Result<ListWay>
 
 /// How many rules start running when the filters are switched on with a block: None when they
 /// run already.
-fn starts_with_block(writer_scripts: &super::changes::Scripts, rules: usize) -> Option<u32> {
-    let running = writer_scripts.active.is_some() && writer_scripts.active == writer_scripts.filters;
-    (!running).then_some(rules as u32)
+fn starts_with_block(scripts: &super::changes::Scripts, rules: &[Rule]) -> Option<u32> {
+    (!filters_run(scripts)).then_some(rules.iter().filter(|r| r.enabled).count() as u32)
+}
+
+fn filters_run(scripts: &super::changes::Scripts) -> bool {
+    scripts.active.is_some() && scripts.active == scripts.filters
+}
+
+/// Another program's script runs (not the filters, not the away message): switching the filters
+/// on would stop it.
+fn foreign_runs(scripts: &super::changes::Scripts) -> bool {
+    scripts.active.is_some() && scripts.active != scripts.filters && scripts.active != scripts.vacation
 }
 
 pub(super) fn propose(look: &Look<'_>, env: &Env<'_>, kind: AiToolKind, args: &Value) -> Result<AiChange> {
@@ -151,6 +175,7 @@ pub(super) fn propose(look: &Look<'_>, env: &Env<'_>, kind: AiToolKind, args: &V
                 all_day,
                 zone,
                 duration_secs,
+                time_zone: detail.input.time_zone.clone(),
                 answer: answer.to_string(),
                 previous: detail.my_status.clone(),
                 organiser,
@@ -198,21 +223,21 @@ pub(super) fn propose(look: &Look<'_>, env: &Env<'_>, kind: AiToolKind, args: &V
             if let Some(why) = rules.blocked {
                 return refuse(why);
             }
-            if blocked_already(&rules.rules, &address, &trash.id) {
+            let scripts = look.filter_scripts()?;
+            if foreign_runs(&scripts) {
+                return refuse(FOREIGN);
+            }
+            if blocked_already(&rules.rules, &address, &trash.id) && filters_run(&scripts) {
                 return refuse("that sender is blocked already");
             }
-            let starts_filters = starts_with_block(&look.filter_scripts()?, rules.rules.len());
+            let starts_filters = starts_with_block(&scripts, &rules.rules);
             Ok(AiChange::BlockSender { address, messages: vec![message_ref(&header, &folders)], starts_filters })
         }
         AiToolKind::Unsubscribe => {
             let id = id_arg(args, "message_id")?;
             let header = look.header(&id)?.ok_or_else(|| Error::invalid(NO_MESSAGE))?;
             let folders = look.folders()?;
-            let kept_away = header
-                .mailbox_ids
-                .iter()
-                .any(|m| folders.iter().any(|f| &f.id == m && matches!(role_of(f).as_deref(), Some("junk" | "trash"))));
-            if kept_away {
+            if in_junk_or_trash(&header, &folders) {
                 return refuse(LIST_IN_JUNK);
             }
             let way = list_way(&look.unsubscribe_options(&id)?)?;
@@ -269,6 +294,9 @@ pub(crate) fn unblock_rules(writer: &dyn Writer, before: &str, after: &str) -> R
     let back = crate::filters::bulwark::store::rules_from_json(before)?;
     writer
         .edit_filters(&|now| {
+            if let Some(why) = now.blocked {
+                return refuse(why);
+            }
             let now_json = rules_to_json(&now.rules);
             if now_json == before {
                 Ok(None)
@@ -323,14 +351,15 @@ fn act(look: &Look<'_>, writer: &dyn Writer, change: &AiChange) -> Result<Option
             all_day,
             duration_secs,
             zone,
+            time_zone,
             answer,
             previous,
             organiser,
         } => {
             let now = look.event(event_id, None)?;
-            // The same invitation at the same time, as the card showed it (zone as the phone sees it).
+            // The same invitation at the same time, as the card showed it, in the same zone.
             let card = (title.clone(), start.clone(), *all_day, *duration_secs, zone.clone());
-            let same_when = when_matches(&now, &card);
+            let same_when = when_matches(&now, &card) && now.input.time_zone == *time_zone;
             let repeats = now.input.repeat.is_some() || now.has_complex_repeat;
             if !same_when || repeats || organiser_of(&now).as_deref() != Some(organiser.as_str()) {
                 return refuse(CHANGED);
@@ -360,6 +389,11 @@ fn act(look: &Look<'_>, writer: &dyn Writer, change: &AiChange) -> Result<Option
         }
         AiChange::Unsubscribe { messages, one_click_host, mail_to, mail_subject, mail_body } => {
             let [message] = messages.as_slice() else { return refuse(CHANGED) };
+            let header = look.header(&message.id)?.ok_or_else(|| Error::invalid(CHANGED))?;
+            let folders = look.folders()?;
+            if in_junk_or_trash(&header, &folders) {
+                return refuse(LIST_IN_JUNK);
+            }
             let way = ListWay {
                 one_click_host: one_click_host.clone(),
                 mail_to: mail_to.clone(),
@@ -400,16 +434,19 @@ fn block(look: &Look<'_>, writer: &dyn Writer, change: &AiChange) -> Applied {
         Ok(p) => p,
         Err(e) => return failed(e),
     };
+    if foreign_runs(&scripts) {
+        return failed(Error::invalid(FOREIGN));
+    }
     let edit = |now: &abilities::FilterRules| -> Result<Option<Vec<Rule>>> {
         if let Some(why) = now.blocked {
             return refuse(why);
         }
+        // Whether the filters run, and how many rules would start running, is what the card said.
+        if starts_with_block(&scripts, &now.rules) != *starts_filters {
+            return refuse(CHANGED);
+        }
         if blocked_already(&now.rules, address, &trash.id) {
             return Ok(None);
-        }
-        // Whether the filters run, and how many rules would start running, is what the card said.
-        if starts_with_block(&scripts, now.rules.len()) != *starts_filters {
-            return refuse(CHANGED);
         }
         let mut rules = vec![block_rule(address, &trash, &path)?];
         rules.extend(now.rules.iter().cloned());
@@ -417,13 +454,29 @@ fn block(look: &Look<'_>, writer: &dyn Writer, change: &AiChange) -> Applied {
     };
     let (before, after) = match writer.edit_filters(&edit) {
         Ok(Some(abilities::FiltersDone { before, after: Some(after) })) => (before, after),
-        // Nothing written (blocked already): nothing to switch on and nothing to take back.
-        Ok(_) => {
+        // Saved, but not read back: the rule is there and is switched on as promised; there is no
+        // copy to take back exactly, so no Undo, and the card says to check.
+        Ok(Some(abilities::FiltersDone { after: None, .. })) => {
+            let notice = match starts_filters.is_some() && writer.set_filters_running(true).is_err() {
+                true => BLOCK_NOT_RUNNING,
+                false => BLOCK_NOT_READ,
+            };
             return Applied {
-                result: Ok(AiApplied { can_undo: false, event_id: None, notice: String::new() }),
+                result: Ok(AiApplied { can_undo: false, event_id: None, notice: notice.to_string() }),
                 undo: None,
-            }
+            };
         }
+        // The rule was there already, in filters that do not run: switching them on is the block.
+        Ok(None) => match look.filters() {
+            Ok(now) if starts_filters.is_some() => (now.rules.clone(), now.rules),
+            Ok(_) => {
+                return Applied {
+                    result: Ok(AiApplied { can_undo: false, event_id: None, notice: String::new() }),
+                    undo: None,
+                }
+            }
+            Err(e) => return failed(e),
+        },
         Err(e) => return failed(e),
     };
     // The filters' own id, also when this write made the script.
@@ -682,5 +735,90 @@ mod tests {
         assert!(done.can_undo && done.notice == BLOCK_NOT_RUNNING, "{}", done.notice);
         changes::undo(&fake, &applied.undo.unwrap()).unwrap();
         assert!(!fake.filters.borrow().clone().unwrap().rules.iter().any(|r| r.name.starts_with("Blocked:")));
+    }
+
+    #[test]
+    fn an_away_message_ended_before_the_undo_stays_ended_and_a_half_done_undo_finishes() {
+        let fake = Fake::with_mail(1);
+        *fake.active_script.borrow_mut() = Some("vacation".into());
+        fake.away.borrow_mut().is_enabled = true;
+        let card = suggest(&fake, AiToolKind::BlockSender, json!({ "message_id": "m1" })).unwrap();
+        let undo = changes::apply(&fake, &fake, &card).undo.unwrap();
+        // The filters run and include it (as Stalwart answers); the user then ends it.
+        fake.away.borrow_mut().is_enabled = false;
+        changes::undo(&fake, &undo).unwrap();
+        assert!(!fake.away.borrow().is_enabled && fake.active_script.borrow().is_none(), "not revived");
+
+        // A first Undo that stopped the filters but failed before the away message: a retry finishes it.
+        let fake = Fake::with_mail(1);
+        *fake.active_script.borrow_mut() = Some("vacation".into());
+        fake.away.borrow_mut().is_enabled = true;
+        let card = suggest(&fake, AiToolKind::BlockSender, json!({ "message_id": "m1" })).unwrap();
+        let undo = changes::apply(&fake, &fake, &card).undo.unwrap();
+        *fake.active_script.borrow_mut() = None;
+        unblock_rules(
+            &fake,
+            &match &undo {
+                Undo::Unblock { before, .. } => before.clone(),
+                _ => unreachable!(),
+            },
+            &match &undo {
+                Undo::Unblock { after, .. } => after.clone(),
+                _ => unreachable!(),
+            },
+        )
+        .unwrap();
+        changes::undo(&fake, &undo).unwrap();
+        assert!(fake.away.borrow().is_enabled);
+        assert_eq!(fake.active_script.borrow().as_deref(), Some("vacation"));
+    }
+
+    #[test]
+    fn a_rule_saved_but_not_read_back_is_done_with_a_notice_and_no_undo() {
+        let fake = Fake::with_mail(1);
+        fake.unread_after.set(true);
+        let card = suggest(&fake, AiToolKind::BlockSender, json!({ "message_id": "m1" })).unwrap();
+        let applied = changes::apply(&fake, &fake, &card);
+        let done = applied.result.unwrap();
+        assert!(!done.can_undo && done.notice == BLOCK_NOT_READ && applied.undo.is_none());
+        assert!(fake.running(), "the rule is there, so the filters are switched on as the card said");
+    }
+
+    #[test]
+    fn an_invitation_moved_to_another_zone_is_not_answered() {
+        let fake = Fake::new();
+        invitation(&fake, "needs-action");
+        let card =
+            suggest(&fake, AiToolKind::AnswerInvitation, json!({ "event_id": "e1", "answer": "accept" })).unwrap();
+        assert!(matches!(&card, AiChange::AnswerInvitation { time_zone: Some(z), .. } if z == "Europe/Istanbul"));
+        let AiChange::AnswerInvitation { time_zone, .. } = &card else { unreachable!() };
+        let mut moved = card.clone();
+        if let AiChange::AnswerInvitation { time_zone: z, .. } = &mut moved {
+            *z = Some("Asia/Tokyo".into());
+        }
+        assert_eq!(refused(&fake, &moved), CHANGED, "the card's zone differs from the event's");
+        assert!(time_zone.is_some());
+        changes::apply(&fake, &fake, &card).result.unwrap();
+    }
+
+    #[test]
+    fn a_list_mail_that_went_to_junk_is_not_answered_and_an_odd_mail_keeps_the_one_click_way() {
+        let fake = Fake::with_mail(1);
+        fake.lists.borrow_mut().insert("m1".into(), (None, Some("leave@lists.example.org".into())));
+        let card = suggest(&fake, AiToolKind::Unsubscribe, json!({ "message_id": "m1" })).unwrap();
+        fake.edit("m1", |m| m.mailbox_ids = vec!["junk".into()]);
+        assert_eq!(refused(&fake, &card), LIST_IN_JUNK);
+        assert!(!fake.calls.borrow().iter().any(|c| matches!(c, Call::Unsubscribe(..))));
+        let odd = crate::unsubscribe::Options {
+            one_click: Some("https://lists.example.org/u".into()),
+            web: None,
+            mail: Some(crate::unsubscribe::MailRequest {
+                to: "l@x.test".into(),
+                subject: "unsubscribe".into(),
+                body: "see https://x.test/confirm".into(),
+            }),
+        };
+        let way = list_way(&odd).unwrap();
+        assert_eq!((way.one_click_host.as_deref(), way.mail_to), (Some("lists.example.org"), None));
     }
 }

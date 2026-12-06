@@ -1665,6 +1665,8 @@ pub(crate) mod fake {
         pub active_script: RefCell<Option<String>>,
         /// Switching the filters on fails.
         pub fail_switch: Cell<bool>,
+        /// A filters write goes through but is not read back.
+        pub unread_after: Cell<bool>,
         /// Message id -> the list's (one-click address, mail address).
         pub lists: RefCell<HashMap<String, List>>,
     }
@@ -1742,6 +1744,7 @@ pub(crate) mod fake {
                 statuses: RefCell::new(HashMap::new()),
                 active_script: RefCell::new(None),
                 fail_switch: Cell::new(false),
+                unread_after: Cell::new(false),
                 lists: RefCell::new(HashMap::new()),
                 away: RefCell::new(AwayMessage {
                     is_enabled: false,
@@ -1759,6 +1762,7 @@ pub(crate) mod fake {
                 active: self.active_script.borrow().clone(),
                 filters: Some("filters".into()),
                 away_on: self.away.borrow().is_enabled,
+                vacation: Some("vacation".into()),
             }
         }
 
@@ -2114,11 +2118,8 @@ pub(crate) mod fake {
             }
             let was = self.running();
             match (on, was) {
-                (true, false) => {
-                    // As on Stalwart: another script running stops the away message's own one.
-                    *self.active_script.borrow_mut() = Some("filters".into());
-                    self.away.borrow_mut().is_enabled = false;
-                }
+                // The away message goes on answering inside the filters (as the app reads it).
+                (true, false) => *self.active_script.borrow_mut() = Some("filters".into()),
                 (false, true) => *self.active_script.borrow_mut() = None,
                 _ => {}
             }
@@ -2221,7 +2222,8 @@ pub(crate) mod fake {
             self.calls.borrow_mut().push(Call::Filters(json));
             *self.filters.borrow_mut() =
                 Some(abilities::FilterRules { rules: rules.clone(), external: now.external, blocked: now.blocked });
-            Ok(Some(abilities::FiltersDone { before: now.rules, after: Some(rules) }))
+            let after = (!self.unread_after.get()).then_some(rules);
+            Ok(Some(abilities::FiltersDone { before: now.rules, after }))
         }
         fn away(&self) -> Result<AwayMessage> {
             Ok(self.away.borrow().clone())

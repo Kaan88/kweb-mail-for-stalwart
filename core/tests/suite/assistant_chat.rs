@@ -1932,3 +1932,50 @@ fn every_mail_card_is_refused_in_a_batch_and_unknown_or_junk_mail_gets_none() {
     settle(&rig);
     assert!(one_tool(&rig, "unsubscribe", json!({"message_id": id})).proposals.is_empty());
 }
+
+#[test]
+fn an_away_message_ended_after_a_block_is_not_revived_by_its_undo() {
+    let rig = ready();
+    rig.sync();
+    running_filters(&rig);
+    rig.core.filters_state().unwrap();
+    rig.core.filters_set_enabled(false).unwrap();
+    let away = kweb_core::model::AwayMessage {
+        is_enabled: true,
+        from: None,
+        until: None,
+        subject: String::new(),
+        text: "Away.".into(),
+    };
+    rig.core.set_away_message(away).unwrap();
+    let id = rig.mail("Offer", "Buy now.");
+    let card = one_tool(&rig, "block_sender", json!({"message_id": id})).proposals[0].clone();
+    rig.core.ai_apply(card.id.clone()).unwrap();
+    // The user ends the away message in between, through the app.
+    let mut off = rig.core.away_message().unwrap();
+    off.is_enabled = false;
+    rig.core.set_away_message_keeping_filters(off).unwrap();
+    rig.core.ai_undo(card.id).unwrap();
+    assert!(!rig.core.away_message().unwrap().is_enabled, "the user's end stands");
+    assert_ne!(rig.server.sieve_active().as_deref(), Some("vacation"));
+}
+
+#[test]
+fn a_one_click_way_is_the_only_way_used_when_the_card_shows_no_mail() {
+    let rig = ready();
+    let id = rig.mail("Weekly news", "News.");
+    // A one-click list whose mail asks for a link: the card offers the one-click request only.
+    rig.server.set_unsubscribe_headers(
+        &id,
+        Some("<https://lists.example.test/u?me=1>, <mailto:leave@lists.example.test?body=see%20https://x.test/c>"),
+        Some("List-Unsubscribe=One-Click"),
+    );
+    let card = one_tool(&rig, "unsubscribe", json!({"message_id": id})).proposals[0].clone();
+    assert!(
+        matches!(&card.change, AiChange::Unsubscribe { one_click_host: Some(h), mail_to: None, .. } if h == "lists.example.test")
+    );
+    // The host cannot be reached from the test: the request fails, and no mail goes instead.
+    let _ = rig.core.ai_apply(card.id);
+    settle(&rig);
+    assert!(rig.server.submissions().is_empty(), "no mail the card did not show");
+}

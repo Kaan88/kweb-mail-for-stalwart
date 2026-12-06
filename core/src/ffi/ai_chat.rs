@@ -234,6 +234,7 @@ impl Reader for CoreReader<'_> {
                 active: list.scripts.iter().find(|s| s.is_active).map(|s| s.id.clone()),
                 filters: name.and_then(|n| list.scripts.iter().find(|s| s.name == n).map(|s| s.id.clone())),
                 away_on,
+                vacation: list.scripts.iter().find(|s| s.name == "vacation").map(|s| s.id.clone()),
             })
         })
     }
@@ -491,6 +492,7 @@ impl Writer for CoreWriter<'_> {
                 active: list.scripts.iter().find(|s| s.is_active).map(|s| s.id.clone()),
                 filters: name.and_then(|n| list.scripts.iter().find(|s| s.name == n).map(|s| s.id.clone())),
                 away_on,
+                vacation: list.scripts.iter().find(|s| s.name == "vacation").map(|s| s.id.clone()),
             })
         })
     }
@@ -503,6 +505,8 @@ impl Writer for CoreWriter<'_> {
             if active != Some(while_active) {
                 return Ok(false);
             }
+            // A script deleted since cannot run again: then none does (the Undo must not fail forever).
+            let id = id.filter(|id| list.scripts.iter().any(|s| s.id == *id));
             conn.sieve_activate(id, &list.state).await.map(|_| true)
         });
         self.core.lock().filters_state = None;
@@ -564,6 +568,10 @@ impl Writer for CoreWriter<'_> {
         let options = self.core.unsubscribe_options_for(message_id)?;
         if crate::assistant::mail_acts::list_way(&options)? != *expected {
             return Err(Error::invalid("the way to leave this list changed since it was suggested"));
+        }
+        // Only the ways the card showed: without a mail on the card, no mail is sent.
+        if expected.mail_to.is_none() {
+            return self.core.unsubscribe_one_click_only(message_id);
         }
         self.core.unsubscribe(message_id.to_string())
     }

@@ -498,7 +498,7 @@ class ChatRulesTest {
 
     @Test fun mailCardsSayWhatIsSentAndToWhom() {
         val zone = java.time.ZoneId.of("UTC")
-        val answer = AiChange.AnswerInvitation("e1", "Party", "2026-11-20T10:00:00", false, null, 3600uL, "declined", "accepted", "bo@example.test (Bo)")
+        val answer = AiChange.AnswerInvitation("e1", "Party", "2026-11-20T10:00:00", false, null, 3600uL, "Europe/Istanbul", "declined", "accepted", "bo@example.test (Bo)")
         val lines = ChatRules.detailLines(answer, Words, Locale.UK, zone)
         assertTrue(lines.contains(DetailLine(DetailField.ANSWER, "answer:declined")))
         assertTrue(lines.contains(DetailLine(DetailField.SENT_TO, "bo@example.test (Bo)")))

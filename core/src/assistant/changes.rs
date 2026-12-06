@@ -125,6 +125,8 @@ pub struct Scripts {
     pub filters: Option<String>,
     /// The away message answers (on its own, or inside the filters).
     pub away_on: bool,
+    /// The away message's own script.
+    pub vacation: Option<String>,
 }
 
 /// The way out of a list as a card showed it.
@@ -779,15 +781,17 @@ pub fn undo(writer: &dyn Writer, undo: &Undo) -> Result<()> {
                 // What ran before (other filters or nothing) runs again, unless the user switched
                 // something else on since; and the away message answers again when it did.
                 Some(filters) if previous_active.as_deref() != Some(filters.as_str()) => {
+                    // Read before anything stops: an away message the user ended since stays ended.
+                    let away = writer.away()?;
                     // The away message is switched on through its own path (which activates its
                     // script), not by naming its script.
                     let target = if *away_was_on { None } else { previous_active.as_deref() };
                     let switched = writer.activate_script_while(target, filters)?;
-                    if switched && *away_was_on {
-                        let away = writer.away()?;
-                        if !away.is_enabled {
-                            writer.set_away(&AwayMessage { is_enabled: true, ..away }, false)?;
-                        }
+                    // A second try after the first stopped the filters but did not get the away
+                    // message back: nothing runs now, so its step is done here.
+                    let half_done = !switched && writer.filter_scripts()?.active.is_none();
+                    if *away_was_on && ((switched && away.is_enabled) || half_done) {
+                        writer.set_away(&AwayMessage { is_enabled: true, ..away }, true)?;
                     }
                     Ok(())
                 }
