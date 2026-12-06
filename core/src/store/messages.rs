@@ -101,6 +101,7 @@ impl Store {
             let mut stmt = c.prepare_cached("DELETE FROM messages WHERE account_id = ?1 AND id = ?2")?;
             for id in ids {
                 stmt.execute([account_id, id])?;
+                super::bookkeeping::handled_left_cache(c, account_id, id)?;
             }
             Ok(())
         })
@@ -194,6 +195,7 @@ pub(super) fn replace(c: &Connection, account_id: &str, msgs: &[MessageHeader]) 
     let mut delete = c.prepare_cached("DELETE FROM messages WHERE account_id = ?1 AND id = ?2")?;
     for id in cached.iter().filter(|id| !keep.contains(id.as_str())) {
         delete.execute([account_id, id])?;
+        super::bookkeeping::handled_left_cache(c, account_id, id)?;
     }
     upsert(c, account_id, msgs)
 }

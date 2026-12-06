@@ -266,6 +266,37 @@ fn dismissing_removes_from_shown_and_prune_drops_only_long_gone_rows() {
 }
 
 #[test]
+fn the_keep_counts_from_when_the_mail_left_the_cache_per_account() {
+    let st = s();
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    let keep = crate::store::bookkeeping::HANDLED_KEEP;
+    st.save_account(&account("B")).unwrap();
+    for acc in [A, "B"] {
+        st.upsert_messages(acc, &[msg("old", &["inbox"], 1, false)]).unwrap();
+        // Handled long ago, cached all along.
+        st.handled_record_read(acc, 0, now - 2 * keep).unwrap();
+    }
+    // Still cached: nothing is dropped, however old the row is.
+    assert_eq!(st.prune_dismissed(A, now).unwrap(), 0);
+    // It leaves the cache of A (window prune) and of B (a full replace).
+    st.delete_messages(A, &["old".to_string()]).unwrap();
+    st.replace_messages("B", &[]).unwrap();
+    // A pass right after drops nothing: the 30 days start now.
+    assert_eq!(st.prune_dismissed(A, now).unwrap(), 0);
+    assert_eq!(st.prune_dismissed("B", now).unwrap(), 0);
+    // The mail comes back unread: it is still handled, in both accounts.
+    for acc in [A, "B"] {
+        st.upsert_messages(acc, &[msg("old", &["inbox"], 1, true)]).unwrap();
+        assert!(st.is_dismissed(acc, "old").unwrap());
+    }
+    // Gone again for longer than the keep: dropped in A; A's prune leaves B alone.
+    st.delete_messages(A, &["old".to_string()]).unwrap();
+    assert_eq!(st.prune_dismissed(A, now + keep + 10).unwrap(), 1);
+    assert!(!st.is_dismissed(A, "old").unwrap());
+    assert!(st.is_dismissed("B", "old").unwrap());
+}
+
+#[test]
 fn read_mail_since_sign_in_is_recorded_as_handled() {
     let st = s();
     st.upsert_messages(

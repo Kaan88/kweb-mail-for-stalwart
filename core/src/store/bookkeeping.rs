@@ -246,8 +246,8 @@ impl Store {
         })
     }
 
-    /// Drops handled rows whose message left the cache more than [`HANDLED_KEEP`] seconds after
-    /// it was handled. A row is kept as long as its message is cached, read or not (a read mail
+    /// Drops handled rows whose message is not cached and left the cache more than
+    /// [`HANDLED_KEEP`] seconds ago (every deletion from the cache sets `handled_at` to its time). A row is kept as long as its message is cached, read or not (a read mail
     /// may be marked unread again); the grace period covers a message that is briefly gone, as in
     /// a window change. Returns how many rows were removed.
     pub fn prune_dismissed(&self, account_id: &str, now: i64) -> Result<usize> {
@@ -261,6 +261,15 @@ impl Store {
             )?)
         })
     }
+}
+
+/// A message left the cache: its handled row (if any) starts its [`HANDLED_KEEP`] from now, so the
+/// keep counts from when the mail left the cache, not from when it was handled.
+pub(super) fn handled_left_cache(c: &rusqlite::Connection, account_id: &str, message_id: &str) -> Result<()> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    c.prepare_cached("UPDATE notifications_dismissed SET handled_at = ?3 WHERE account_id = ?1 AND message_id = ?2")?
+        .execute(rusqlite::params![account_id, message_id, now])?;
+    Ok(())
 }
 
 /// How long a handled row outlives its message in the cache: 30 days.
