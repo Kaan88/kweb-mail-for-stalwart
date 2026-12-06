@@ -60,6 +60,16 @@ class FoldersTest {
         assertEquals(all.map { it.mailbox.id }, Folders.visible(all, setOf("b")).map { it.mailbox.id })
     }
 
+    @Test fun aFolderHiddenUnderAFoldedOneIsStoodForByTheFoldedOne() {
+        val all = Folders.ordered(listOf(box("inbox", role = "inbox"), box("a"), box("a1", parent = "a"), box("a11", parent = "a1"), box("b")))
+        assertEquals("a11", Folders.highlighted(all, emptySet(), "a11"))
+        assertEquals("a", Folders.highlighted(all, setOf("a"), "a11"))
+        assertEquals("a1", Folders.highlighted(all, setOf("a1"), "a11"))
+        assertEquals("a", Folders.highlighted(all, setOf("a", "a1"), "a11"))
+        assertEquals("b", Folders.highlighted(all, setOf("a"), "b"))
+        assertEquals(null, Folders.highlighted(all, emptySet(), "gone"))
+    }
+
     @Test fun theDrawerOpensAtTheTopOrAtAShownFolderThatIsLower() {
         assertEquals(0, Folders.scrollTarget(null, 50, 1000))
         assertEquals(0, Folders.scrollTarget(400, 50, 1000))

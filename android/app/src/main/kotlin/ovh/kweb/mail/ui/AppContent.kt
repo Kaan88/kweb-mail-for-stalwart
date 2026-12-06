@@ -170,12 +170,12 @@ private fun SignedInContent(app: AppViewModel, snackbar: SnackbarHostState) {
             val unread by remember(mailList) {
                 mailList.state.map { s -> s.mailboxes.firstOrNull { it.role == "inbox" }?.unreadEmails?.toInt() ?: 0 }.distinctUntilChanged()
             }.collectAsStateWithLifecycle(0)
-            // With Home on, the Mail tab's badge is the unread tile's count (it may cover more than the Inbox).
-            val homeVm: ovh.kweb.mail.ui.home.HomeViewModel = viewModel()
-            val homeOnBadge by HomeSetting.enabled.collectAsStateWithLifecycle()
-            LaunchedEffect(homeVm, homeOnBadge) { if (homeOnBadge) homeVm.load() }
-            val homeState by homeVm.state.collectAsStateWithLifecycle()
-            val badge = ovh.kweb.mail.ui.home.HomeRules.mailBadge(homeOnBadge, homeState.loaded, homeState.unread, unread)
+            // With Home on, the Mail tab's badge counts what the unread tile covers (folders chosen in Settings); read from the
+            // folders' own numbers, so no Home screen is needed. The choice is read again whenever this recomposes (back from Settings).
+            val homeOn by HomeSetting.enabled.collectAsStateWithLifecycle()
+            val mailboxes by remember(mailList) { mailList.state.map { it.mailboxes }.distinctUntilChanged() }.collectAsStateWithLifecycle(emptyList())
+            val chosenFolders = if (homeOn) UiPrefs(LocalContext.current).homeFolders(account) else emptySet()
+            val badge = ovh.kweb.mail.ui.home.HomeRules.mailBadge(homeOn, mailboxes, chosenFolders, unread)
             LaunchedEffect(mailList, command) {
                 val c = command ?: return@LaunchedEffect
                 if (c.accountId != account) return@LaunchedEffect
@@ -194,7 +194,6 @@ private fun SignedInContent(app: AppViewModel, snackbar: SnackbarHostState) {
                     }),
                 )
             }
-            val homeOn by HomeSetting.enabled.collectAsStateWithLifecycle()
             val bottomBar: @Composable () -> Unit = { MainNavBar(stack.last(), badge, app::switchTo, homeOn) }
             // What a finding of the attention layer can open: a conversation, or the editor (the user saves it himself).
             val attentionNav = remember(app) {

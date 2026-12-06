@@ -3,6 +3,10 @@
 <resources>
     <string name="folders_title">Manage folders</string>
     <string name="folders_manage">Manage folders</string>
+    <string name="folders_fold">Fold subfolders of %1$s</string>
+    <string name="folders_unfold">Show subfolders of %1$s</string>
+    <string name="folders_state_folded">Folded</string>
+    <string name="folders_state_unfolded">Shown</string>
     <string name="folders_load_failed">The folders could not be loaded.</string>
     <string name="folders_empty">There are no folders yet.</string>
     <string name="folders_notify_note">A bell means new mail in that folder notifies you. A folder you switch on notifies about mail that arrives after that. The Inbox always notifies.</string>

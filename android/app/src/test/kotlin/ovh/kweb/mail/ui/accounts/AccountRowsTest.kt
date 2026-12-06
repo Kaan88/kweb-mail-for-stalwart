@@ -68,12 +68,15 @@ class AccountRowsTest {
 
     @Test
     fun anAccountsColourIsStableAndOneOfThree() {
-        for (id in listOf("a", "b", "c", "9f3c-77", "")) {
-            val tone = AccountRows.tone(id)
+        for (position in 0..10) {
+            val tone = AccountRows.tone(position)
             assertTrue(tone in 0 until AccountRows.TONES)
-            assertEquals(tone, AccountRows.tone(id))
+            assertEquals(tone, AccountRows.tone(position))
         }
-        assertEquals(setOf(0, 1, 2), (0 until 30).map { AccountRows.tone("account-$it") }.toSet())
+        // By place in the list: neighbours never share a colour.
+        val rows = AccountRows.build((0 until 7).map { record("id$it", "u$it") }, "id0", emptyMap(), emptySet())
+        assertEquals(setOf(0, 1, 2), rows.map { it.tone }.toSet())
+        assertTrue(rows.zipWithNext().all { (a, b) -> a.tone != b.tone })
     }
 
     @Test
@@ -91,5 +94,17 @@ class AccountRowsTest {
         )
         assertNull(AccountRows.secondLine(rows[0]))
         assertEquals("bob@x.org", AccountRows.secondLine(rows[1]))
+    }
+
+    @Test
+    fun twoAccountsWithTheSameLoginOnDifferentServersDifferInTheSecondLine() {
+        val rows = AccountRows.build(
+            listOf(record("a", "bob"), record("b", "bob", "https://mail.example.org")), "a", emptyMap(), emptySet(),
+            names = mapOf("a" to "Work", "b" to "Private"),
+        )
+        assertEquals(listOf("bob · mail.kweb.ovh", "bob · mail.example.org"), rows.map { it.second })
+        // Unnamed, the name already holds the host: the line is the login alone.
+        val plain = AccountRows.build(listOf(record("a", "bob"), record("b", "bob", "https://mail.example.org")), "a", emptyMap(), emptySet())
+        assertEquals(listOf("bob", "bob"), plain.map { it.second })
     }
 }

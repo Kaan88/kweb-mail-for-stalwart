@@ -51,7 +51,9 @@ object HomeRules {
      * or null for the Inbox (also when nothing is unread).
      */
     fun unreadFolder(covered: List<Mailbox>, unreadMail: List<MessageHeader>): String? {
-        val newest = unreadMail.filter { it.isUnread }.maxByOrNull { it.receivedAt } ?: return null
+        // Past the newest mails the cache holds, the folders' own counts still say where unread mail is.
+        val newest = unreadMail.filter { it.isUnread }.maxByOrNull { it.receivedAt }
+            ?: return covered.firstOrNull { it.unreadEmails > 0u }?.let { if (it.role == "inbox") null else it.id }
         val folder = covered.firstOrNull { it.id in newest.mailboxIds } ?: return null
         return if (folder.role == "inbox") null else folder.id
     }
@@ -70,10 +72,12 @@ object HomeRules {
     }
 
     /**
-     * The count on the Mail tab: with the Home tab on and its tiles read, the unread tile's own number (so the two always agree);
-     * otherwise the Inbox's.
+     * The count on the Mail tab: with the Home tab on, the unread of the folders the unread tile covers, from the folders' own
+     * numbers (no read of mail, so it is cheap and always there); otherwise the Inbox's. It differs from the tile only by a mail
+     * that sits in two covered folders (the tile counts it once).
      */
-    fun mailBadge(homeOn: Boolean, tilesRead: Boolean, tile: Int, inbox: Int): Int = if (homeOn && tilesRead) tile else inbox
+    fun mailBadge(homeOn: Boolean, boxes: List<Mailbox>, chosen: Set<String>, inbox: Int): Int =
+        if (homeOn) unreadIn(covered(boxes, chosen)) else inbox
 
     /** The unread count over [boxes]. */
     fun unreadIn(boxes: List<Mailbox>): Int = boxes.sumOf { it.unreadEmails.toLong() }.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()

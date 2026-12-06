@@ -176,17 +176,16 @@ private fun CheckAvatar(size: Dp) {
 fun Avatar(initial: String, size: Dp = 40.dp, strong: Boolean = false, tone: Int? = null) {
     val colors = MaterialTheme.colorScheme
     // An account's letter takes one of the theme's three accent pairs (see AccountRows.tone); a sender's stays quiet.
-    val fill = when (tone) {
-        null -> if (strong) colors.primary else colors.secondaryContainer
-        0 -> colors.primary
-        1 -> colors.secondary
-        else -> colors.tertiary
+    // The shown account (strong) wears the solid colour, the others the quiet container pair.
+    val fill = when {
+        tone == null -> if (strong) colors.primary else colors.secondaryContainer
+        strong -> when (tone) { 0 -> colors.primary; 1 -> colors.secondary; else -> colors.tertiary }
+        else -> when (tone) { 0 -> colors.primaryContainer; 1 -> colors.secondaryContainer; else -> colors.tertiaryContainer }
     }
-    val ink = when (tone) {
-        null -> if (strong) colors.onPrimary else colors.onSecondaryContainer
-        0 -> colors.onPrimary
-        1 -> colors.onSecondary
-        else -> colors.onTertiary
+    val ink = when {
+        tone == null -> if (strong) colors.onPrimary else colors.onSecondaryContainer
+        strong -> when (tone) { 0 -> colors.onPrimary; 1 -> colors.onSecondary; else -> colors.onTertiary }
+        else -> when (tone) { 0 -> colors.onPrimaryContainer; 1 -> colors.onSecondaryContainer; else -> colors.onTertiaryContainer }
     }
     Box(
         Modifier

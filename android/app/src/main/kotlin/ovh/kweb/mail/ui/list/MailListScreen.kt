@@ -44,7 +44,6 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
@@ -98,6 +97,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -205,7 +206,8 @@ fun MailListScreen(
     val accountId = LocalAccountSession.current.record.id
     val foldPrefs = UiPrefs(LocalContext.current)
     var collapsed by remember(accountId) { mutableStateOf(foldPrefs.collapsedFolders(accountId)) }
-    val drawerOpen = drawerState.currentValue == DrawerValue.Open
+    // The target, not the settled value: the drawer is read and scrolled before it slides in.
+    val drawerOpen = drawerState.targetValue == DrawerValue.Open
     LaunchedEffect(drawerOpen) { if (drawerOpen) vm.refreshScheduled() }
     val resources = LocalResources.current
     var accountSheet by rememberSaveable { mutableStateOf(false) }
@@ -274,7 +276,7 @@ fun MailListScreen(
     }
     AskForNotificationsOnce()
     // Registered first, so the drawer's (below) is asked first when both are up: Back closes the drawer, then the selection.
-    BackHandler(enabled = !selecting && ListRules.backShowsInbox(state.current, state.filter)) { vm.selectFolder(null) }
+    BackHandler(enabled = !selecting && ListRules.backShowsInbox(state.current, state.filter, state.fromHome)) { vm.selectFolder(null) }
     BackHandler(enabled = selecting) { vm.clearSelection() }
     // Leaving for a screen outside the list: the drawer is shut at once (not animated), so it is closed on the way back.
     val leaveDrawer: (() -> Unit) -> Unit = { go ->
@@ -832,8 +834,8 @@ private fun DrawerContent(
 ) {
     ModalDrawerSheet {
         val scroll = rememberScrollState()
-        var selectedTop by remember { mutableStateOf<Int?>(null) }
-        var selectedHeight by remember { mutableStateOf(0) }
+        var selectedTop by remember(currentId) { mutableStateOf<Int?>(null) }
+        var selectedHeight by remember(currentId) { mutableStateOf(0) }
         val viewport = with(LocalDensity.current) { LocalConfiguration.current.screenHeightDp.dp.roundToPx() }
         // The drawer is kept while closed, so it would open where it was left: back to the top, or to the shown folder.
         LaunchedEffect(open) { if (open) scroll.scrollTo(Folders.scrollTarget(selectedTop, selectedHeight, viewport)) }
@@ -843,6 +845,9 @@ private fun DrawerContent(
             val expandable = remember(folders) { Folders.expandable(folders) }
             val shown = remember(folders, collapsed) { Folders.visible(folders, collapsed) }
             // The system folders, then a line, then the user's own.
+            // Under a folded folder the shown folder is stood for by the folded one.
+            val highlightId = remember(folders, collapsed, currentId) { Folders.highlighted(folders, collapsed, currentId) }
+            LaunchedEffect(highlightId) { if (highlightId == null) selectedTop = null }
             val firstOwn = shown.indexOfFirst { it.depth == 0 && it.mailbox.role !in Folders.ROLE_ORDER }
             shown.forEachIndexed { index, entry ->
                 val folder = entry.mailbox
@@ -861,7 +866,7 @@ private fun DrawerContent(
                 // The indent is the Box's, so the row and the menu's point share one set of pixels.
                 Box(
                     Modifier.padding(start = (16 * entry.depth).dp).then(
-                        if (folder.id == currentId) {
+                        if (folder.id == highlightId) {
                             Modifier.onGloballyPositioned { selectedTop = it.positionInParent().y.toInt(); selectedHeight = it.size.height }
                         } else {
                             Modifier
@@ -870,7 +875,7 @@ private fun DrawerContent(
                 ) {
                     NavigationDrawerItem(
                         label = { Text(folderName(folder), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        selected = folder.id == currentId,
+                        selected = folder.id == highlightId,
                         onClick = { onFolder(folder.id) },
                         modifier = if (hasMenu) Modifier.longPressMenu(stringResource(R.string.folders_options_for, folderName(folder)), press) { menuOpen = true } else Modifier,
                         icon = { FolderIcon(folder.role) },
@@ -889,14 +894,17 @@ private fun DrawerContent(
                                         Text(unread.toString(), modifier = Modifier.semantics { contentDescription = description })
                                     }
                                     if (canFold) {
+                                        val foldLabel = stringResource(if (folded) R.string.folders_unfold else R.string.folders_fold, folderName(folder))
+                                        val foldState = stringResource(if (folded) R.string.folders_state_folded else R.string.folders_state_unfolded)
                                         Box(
                                             Modifier
-                                                .size(32.dp)
+                                                .minimumInteractiveComponentSize()
                                                 .clip(CircleShape)
-                                                .clickable(
-                                                    role = Role.Button,
-                                                    onClickLabel = stringResource(if (folded) R.string.folders_unfold else R.string.folders_fold),
-                                                ) { onToggleCollapsed(folder.id) },
+                                                .clickable(role = Role.Button) { onToggleCollapsed(folder.id) }
+                                                .semantics {
+                                                    contentDescription = foldLabel
+                                                    stateDescription = foldState
+                                                },
                                             contentAlignment = Alignment.Center,
                                         ) {
                                             Icon(
@@ -963,7 +971,10 @@ private fun DrawerContent(
                         selected = false,
                         onClick = onScheduled,
                         icon = { Icon(painterResource(R.drawable.ic_schedule), contentDescription = null) },
-                        badge = { Text(scheduled.toString()) },
+                        badge = {
+                            val description = pluralStringResource(R.plurals.scheduled_count, scheduled, scheduled)
+                            Text(scheduled.toString(), modifier = Modifier.semantics { contentDescription = description })
+                        },
                     )
                 }
             }

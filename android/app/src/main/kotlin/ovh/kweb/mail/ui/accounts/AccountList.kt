@@ -120,13 +120,16 @@ private fun AccountRowItem(row: AccountRow, shape: Shape, onClick: () -> Unit) {
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                if (row.needsSignIn) stringResource(R.string.accounts_sign_in_needed) else AccountRows.secondLine(row).orEmpty(),
-                style = MaterialTheme.typography.bodyMedium,
-                color = if (row.needsSignIn) colors.error else if (row.active) colors.onSecondaryContainer else colors.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            val second = if (row.needsSignIn) stringResource(R.string.accounts_sign_in_needed) else AccountRows.secondLine(row)
+            if (second != null) {
+                Text(
+                    second,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (row.needsSignIn) colors.error else if (row.active) colors.onSecondaryContainer else colors.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
         if (row.needsSignIn) {
             Icon(Icons.Filled.Warning, contentDescription = stringResource(R.string.accounts_sign_in_needed), tint = colors.error, modifier = Modifier.size(20.dp))

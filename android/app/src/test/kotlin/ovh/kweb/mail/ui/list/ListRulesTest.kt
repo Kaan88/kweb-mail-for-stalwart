@@ -45,6 +45,10 @@ class ListRulesTest {
         assertFalse(ListRules.backShowsInbox(null, ListFilter.ALL))
     }
 
+    @Test fun backFromAListAHomeTileOpenedGoesStraightToHome() {
+        assertFalse(ListRules.backShowsInbox(folder("sent"), ListFilter.UNREAD, fromHome = true))
+    }
+
     @Test fun backFromAnotherFolderOrAFilterGoesToTheInboxFirst() {
         assertTrue(ListRules.backShowsInbox(folder("sent"), ListFilter.ALL))
         assertTrue(ListRules.backShowsInbox(folder(null), ListFilter.ALL))

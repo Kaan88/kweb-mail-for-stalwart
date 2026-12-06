@@ -131,11 +131,17 @@ class HomeRulesTest {
         assertNull(HomeRules.unreadFolder(covered, listOf(inFolder("1", "i", 30), inFolder("2", "w", 20))))
         assertEquals("w", HomeRules.unreadFolder(covered, listOf(inFolder("1", "i", 30, unread = false), inFolder("2", "w", 20))))
         assertNull(HomeRules.unreadFolder(covered, emptyList()))
+        // Unread mail the cache's newest part does not hold: the first covered folder that counts some.
+        val counted = listOf(box("i", "inbox"), box("w", unread = 5u))
+        assertEquals("w", HomeRules.unreadFolder(counted, emptyList()))
+        assertNull(HomeRules.unreadFolder(listOf(box("i", "inbox", unread = 2u), box("w", unread = 5u)), emptyList()))
     }
 
     @Test fun theMailBadgeIsTheTilesCountOnceTheTilesAreRead() {
-        assertEquals(7, HomeRules.mailBadge(true, true, 7, 3))
-        assertEquals(3, HomeRules.mailBadge(true, false, 0, 3))
-        assertEquals(3, HomeRules.mailBadge(false, true, 7, 3))
+        val all = listOf(box("i", "inbox", unread = 3u), box("w", unread = 4u), box("s", "junk", unread = 9u))
+        assertEquals(3, HomeRules.mailBadge(true, all, emptySet(), 3))
+        assertEquals(7, HomeRules.mailBadge(true, all, setOf("w", "i"), 3))
+        assertEquals(3, HomeRules.mailBadge(true, all, setOf("s"), 3))
+        assertEquals(3, HomeRules.mailBadge(false, all, setOf("w"), 3))
     }
 }

@@ -8,7 +8,6 @@
     <string name="home_search">Search mail</string>
     <string name="home_tile_unread">Unread in Inbox</string>
     <string name="home_tile_unread_all">Unread</string>
-    <string name="accounts_now">Now: %1$s</string>
     <string name="home_tile_next_event">Next event</string>
     <string name="home_tile_due_today">Due today</string>
     <string name="home_tile_flagged">Flagged</string>

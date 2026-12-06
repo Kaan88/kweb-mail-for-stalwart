@@ -124,7 +124,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         // The Home tab was switched off while it was on the stack: it is not a screen any more.
         viewModelScope.launch {
-            HomeSetting.enabled.collect { on -> if (!on) stackFlow.update { if (Route.Home in it) BackStack.withoutHome(it) else it } }
+            HomeSetting.enabled.collect { on ->
+                stackFlow.update {
+                    when {
+                        !on -> if (Route.Home in it) BackStack.withoutHome(it) else it
+                        // Switched on while the app runs: Home goes underneath. (At the start the first adoption builds the stack.)
+                        sessionFlow.value != null -> BackStack.withBase(it, true)
+                        else -> it
+                    }
+                }
+            }
         }
         // The browser came back after the app was killed while it was in front: the sign-in is gone.
         viewModelScope.launch {
@@ -160,6 +169,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         stores.clear()
         accountStore.clear()
     }
+
+    /** [target] shown over [stack] (see [BackStack.showOver]), with Home underneath when it is on. */
+    private fun over(stack: List<Route>, target: List<Route>) = BackStack.showOver(stack, target, HomeSetting.enabled.value)
 
     fun open(route: Route) = stackFlow.update { BackStack.push(it, route) }
 
@@ -280,7 +292,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val signedIn = SessionState.signedIn.first { it != null }
             if (signedIn != true) return@launch
             intoAccount(accountExtra) { record ->
-                stackFlow.update { BackStack.showOver(it, BackStack.forReminder(eventId, recurrenceId)) }
+                stackFlow.update { over(it, BackStack.forReminder(eventId, recurrenceId)) }
                 // The Open button does not remove its notification by itself.
                 withContext(Dispatchers.IO) { runCatching { Notifier(getApplication()).cancelReminder(record, androidId) } }
             }
@@ -293,7 +305,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val signedIn = SessionState.signedIn.first { it != null }
             if (signedIn != true) return@launch
             val target = if (calendar) BackStack.switchTo(Route.Calendar) else BackStack.initial + Route.Shared
-            intoAccount(accountExtra) { stackFlow.update { BackStack.showOver(it, target) } }
+            intoAccount(accountExtra) { stackFlow.update { over(it, target) } }
         }
     }
 
@@ -302,7 +314,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val signedIn = SessionState.signedIn.first { it != null }
             if (signedIn != true) return@launch
-            intoAccount(accountExtra) { stackFlow.update { BackStack.showOver(it, BackStack.initial + Route.Settings + Route.DeviceCalendar) } }
+            intoAccount(accountExtra) { stackFlow.update { over(it, BackStack.initial + Route.Settings + Route.DeviceCalendar) } }
         }
     }
 
@@ -352,14 +364,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         IncomingShareLauncher.handle(
             getApplication(), viewModelScope, raw,
             session = { sessionFlow.first { it != null } },
-            open = { draftId -> stackFlow.update { BackStack.showOver(it, BackStack.forCompose(draftId)) } },
+            open = { draftId -> stackFlow.update { over(it, BackStack.forCompose(draftId)) } },
             notify = { noticeChannel.trySend(it) },
         )
     }
 
     /** A message was handed over for sending: back to the list. */
     fun sent() {
-        stackFlow.value = BackStack.afterSend()
+        stackFlow.value = BackStack.afterSend(HomeSetting.enabled.value)
     }
 
     /**
@@ -384,7 +396,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     messageChannel.send(R.string.compose_start_failed)
                     return@intoAccount
                 }
-                stackFlow.update { BackStack.showOver(it, BackStack.forCompose(draftId)) }
+                stackFlow.update { over(it, BackStack.forCompose(draftId)) }
                 val app = getApplication<Application>()
                 withContext(Dispatchers.IO) {
                     runCatching { core.notificationSwiped(messageId) }
@@ -419,7 +431,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val stack = if (header == null) BackStack.initial else BackStack.forNotification(header.threadId, folder?.id, messageId)
                 // The list behind it shows that folder too (null: the Inbox).
                 listCommandFlow.value = ListCommand(record.id, folder?.takeIf { it.role != "inbox" }?.id)
-                stackFlow.update { BackStack.showOver(it, stack) }
+                stackFlow.update { over(it, stack) }
                 // The tap removed the notification while the mail is still unread. Tell the core it is gone on
                 // purpose, like a swipe, or the next 15-minute check would put it back.
                 withContext(Dispatchers.IO) { runCatching { core?.notificationSwiped(messageId) } }

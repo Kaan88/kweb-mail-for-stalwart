@@ -20,10 +20,10 @@ object ListRules {
 
     /**
      * System Back in the list: with another folder than the Inbox or a filter showing it goes to the Inbox (filters cleared)
-     * first; only from the plain Inbox does it leave. [current] is null before the first sync (that is the Inbox).
+     * first; only from the plain Inbox does it leave. A list a Home tile opened ([fromHome]) goes straight back to Home. [current] is null before the first sync (that is the Inbox).
      */
-    fun backShowsInbox(current: Mailbox?, filter: ListFilter): Boolean =
-        filter != ListFilter.ALL || (current != null && current.role != "inbox")
+    fun backShowsInbox(current: Mailbox?, filter: ListFilter, fromHome: Boolean = false): Boolean =
+        !fromHome && (filter != ListFilter.ALL || (current != null && current.role != "inbox"))
 
     /** What the quiet bar counts: the messages still held back or waiting for a connection. */
     fun waiting(pending: List<PendingSend>): Int = pending.size

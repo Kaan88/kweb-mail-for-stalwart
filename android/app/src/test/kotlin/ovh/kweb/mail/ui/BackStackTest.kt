@@ -239,6 +239,19 @@ class BackStackTest {
         assertEquals(listOf(Route.Home), BackStack.switchTo(Route.Home, homeOn = true))
     }
 
+    @Test fun withHomeOnEveryBuiltStackSitsOnHome() {
+        val thread = BackStack.forNotification("t", "inbox", "m")
+        assertEquals(listOf(Route.Home, Route.MailList) + thread.drop(1), BackStack.withBase(thread, true))
+        assertEquals(listOf(Route.Home, Route.Calendar, Route.Event("e", null)), BackStack.withBase(BackStack.forReminder("e", null), true))
+        assertEquals(listOf(Route.Home, Route.MailList), BackStack.afterSend(true))
+        assertEquals(listOf(Route.Home, Route.Calendar), BackStack.withBase(listOf(Route.Home, Route.Calendar), true))
+        assertEquals(thread, BackStack.withBase(thread, false))
+        // Over a form the stack stays as it is; otherwise Home goes underneath.
+        val form = listOf(Route.Home, Route.Compose("d"))
+        assertEquals(form, BackStack.showOver(form, BackStack.initial, homeOn = true))
+        assertEquals(listOf(Route.Home, Route.MailList), BackStack.showOver(listOf(Route.Home), BackStack.initial, homeOn = true))
+    }
+
     @Test fun withHomeOffTheMailListStaysTheBottom() {
         assertEquals(BackStack.initial, BackStack.switchTo(Route.MailList))
         assertEquals(listOf(Route.MailList, Route.Calendar), BackStack.switchTo(Route.Calendar))

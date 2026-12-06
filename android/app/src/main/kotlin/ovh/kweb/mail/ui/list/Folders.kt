@@ -55,6 +55,25 @@ object Folders {
         return out
     }
 
+    /**
+     * The row of [visible] that stands for the shown folder [selectedId]: the folder itself, or, when it is hidden under a
+     * folded folder, the nearest folded folder above it. Null when it is not in [entries] at all.
+     */
+    fun highlighted(entries: List<FolderEntry>, collapsed: Set<String>, selectedId: String?): String? {
+        val at = entries.indexOfFirst { it.mailbox.id == selectedId }
+        if (at < 0) return null
+        val shown = visible(entries, collapsed).map { it.mailbox.id }.toSet()
+        if (entries[at].mailbox.id in shown) return selectedId
+        var depth = entries[at].depth
+        for (i in at - 1 downTo 0) {
+            if (entries[i].depth < depth) {
+                if (entries[i].mailbox.id in shown) return entries[i].mailbox.id
+                depth = entries[i].depth
+            }
+        }
+        return null
+    }
+
     /** Where the drawer scrolls to on opening: the top, or, when the shown folder is lower than the first screen, near it. */
     fun scrollTarget(selectedTop: Int?, selectedHeight: Int, viewport: Int): Int =
         if (selectedTop == null || viewport <= 0 || selectedTop + selectedHeight <= viewport) 0 else selectedTop - viewport / 3
