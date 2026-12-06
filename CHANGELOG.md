@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.3.3
+
+- Navigation: the drawer folds its folders and has a Scheduled entry, each account has its own avatar colour, the Home tile and Back behave as expected, the folder chip shows where you are, and tapping a tab scrolls to the top.
+- Search: it knows its scope, offers filters and remembers recent searches.
+- Settings: reorganised, with Account management in one place.
+- Reading: the thread's top bar shows the subject.
+- Calendar: jump to a date from the month title; days with entries have dots.
+- Files: tapping a part of the path goes there. Many smaller fixes.
+- Back: predictive back with screen transitions.
+- Assistant: it can propose filter rules, an away message, labels and folders as cards that you approve (never automatic), and it has prompt templates.
+- Away message: ending it now also stops replies sent through filters.
+- "Catch me up" is now called "Summarize mail with AI".
+
 ## 0.3.2
 
 - Writing: compose templates, saved sentences you insert while writing.

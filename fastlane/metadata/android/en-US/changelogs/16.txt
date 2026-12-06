@@ -1,0 +1,3 @@
+- Navigation review: folded drawer, search filters, calendar jump to a date, tidier Settings.
+- Predictive back; assistant proposes filters, away message, labels and folders as cards you approve.
+- Away message end stops filter replies; Catch me up is now Summarize mail with AI.
