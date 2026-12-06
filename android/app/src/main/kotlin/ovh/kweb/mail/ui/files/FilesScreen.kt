@@ -95,8 +95,8 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.wrapContentHeight
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -279,6 +279,7 @@ fun FilesScreen(bottomBar: @Composable () -> Unit, appSnackbar: SnackbarHostStat
                 LaunchedEffect(crumbs.size) { crumbScroll.scrollTo(crumbScroll.maxValue) }
                 Row(
                     Modifier.fillMaxWidth().horizontalScroll(crumbScroll).padding(horizontal = 24.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
                     crumbs.forEachIndexed { i, crumb ->
                         val last = i == crumbs.lastIndex
@@ -286,7 +287,7 @@ fun FilesScreen(bottomBar: @Composable () -> Unit, appSnackbar: SnackbarHostStat
                             crumb.label,
                             modifier = (if (last) Modifier.semantics { selected = true }
                             else Modifier.clickable(role = Role.Button) { c.goToDepth(crumb.depth) })
-                                .minimumInteractiveComponentSize()
+                                .heightIn(min = 48.dp)
                                 .wrapContentHeight(Alignment.CenterVertically),
                             style = MaterialTheme.typography.labelLarge,
                             color = if (last) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -297,7 +298,7 @@ fun FilesScreen(bottomBar: @Composable () -> Unit, appSnackbar: SnackbarHostStat
                                 " / ",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.clearAndSetSemantics { }.wrapContentHeight(Alignment.CenterVertically).minimumInteractiveComponentSize(),
+                                modifier = Modifier.clearAndSetSemantics { },
                             )
                         }
                     }
