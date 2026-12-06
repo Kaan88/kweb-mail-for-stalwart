@@ -451,6 +451,24 @@ pub struct EventInput {
     pub alert_minutes: Vec<u32>,
 }
 
+/// One entry to delete in a batch: the whole event, or with `recurrence_id` one occurrence of it.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct EventDeletion {
+    pub event_id: String,
+    pub recurrence_id: Option<String>,
+    /// The user organises it and has guests: the server tells them (a cancellation). Nothing is kept to undo it.
+    pub notify_guests: bool,
+}
+
+/// What a batch delete did.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct DeletedEvents {
+    /// What puts back each entry that was deleted without telling guests (opaque; for `restore_events`).
+    pub undo: Vec<String>,
+    /// How many entries could not be deleted.
+    pub failed: u32,
+}
+
 /// An event or task in full, for its own screen and for editing; for one occurrence of a
 /// repeating event when [`Core::event`](crate::ffi::Core::event) was asked for it.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, uniffi::Record)]

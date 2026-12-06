@@ -9,6 +9,7 @@
 
 mod admin;
 mod calendar;
+mod calendar_batch;
 mod calendars;
 mod clock;
 mod contacts;

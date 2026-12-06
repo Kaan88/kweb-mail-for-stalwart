@@ -63,12 +63,12 @@ use crate::{
     model::{
         Account, AccountFeatures, AccountSecurity, Action, Address, AddressBook, Agenda, AiModelList, AiPreview,
         AiSettings, AiTask, Attachment, AwayMessage, Calendar, ConnectionStatus, Contact, ContactDetail, ContactList,
-        ContactRow, Draft, DraftKind, EventDetail, EventInput, FileEntry, FileListing, FileSpace, FilterRule, Filters,
-        Identity, IdentityDetail, Label, ListFilter, Mailbox, MaskedAddress, MaskedAddresses, MessageBody,
-        MessageHeader, MessageLabels, NewSecret, Notice, PendingSend, Person, PublicLink, PublicLinkLimits, Quota,
-        RefusedRecipient, Reminder, ScheduledSend, SearchFilter, SearchResult, Share, ShareKind, ShareLevel,
-        SharedAccount, SharedAction, SharedMailbox, SharedMessage, SharedMessages, Snippet, ThreadRow, TwoStepSetup,
-        Unsubscribe,
+        ContactRow, DeletedEvents, Draft, DraftKind, EventDeletion, EventDetail, EventInput, FileEntry, FileListing,
+        FileSpace, FilterRule, Filters, Identity, IdentityDetail, Label, ListFilter, Mailbox, MaskedAddress,
+        MaskedAddresses, MessageBody, MessageHeader, MessageLabels, NewSecret, Notice, PendingSend, Person, PublicLink,
+        PublicLinkLimits, Quota, RefusedRecipient, Reminder, ScheduledSend, SearchFilter, SearchResult, Share,
+        ShareKind, ShareLevel, SharedAccount, SharedAction, SharedMailbox, SharedMessage, SharedMessages, Snippet,
+        ThreadRow, TwoStepSetup, Unsubscribe,
     },
     notify::{self, OnScreen, Plan},
     push::{self, Deps, Listener, Timing},
@@ -1414,6 +1414,25 @@ impl Core {
         let (id, recurrence) = (&event_id, recurrence_id.as_deref());
         self.with_connection(|conn| async move { conn.delete_event(id, recurrence).await })?;
         self.store.agenda_forget_event(&account_id, &event_id)
+    }
+
+    /// Deletes several entries at once, each on its own; one that fails does not stop the rest
+    /// (network). Entries without `notify_guests` come back as `undo` snapshots for [`Core::restore_events`].
+    pub fn delete_events(&self, items: Vec<EventDeletion>) -> Result<DeletedEvents> {
+        let account_id = self.account_id()?;
+        let items = &items;
+        let done = self.with_connection(|conn| async move { conn.delete_events_keeping(items).await })?;
+        for item in items {
+            self.store.agenda_forget_event(&account_id, &item.event_id)?;
+        }
+        Ok(done)
+    }
+
+    /// Puts back what [`Core::delete_events`] kept (network): an event is made again with the same `uid`, an
+    /// occurrence is let back into its series. Returns how many could not be put back.
+    pub fn restore_events(&self, undo: Vec<String>) -> Result<u32> {
+        let undo = &undo;
+        self.with_connection(|conn| async move { conn.restore_events(undo).await })
     }
 
     /// Answers an invitation: `status` is "accepted", "tentative" or "declined". The server

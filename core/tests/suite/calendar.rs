@@ -10,7 +10,7 @@ use std::sync::Arc;
 use crate::support::{MockServer, USERNAME};
 use kweb_core::{
     ffi::Core,
-    model::{Agenda, EventInput, Frequency, RepeatRule},
+    model::{Agenda, EventDeletion, EventInput, Frequency, RepeatRule},
     secrets::MemorySecrets,
     Error,
 };
@@ -605,6 +605,35 @@ fn deleting_an_event_that_is_already_gone_is_done_and_changing_it_is_not() {
     assert!(matches!(rig.core.save_event(Some(id.clone()), input()), Err(Error::Invalid { .. })));
     assert!(matches!(rig.core.respond_to_event(id.clone(), "accepted".into()), Err(Error::Invalid { .. })));
     assert!(matches!(rig.core.set_task_done(id, true), Err(Error::Invalid { .. })));
+}
+
+#[test]
+fn several_entries_are_deleted_at_once_and_put_back() {
+    let rig = Rig::new();
+    let plain = rig.server.add_event(timed());
+    let series = rig.server.add_event(daily());
+    let mine = rig.server.add_event(invitation());
+    let items = vec![
+        EventDeletion { event_id: plain.clone(), recurrence_id: None, notify_guests: false },
+        EventDeletion {
+            event_id: series.clone(),
+            recurrence_id: Some("2026-11-18T08:00:00".into()),
+            notify_guests: false,
+        },
+        EventDeletion { event_id: mine.clone(), recurrence_id: None, notify_guests: true },
+        EventDeletion { event_id: "gone".into(), recurrence_id: None, notify_guests: false },
+    ];
+    let done = rig.core.delete_events(items).unwrap();
+    assert_eq!(done.failed, 1, "the one that is not there fails alone");
+    assert_eq!(done.undo.len(), 2, "what guests were told about is not kept");
+    assert!(rig.server.event(&plain).is_none() && rig.server.event(&mine).is_none());
+    assert_eq!(rig.server.scheduled_events(), std::slice::from_ref(&mine));
+
+    assert_eq!(rig.core.restore_events(done.undo).unwrap(), 0);
+    let back = rig.server.event(&series).unwrap();
+    assert!(back.get("recurrenceOverrides").is_none_or(|o| o.is_null()), "the occurrence is back: {back}");
+    // The event is made again, with the same uid, under a new id.
+    assert_eq!(rig.server.events().iter().filter(|e| e["uid"] == format!("uid-{plain}")).count(), 1);
 }
 
 // ---- invitations and tasks ---------------------------------------------------------------
