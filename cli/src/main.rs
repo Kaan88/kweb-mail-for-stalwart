@@ -5,6 +5,7 @@ mod admin;
 mod admin_more;
 mod ai;
 mod args;
+mod card;
 mod commands;
 mod crypto;
 mod enterprise;
@@ -25,6 +26,15 @@ use secrets::FileSecrets;
 
 fn main() -> ExitCode {
     let argv: Vec<String> = std::env::args().skip(1).collect();
+    if argv.first().map(String::as_str) == Some("card") {
+        return match card::run(&argv[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("kweb card: {message}");
+                ExitCode::from(1)
+            }
+        };
+    }
     let command = match args::parse(&argv) {
         Ok(command) => command,
         Err(problem) => {

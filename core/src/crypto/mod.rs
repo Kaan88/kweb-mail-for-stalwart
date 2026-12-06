@@ -134,4 +134,6 @@ mod tests;
 #[cfg(test)]
 mod tests_build;
 #[cfg(test)]
+mod tests_chain;
+#[cfg(test)]
 mod tests_decrypt;

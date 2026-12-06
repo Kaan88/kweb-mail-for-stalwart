@@ -11,6 +11,7 @@
 //! PIN change, no reset); a test-only key import lives in the tests.
 
 pub mod pgp;
+pub mod tcp;
 
 use zeroize::Zeroizing;
 
@@ -431,3 +432,6 @@ impl CardKeys for SessionKeys<'_> {
         self.failure.borrow().clone()
     }
 }
+
+#[cfg(test)]
+mod tests;

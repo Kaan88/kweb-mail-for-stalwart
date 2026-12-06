@@ -283,7 +283,10 @@ pub fn read_ocsp(answer: &[u8], cert: &Certificate, issuer: &Certificate, host: 
         0 => (RevocationStatus::Good, None),
         1 => {
             // RevokedInfo: revocationTime GeneralizedTime first.
-            let at = GeneralizedTime::from_der(single.cert_status.value()).ok().map(|t| secs(&t));
+            let at = der::SliceReader::new(single.cert_status.value())
+                .ok()
+                .and_then(|mut r| <GeneralizedTime as der::Decode>::decode(&mut r).ok())
+                .map(|t| secs(&t));
             (RevocationStatus::Revoked, at)
         }
         _ => (RevocationStatus::Unknown, None),

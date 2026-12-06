@@ -55,17 +55,12 @@ pub struct SendCheck {
 }
 
 /// A passphrase typed for one send, and whether to keep it.
+#[derive(Default)]
 pub struct Typed {
     pub passphrase: Option<Zeroizing<String>>,
     pub keep: bool,
     /// A security key presented for this send and its PIN (for a signing key that lives on a card).
     pub card: Option<(std::sync::Arc<dyn super::crypto_card::CardTransport>, Zeroizing<String>)>,
-}
-
-impl Default for Typed {
-    fn default() -> Self {
-        Typed { passphrase: None, keep: false, card: None }
-    }
 }
 
 fn addr(a: &Address) -> Addr {

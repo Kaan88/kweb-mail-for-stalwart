@@ -2069,7 +2069,11 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "kweb-core",
+ "p256",
+ "pgp",
+ "rsa",
  "serde_json",
+ "zeroize",
 ]
 
 [[package]]
