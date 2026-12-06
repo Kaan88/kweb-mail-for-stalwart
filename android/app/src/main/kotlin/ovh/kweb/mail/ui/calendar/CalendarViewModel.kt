@@ -82,6 +82,7 @@ class CalendarViewModel(app: Application, private val session: AccountSession) :
     private val selectionFlow = MutableStateFlow<Set<String>>(emptySet())
     private val deleteFlow = MutableStateFlow<DeleteRequest?>(null)
     private val noticeChannel = Channel<UndoNotice>(Channel.BUFFERED)
+    private val busyFlow = MutableStateFlow(false)
 
     /** A day to scroll to once the answer of the fetch that was started for it is in. */
     private var pendingScroll: LocalDate? = null
@@ -100,6 +101,9 @@ class CalendarViewModel(app: Application, private val session: AccountSession) :
 
     /** The entries chosen (by [CalendarSelectionRules.key]); empty when nothing is. */
     val selection: StateFlow<Set<String>> get() = selectionFlow
+
+    /** An action of the selection bar is running (looking up guests, deleting, moving, ticking). */
+    val busy: StateFlow<Boolean> get() = busyFlow
 
     /** Set while the delete dialog is up. */
     val deleteRequest: StateFlow<DeleteRequest?> get() = deleteFlow
@@ -327,17 +331,41 @@ class CalendarViewModel(app: Application, private val session: AccountSession) :
         selectionFlow.value = emptySet()
     }
 
+    /** Chooses every entry that is loaded (the agenda holds a few weeks, the Tasks view 60 days each way) and says how many. */
     fun selectAll() {
-        selectionFlow.value = CalendarSelectionRules.all(currentEntries(), stateFlow.value.readOnlyIds)
+        val all = CalendarSelectionRules.all(currentEntries(), stateFlow.value.readOnlyIds)
+        selectionFlow.value = all
+        say(getApplication<Application>().resources.getQuantityString(R.plurals.cal_sel_all_said, all.size, all.size))
     }
 
     private fun say(text: String, undo: (() -> Unit)? = null) {
         noticeChannel.trySend(UndoNotice(text, undo))
     }
 
+    private fun plural(id: Int, n: Int): String = getApplication<Application>().resources.getQuantityString(id, n, n)
+
+    /** One line for a whole action: what was done, then what could not be, joined as the user reads them. */
+    private fun report(done: String?, notDone: Int, notDoneRes: Int, undo: (() -> Unit)?) {
+        val text = listOfNotNull(done, if (notDone > 0) plural(notDoneRes, notDone) else null).joinToString(", ")
+        if (text.isNotEmpty()) say(text, undo)
+    }
+
     private fun reloadAll() {
         fetch(refreshing = false)
         if (modeFlow.value == CalendarMode.TASKS) loadTasks(refreshing = false)
+    }
+
+    /** Runs an action of the selection bar once at a time: a second tap, or a dialog, meanwhile is ignored. */
+    private fun exclusive(block: suspend () -> Unit) {
+        if (busyFlow.value || deleteFlow.value != null) return
+        busyFlow.value = true
+        viewModelScope.launch {
+            try {
+                block()
+            } finally {
+                busyFlow.value = false
+            }
+        }
     }
 
     /** Ticks the chosen tasks off, or opens them again when every one is done; Undo puts them back as they were. */
@@ -346,26 +374,25 @@ class CalendarViewModel(app: Application, private val session: AccountSession) :
         if (!CalendarSelectionRules.tasksOnly(chosen)) return
         val done = CalendarSelectionRules.marksDone(chosen)
         val changing = CalendarSelectionRules.toChange(chosen, done)
+        if (busyFlow.value || deleteFlow.value != null) return
         clearSelection()
         if (changing.isEmpty()) return
-        viewModelScope.launch {
+        exclusive {
             val failed = setDoneAll(changing, done)
-            val worked = changing.filter { c -> failed.none { CalendarSelectionRules.key(it) == CalendarSelectionRules.key(c) } }
-            if (failed.isNotEmpty()) messageChannel.send(CalendarMessage.Res(R.string.cal_task_failed))
-            if (worked.isNotEmpty()) {
-                val text = getApplication<Application>().resources.getQuantityString(
-                    if (done) R.plurals.cal_sel_done_said else R.plurals.cal_sel_open_said, worked.size, worked.size,
-                )
-                say(text) { viewModelScope.launch { setDoneAll(worked, !done) } }
-            }
+            val worked = changing.filter { c -> failed.none { it.eventId == c.eventId } }
+            val said = if (worked.isEmpty()) null else plural(if (done) R.plurals.cal_sel_done_said else R.plurals.cal_sel_open_said, worked.size)
+            report(said, failed.size, R.plurals.cal_sel_not_changed, if (worked.isEmpty()) null else ({ viewModelScope.launch { setDoneAll(worked, !done) }; Unit }))
         }
     }
 
-    /** Sets each task's box at once and the server one by one; those the server refused are put back and returned. */
+    /**
+     * Sets each task's box at once and the server one call per event (a series ticked in several occurrences is one call);
+     * the events the server refused are put back and returned.
+     */
     private suspend fun setDoneAll(items: List<Occurrence>, done: Boolean): List<Occurrence> {
         items.forEach { replace(it, done); replaceTask(it, done) }
         val failed = ArrayList<Occurrence>()
-        for (item in items) {
+        for (item in CalendarSelectionRules.distinctEvents(items)) {
             try {
                 withContext(Dispatchers.IO) { session.core.setTaskDone(item.eventId, done) }
             } catch (e: CancellationException) {
@@ -373,45 +400,47 @@ class CalendarViewModel(app: Application, private val session: AccountSession) :
             } catch (e: Exception) {
                 Log.w(Background.TAG, "marking a task failed: ${e.javaClass.simpleName}")
                 failed += item
-                replace(item, !done)
-                replaceTask(item, !done)
+                items.filter { it.eventId == item.eventId }.forEach { replace(it, !done); replaceTask(it, !done) }
             }
         }
         return failed
     }
 
-    /** Moves the due date of the chosen tasks to [date], keeping each one's time of day; Undo puts the old dates back. */
+    /** Moves the due date of the chosen tasks to [date] (as the phone shows it), keeping each one's time of day; Undo puts the old dates back. */
     fun moveSelected(date: LocalDate) {
         val chosen = chosenNow()
         if (!CalendarSelectionRules.moveOffered(chosen)) return
+        if (busyFlow.value || deleteFlow.value != null) return
         clearSelection()
-        viewModelScope.launch {
+        exclusive {
             val moved = ArrayList<Pair<String, String>>()
-            var failed = 0
-            for (task in chosen.distinctBy { it.eventId }) {
+            var notMoved = 0
+            val phone = ZoneId.systemDefault()
+            for (task in CalendarSelectionRules.distinctEvents(chosen)) {
                 try {
                     withContext(Dispatchers.IO) {
                         val core = session.core
                         val detail = core.event(task.eventId, null)
-                        val start = CalendarSelectionRules.movedStart(detail.input.start, date)
-                        if (start != null && start != detail.input.start) {
-                            core.saveEvent(task.eventId, detail.input.copy(start = start))
-                            moved += task.eventId to detail.input.start
+                        val input = detail.input
+                        val start = CalendarSelectionRules.movedStart(input.start, input.timeZone, input.allDay, phone, date)
+                        when {
+                            start == null -> notMoved++
+                            start != input.start -> {
+                                core.moveTaskDue(task.eventId, start)
+                                moved += task.eventId to input.start
+                            }
                         }
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
                     Log.w(Background.TAG, "moving a task failed: ${e.javaClass.simpleName}")
-                    failed++
+                    notMoved++
                 }
             }
             reloadAll()
-            if (failed > 0) messageChannel.send(CalendarMessage.Res(R.string.cal_sel_move_failed))
-            if (moved.isNotEmpty()) {
-                val text = getApplication<Application>().resources.getQuantityString(R.plurals.cal_sel_moved_said, moved.size, moved.size)
-                say(text) { viewModelScope.launch { putBackDates(moved) } }
-            }
+            val said = if (moved.isEmpty()) null else plural(R.plurals.cal_sel_moved_said, moved.size)
+            report(said, notMoved, R.plurals.cal_sel_not_moved, if (moved.isEmpty()) null else ({ viewModelScope.launch { putBackDates(moved) }; Unit }))
         }
     }
 
@@ -421,7 +450,7 @@ class CalendarViewModel(app: Application, private val session: AccountSession) :
             try {
                 withContext(Dispatchers.IO) {
                     val core = session.core
-                    core.saveEvent(id, core.event(id, null).input.copy(start = start))
+                    core.moveTaskDue(id, start)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -431,25 +460,25 @@ class CalendarViewModel(app: Application, private val session: AccountSession) :
             }
         }
         reloadAll()
-        if (failed > 0) messageChannel.send(CalendarMessage.Res(R.string.cal_sel_undo_failed))
+        report(null, failed, R.plurals.cal_sel_not_put_back, null)
     }
 
     /**
-     * Starts a delete of the chosen entries: finds out who is on the ones the user is a participant of, then either goes on or
-     * (a repeating entry, guests to be told, or the setting "Confirm before deleting") sets [deleteRequest] for the dialog.
+     * Starts a delete of the chosen entries: asks the core who is on each event, then either goes on or (a repeating entry,
+     * guests to be told, or the setting "Confirm before deleting") sets [deleteRequest] for the dialog.
      */
     fun requestDelete() {
         val chosen = chosenNow()
-        if (chosen.isEmpty() || deleteFlow.value != null) return
-        viewModelScope.launch {
+        if (chosen.isEmpty()) return
+        exclusive {
             val roles = try {
                 withContext(Dispatchers.IO) { rolesOf(chosen) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.w(Background.TAG, "reading who is invited failed: ${e.javaClass.simpleName}")
-                messageChannel.send(CalendarMessage.Res(R.string.cal_sel_roles_failed))
-                return@launch
+                say(getApplication<Application>().getString(R.string.cal_sel_roles_failed))
+                return@exclusive
             }
             val summary = CalendarSelectionRules.summary(chosen, roles)
             if (CalendarSelectionRules.mustAsk(summary, UiPrefs(getApplication()).confirmDelete)) {
@@ -460,18 +489,11 @@ class CalendarViewModel(app: Application, private val session: AccountSession) :
         }
     }
 
+    /** The core's answer for each event the user is a participant of (one that could not be asked about is left alone). */
     private fun rolesOf(chosen: List<Occurrence>): Map<String, CalendarSelectionRules.Role> {
-        val core = session.core
-        val roles = HashMap<String, CalendarSelectionRules.Role>()
-        for (id in chosen.filter(CalendarSelectionRules::needsRole).map { it.eventId }.distinct()) {
-            val people = core.event(id, null).participants
-            roles[id] = when {
-                people.none { !it.isMe } -> CalendarSelectionRules.Role.ALONE
-                people.any { it.isMe && it.isOrganizer } -> CalendarSelectionRules.Role.ORGANISER
-                else -> CalendarSelectionRules.Role.GUEST
-            }
-        }
-        return roles
+        val ids = CalendarSelectionRules.distinctEvents(chosen.filter(CalendarSelectionRules::needsRole)).map { it.eventId }
+        if (ids.isEmpty()) return emptyMap()
+        return session.core.deleteRoles(ids).associate { it.eventId to CalendarSelectionRules.role(it.role) }
     }
 
     fun dismissDelete() {
@@ -481,47 +503,45 @@ class CalendarViewModel(app: Application, private val session: AccountSession) :
     /** The dialog was answered: delete, a repeating entry in the way [scope] says. */
     fun confirmDelete(scope: CalendarSelectionRules.Scope) {
         val request = deleteFlow.value ?: return
+        if (busyFlow.value) return
         deleteFlow.value = null
-        viewModelScope.launch { runDelete(request.chosen, request.roles, scope) }
+        exclusive { runDelete(request.chosen, request.roles, scope) }
     }
 
     private suspend fun runDelete(chosen: List<Occurrence>, roles: Map<String, CalendarSelectionRules.Role>, scope: CalendarSelectionRules.Scope) {
         val items = CalendarSelectionRules.deletions(chosen, roles, scope)
+        val skipped = CalendarSelectionRules.summary(chosen, roles).unknown
         clearSelection()
         try {
-            val done = withContext(Dispatchers.IO) { session.core.deleteEvents(items) }
+            val done = if (items.isEmpty()) null else withContext(Dispatchers.IO) { session.core.deleteEvents(items) }
             reloadAll()
-            val worked = items.size - done.failed.toInt()
-            if (done.failed > 0u) messageChannel.send(CalendarMessage.Res(R.string.cal_sel_delete_failed))
-            if (worked > 0) {
-                val resources = getApplication<Application>().resources
-                // Entries whose guests were sent a cancellation are not brought back by Undo: say so.
-                val text = if (done.undo.isNotEmpty() && done.undo.size < worked) {
-                    resources.getQuantityString(R.plurals.cal_sel_deleted_partial, worked, worked)
-                } else {
-                    resources.getQuantityString(R.plurals.cal_sel_deleted_said, worked, worked)
-                }
-                if (done.undo.isEmpty()) say(text) else say(text) { viewModelScope.launch { restore(done.undo) } }
+            val deleted = done?.deleted?.toInt() ?: 0
+            val said = when {
+                deleted == 0 -> null
+                done!!.undo.isNotEmpty() && done.undo.size < deleted -> plural(R.plurals.cal_sel_deleted_partial, deleted)
+                else -> plural(R.plurals.cal_sel_deleted_said, deleted)
             }
+            val undo: (() -> Unit)? = done?.undo?.takeIf { it.isNotEmpty() }?.let { snapshots -> { viewModelScope.launch { restore(snapshots) }; Unit } }
+            report(said, (done?.notDone?.toInt() ?: 0) + skipped, R.plurals.cal_sel_not_deleted, undo)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.w(Background.TAG, "deleting entries failed: ${e.javaClass.simpleName}")
-            messageChannel.send(CalendarMessage.Res(R.string.cal_sel_delete_failed))
+            say(plural(R.plurals.cal_sel_not_deleted, items.size))
             reloadAll()
         }
     }
 
     private suspend fun restore(undo: List<String>) {
+        var failed = undo.size
         try {
-            val failed = withContext(Dispatchers.IO) { session.core.restoreEvents(undo) }
-            if (failed > 0u) messageChannel.send(CalendarMessage.Res(R.string.cal_sel_undo_failed))
+            failed = withContext(Dispatchers.IO) { session.core.restoreEvents(undo) }.toInt()
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.w(Background.TAG, "putting entries back failed: ${e.javaClass.simpleName}")
-            messageChannel.send(CalendarMessage.Res(R.string.cal_sel_undo_failed))
         }
         reloadAll()
+        report(null, failed, R.plurals.cal_sel_not_put_back, null)
     }
 }

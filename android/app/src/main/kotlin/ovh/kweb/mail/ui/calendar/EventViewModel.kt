@@ -39,9 +39,25 @@ enum class DeleteScope { ALL, THIS_ONE }
 class EventViewModel(app: Application, private val session: AccountSession, private val eventId: String, val recurrenceId: String?) : AndroidViewModel(app) {
     private val stateFlow = MutableStateFlow(EventState())
     private val leaveChannel = Channel<Unit>(Channel.BUFFERED)
+    private val roleFlow = MutableStateFlow<uniffi.kweb_core.DeleteRole?>(null)
     private var loadJob: Job? = null
 
     val state: StateFlow<EventState> get() = stateFlow
+
+    /** How the user stands to this event when deleting it, as the core says (the same answer the selection's delete acts on). */
+    val deleteRole: StateFlow<uniffi.kweb_core.DeleteRole?> get() = roleFlow
+
+    fun loadDeleteRole() {
+        viewModelScope.launch {
+            try {
+                roleFlow.value = withContext(Dispatchers.IO) { session.core.deleteRoles(listOf(eventId)).firstOrNull()?.role }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(Background.TAG, "reading who is invited failed: ${e.javaClass.simpleName}")
+            }
+        }
+    }
 
     /** Sent once the entry is gone: the screen goes back. */
     val left: Flow<Unit> get() = leaveChannel.receiveAsFlow()

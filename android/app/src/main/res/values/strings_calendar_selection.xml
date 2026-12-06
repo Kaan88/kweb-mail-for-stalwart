@@ -31,8 +31,8 @@
         <item quantity="other">%d entries deleted</item>
     </plurals>
     <plurals name="cal_sel_deleted_partial">
-        <item quantity="one">%d entry deleted. Undo does not bring back the ones guests were told about.</item>
-        <item quantity="other">%d entries deleted. Undo does not bring back the ones guests were told about.</item>
+        <item quantity="one">%d entry deleted (Undo does not bring back the ones guests were told about)</item>
+        <item quantity="other">%d entries deleted (Undo does not bring back the ones guests were told about)</item>
     </plurals>
     <plurals name="cal_sel_done_said">
         <item quantity="one">%d task done</item>
@@ -46,8 +46,25 @@
         <item quantity="one">%d task moved</item>
         <item quantity="other">%d tasks moved</item>
     </plurals>
-    <string name="cal_sel_delete_failed">Some entries could not be deleted.</string>
-    <string name="cal_sel_move_failed">Some tasks could not be moved.</string>
-    <string name="cal_sel_undo_failed">Some entries could not be put back.</string>
+    <plurals name="cal_sel_not_deleted">
+        <item quantity="one">%d could not be deleted</item>
+        <item quantity="other">%d could not be deleted</item>
+    </plurals>
+    <plurals name="cal_sel_not_changed">
+        <item quantity="one">%d could not be changed</item>
+        <item quantity="other">%d could not be changed</item>
+    </plurals>
+    <plurals name="cal_sel_not_moved">
+        <item quantity="one">%d not moved</item>
+        <item quantity="other">%d not moved</item>
+    </plurals>
+    <plurals name="cal_sel_not_put_back">
+        <item quantity="one">%d could not be put back</item>
+        <item quantity="other">%d could not be put back</item>
+    </plurals>
+    <plurals name="cal_sel_all_said">
+        <item quantity="one">%d loaded entry chosen</item>
+        <item quantity="other">%d loaded entries chosen</item>
+    </plurals>
     <string name="cal_sel_roles_failed">Could not check who is invited. Try again.</string>
 </resources>

@@ -1,6 +1,10 @@
 package ovh.kweb.mail.ui.calendar
 
 import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import uniffi.kweb_core.DeleteRole
 import uniffi.kweb_core.EventDeletion
 import uniffi.kweb_core.Occurrence
 
@@ -50,11 +54,23 @@ object CalendarSelectionRules {
      */
     fun moveOffered(chosen: List<Occurrence>): Boolean = tasksOnly(chosen) && chosen.none { it.isRecurring }
 
-    /** The due date-time [start] ("2026-11-18T17:00:00") on [date], at the same time of day; blank when it has no date. */
-    fun movedStart(start: String, date: LocalDate): String? {
+    /**
+     * The due date-time [start] ("2026-11-18T17:00:00", local to [timeZone]) on [date] as the phone's [phone] zone shows it,
+     * at the same time of day there: the time is converted to the phone's zone, its date set, and converted back. A floating
+     * time (no zone) and an all-day entry only get the new date. Null when it has no date to move.
+     */
+    fun movedStart(start: String, timeZone: String?, allDay: Boolean, phone: ZoneId, date: LocalDate): String? {
         val time = start.substringAfter('T', "").ifBlank { return null }
-        return "${date}T$time"
+        val parsed = runCatching { LocalDateTime.parse(start) }.getOrNull() ?: return null
+        val zone = timeZone?.let { runCatching { ZoneId.of(it) }.getOrNull() }
+        if (zone == null || allDay) return "${date}T$time"
+        val shown = parsed.atZone(zone).withZoneSameInstant(phone).toLocalTime()
+        val moved = LocalDateTime.of(date, shown).atZone(phone).withZoneSameInstant(zone).toLocalDateTime()
+        return moved.format(DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss"))
     }
+
+    /** One entry of each event: a series chosen several times is one event. */
+    fun distinctEvents(items: List<Occurrence>): List<Occurrence> = items.distinctBy { it.eventId }
 
     /** How the user stands to an entry, as far as deleting goes. */
     enum class Role {
@@ -66,6 +82,17 @@ object CalendarSelectionRules {
 
         /** Invited by someone else: deleting takes it off the user's own calendar only. */
         GUEST,
+
+        /** The server could not say: the entry is left alone. */
+        UNKNOWN,
+    }
+
+    /** The core's answer as the dialog's role. */
+    fun role(answer: DeleteRole): Role = when (answer) {
+        DeleteRole.ALONE -> Role.ALONE
+        DeleteRole.ORGANISER -> Role.ORGANISER
+        DeleteRole.GUEST -> Role.GUEST
+        DeleteRole.UNKNOWN -> Role.UNKNOWN
     }
 
     /** Whether the core must be asked who is on an entry: only an entry the user is a participant of can have guests. */
@@ -74,25 +101,31 @@ object CalendarSelectionRules {
     /** Which part of a repeating entry goes. */
     enum class Scope { THIS_ONE, ALL }
 
-    /** What the delete dialog says, counted over the chosen entries (repeats counted once per series). */
+    /** What the delete dialog says, counted over the chosen entries (a series chosen several times counts once). */
     data class Summary(
         val total: Int,
-        /** Entries that repeat: the scope question. */
+        /** Series among them: the scope question. */
         val repeating: Int,
-        /** Entries whose guests are told. */
+        /** Events whose guests are told. */
         val organiser: Int,
-        /** Entries the user is only a guest of. */
+        /** Events the user is only a guest of. */
         val guest: Int,
         val tasks: Int,
+        /** Events whose guests the server could not be asked about: they are left alone. */
+        val unknown: Int = 0,
     )
 
-    fun summary(chosen: List<Occurrence>, roles: Map<String, Role>): Summary = Summary(
-        total = chosen.size,
-        repeating = chosen.count { it.isRecurring },
-        organiser = chosen.count { roles[it.eventId] == Role.ORGANISER },
-        guest = chosen.count { roles[it.eventId] == Role.GUEST },
-        tasks = chosen.count { it.isTask },
-    )
+    fun summary(chosen: List<Occurrence>, roles: Map<String, Role>): Summary {
+        val events = distinctEvents(chosen)
+        return Summary(
+            total = events.size,
+            repeating = events.count { it.isRecurring },
+            organiser = events.count { roles[it.eventId] == Role.ORGANISER },
+            guest = events.count { roles[it.eventId] == Role.GUEST },
+            tasks = events.count { it.isTask },
+            unknown = events.count { roles[it.eventId] == Role.UNKNOWN },
+        )
+    }
 
     /** Asks at all: a repeating entry needs its scope, guests are told, or the user asked to be asked. */
     fun mustAsk(summary: Summary, confirmSetting: Boolean): Boolean =
@@ -105,6 +138,8 @@ object CalendarSelectionRules {
     fun deletions(chosen: List<Occurrence>, roles: Map<String, Role>, scope: Scope): List<EventDeletion> {
         val out = LinkedHashMap<String, EventDeletion>()
         for (entry in chosen) {
+            // An entry whose guests could not be looked up is not touched: it might tell people.
+            if (roles[entry.eventId] == Role.UNKNOWN) continue
             val notify = roles[entry.eventId] == Role.ORGANISER
             val one = entry.isRecurring && scope == Scope.THIS_ONE && entry.recurrenceId != null
             val id = if (one) "${entry.eventId}/${entry.recurrenceId}" else entry.eventId

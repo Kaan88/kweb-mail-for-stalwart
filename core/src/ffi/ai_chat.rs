@@ -241,7 +241,8 @@ impl Writer for CoreWriter<'_> {
 
     fn delete_event(&self, id: &str) -> Result<()> {
         self.check()?;
-        self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move { conn.delete_event(id, None).await })?;
+        self.core
+            .with_connection_within(Some(TOOL_BUDGET), |conn| async move { conn.delete_event_silently(id).await })?;
         self.core.store.agenda_forget_event(self.check()?, id)
     }
 

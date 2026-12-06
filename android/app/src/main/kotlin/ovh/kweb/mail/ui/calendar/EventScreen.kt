@@ -83,6 +83,8 @@ fun EventScreen(eventId: String, recurrenceId: String?, onBack: () -> Unit, onEd
     val state by vm.state.collectAsStateWithLifecycle()
     val detail = state.detail
     var asking by remember { mutableStateOf(false) }
+    val role by vm.deleteRole.collectAsStateWithLifecycle()
+    LaunchedEffect(asking) { if (asking) vm.loadDeleteRole() }
 
     LaunchedEffect(vm) { vm.load() }
     LaunchedEffect(vm) { vm.left.collect { onBack() } }
@@ -139,7 +141,8 @@ fun EventScreen(eventId: String, recurrenceId: String?, onBack: () -> Unit, onEd
         DeleteDialog(
             ask = EventRules.deleteAsk(detail.input.repeat != null || detail.hasComplexRepeat, recurrenceId),
             isTask = detail.input.isTask,
-            guestsTold = detail.participants.any { it.isMe && it.isOrganizer } && detail.participants.any { !it.isMe },
+            guestsTold = role?.let { it == uniffi.kweb_core.DeleteRole.ORGANISER }
+                ?: (detail.participants.any { it.isMe && it.isOrganizer } && detail.participants.any { !it.isMe }),
             onDelete = { scope ->
                 asking = false
                 vm.delete(scope)

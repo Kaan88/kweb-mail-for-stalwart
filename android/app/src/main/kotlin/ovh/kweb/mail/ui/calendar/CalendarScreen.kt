@@ -110,11 +110,14 @@ fun CalendarScreen(
     val tasks by vm.tasks.collectAsStateWithLifecycle()
     val selection by vm.selection.collectAsStateWithLifecycle()
     val deleteRequest by vm.deleteRequest.collectAsStateWithLifecycle()
+    val busy by vm.busy.collectAsStateWithLifecycle()
     val selecting = selection.isNotEmpty()
     val shownEntries = if (mode == CalendarMode.TASKS) tasks.entries else state.entries
     val chosen = remember(shownEntries, selection) { CalendarSelectionRules.chosen(shownEntries, selection) }
     var moving by rememberSaveable { mutableStateOf(false) }
     androidx.activity.compose.BackHandler(enabled = selecting) { vm.clearSelection() }
+    // A question about the chosen entries goes when nothing is chosen any more.
+    LaunchedEffect(selecting) { if (!selecting) moving = false }
     val found by attention.state.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     val resources = LocalResources.current
@@ -238,6 +241,7 @@ fun CalendarScreen(
                             marksDone = CalendarSelectionRules.marksDone(chosen),
                             moveOffered = CalendarSelectionRules.moveOffered(chosen),
                             allSelected = CalendarSelectionRules.allSelected(shownEntries, selection, state.readOnlyIds),
+                            busy = busy,
                             onClose = vm::clearSelection,
                             onDone = vm::markSelectedDone,
                             onMove = { moving = true },
@@ -315,6 +319,7 @@ fun CalendarScreen(
                     onOpen = { onOpenEvent(it.eventId, it.recurrenceId) },
                     onToggle = vm::setTaskDone,
                     selection = selection,
+                    readOnly = state.readOnlyIds,
                     onSelect = vm::toggleSelect,
                     onRefresh = { vm.loadTasks(refreshing = true) },
                     modifier = Modifier.weight(1f).fillMaxWidth(),
@@ -377,7 +382,7 @@ fun CalendarScreen(
                                         if (selecting) vm.toggleSelect(row.occurrence) else onOpenEvent(row.occurrence.eventId, row.occurrence.recurrenceId)
                                     },
                                     onToggleDone = if (selecting) null else { done -> vm.setTaskDone(row.occurrence, done) },
-                                    onLongClick = { vm.toggleSelect(row.occurrence) },
+                                    onLongClick = if (CalendarSelectionRules.selectable(row.occurrence, state.readOnlyIds)) ({ vm.toggleSelect(row.occurrence) }) else null,
                                     selected = CalendarSelectionRules.key(row.occurrence) in selection,
                                 )
                             }

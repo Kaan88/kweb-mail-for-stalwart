@@ -460,13 +460,38 @@ pub struct EventDeletion {
     pub notify_guests: bool,
 }
 
-/// What a batch delete did.
+/// What a batch delete did. It stops at the first entry it could not delete: what was done stays done and has its
+/// snapshot, the rest was not tried.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct DeletedEvents {
     /// What puts back each entry that was deleted without telling guests (opaque; for `restore_events`).
     pub undo: Vec<String>,
-    /// How many entries could not be deleted.
-    pub failed: u32,
+    /// How many entries are deleted (one already gone counts).
+    pub deleted: u32,
+    /// The event ids of the entries that are deleted.
+    pub deleted_ids: Vec<String>,
+    /// How many entries are not deleted: the one that failed and those after it.
+    pub not_done: u32,
+}
+
+/// How the user stands to an event when deleting it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum DeleteRole {
+    /// Nobody else is on it.
+    Alone,
+    /// The user organises it and others are invited: deleting it tells them.
+    Organiser,
+    /// Invited by someone else: deleting takes it off the user's own calendar only.
+    Guest,
+    /// The server could not say.
+    Unknown,
+}
+
+/// The role of one event, for the delete questions.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct EventRole {
+    pub event_id: String,
+    pub role: DeleteRole,
 }
 
 /// An event or task in full, for its own screen and for editing; for one occurrence of a

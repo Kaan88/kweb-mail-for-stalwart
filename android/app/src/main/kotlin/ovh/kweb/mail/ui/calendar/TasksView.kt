@@ -52,6 +52,7 @@ fun TasksBody(
     onOpen: (Occurrence) -> Unit,
     onToggle: (Occurrence, Boolean) -> Unit,
     selection: Set<String> = emptySet(),
+    readOnly: Set<String> = emptySet(),
     onSelect: (Occurrence) -> Unit = {},
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
@@ -93,7 +94,7 @@ fun TasksBody(
                             shape = Groups.shape(index, section.items.size),
                             onOpen = { if (selection.isNotEmpty()) onSelect(entry) else onOpen(entry) },
                             onToggle = if (selection.isNotEmpty()) null else { done -> onToggle(entry, done) },
-                            onLongClick = { onSelect(entry) },
+                            onLongClick = if (CalendarSelectionRules.selectable(entry, readOnly)) ({ onSelect(entry) }) else null,
                             selected = CalendarSelectionRules.key(entry) in selection,
                             modifier = Modifier.padding(bottom = 2.dp),
                         )
@@ -131,7 +132,7 @@ private fun TaskRow(
     shape: Shape,
     onOpen: () -> Unit,
     onToggle: ((Boolean) -> Unit)?,
-    onLongClick: () -> Unit,
+    onLongClick: (() -> Unit)?,
     selected: Boolean,
     modifier: Modifier = Modifier,
 ) {
@@ -144,11 +145,13 @@ private fun TaskRow(
             .background(if (selected) colors.secondaryContainer else colors.surfaceContainerLow)
             .combinedClickable(
                 onClick = onOpen,
-                onLongClick = {
-                    haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
-                    onLongClick()
+                onLongClick = onLongClick?.let { act ->
+                    {
+                        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                        act()
+                    }
                 },
-                onLongClickLabel = stringResource(R.string.selection_select),
+                onLongClickLabel = if (onLongClick != null) stringResource(R.string.selection_select) else null,
             )
             .semantics { this.selected = selected }
             .padding(start = 6.dp, end = 16.dp, top = 4.dp, bottom = 4.dp),

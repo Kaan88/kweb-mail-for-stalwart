@@ -209,9 +209,9 @@ impl Connection {
         Ok(id.to_string())
     }
 
-    /// Deletes an event or task, or one occurrence of a repeating event.
+    /// Deletes an event or task, or one occurrence of a repeating event. The guests are told (a cancellation) when
+    /// the user organises it and has guests; the server sends nothing otherwise.
     pub async fn delete_event(&self, id: &str, recurrence_id: Option<&str>) -> Result<()> {
-        // An event the user organises and has guests on: the server tells them (a cancellation).
         let account = self.calendar_account_id();
         // One that is already gone is as good as deleted: nothing to tell.
         let notify = match self.event_get_in(&account, id).await {
@@ -222,11 +222,16 @@ impl Connection {
         self.delete_event_notifying(&account, id, recurrence_id, notify).await
     }
 
+    /// Like [`Connection::delete_event`], in the calendars of the account `account`, and nobody is told.
     pub(super) async fn delete_event_in(&self, account: &str, id: &str, recurrence_id: Option<&str>) -> Result<()> {
         self.delete_event_notifying(account, id, recurrence_id, false).await
     }
 
-    /// Like [`Connection::delete_event`], in the calendars of the account `account` (nobody is told).
+    /// Deletes an event of the user's own, telling nobody: the Undo of an entry the assistant made.
+    pub async fn delete_event_silently(&self, id: &str) -> Result<()> {
+        self.delete_event_in(&self.calendar_account_id(), id, None).await
+    }
+
     async fn delete_event_notifying(
         &self,
         account: &str,
@@ -249,6 +254,11 @@ impl Connection {
     pub async fn respond_to_event(&self, id: &str, status: &str) -> Result<()> {
         let me = self.my_addresses().await?;
         self.change(&self.calendar_account_id(), id, true, |event| jscal::respond_patch(event, &me, status)).await
+    }
+
+    /// Moves a task to the due time `due`, keeping the span to its start when it has one.
+    pub async fn move_task_due(&self, id: &str, due: &str) -> Result<()> {
+        self.change(&self.calendar_account_id(), id, false, |event| jscal::move_due_patch(event, due)).await
     }
 
     pub async fn set_task_done(&self, id: &str, done: bool) -> Result<()> {

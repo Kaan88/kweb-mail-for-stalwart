@@ -55,6 +55,7 @@ internal fun CalendarSelectionBar(
     marksDone: Boolean,
     moveOffered: Boolean,
     allSelected: Boolean,
+    busy: Boolean,
     onClose: () -> Unit,
     onDone: () -> Unit,
     onMove: () -> Unit,
@@ -69,6 +70,8 @@ internal fun CalendarSelectionBar(
         color = colors.secondaryContainer,
         contentColor = colors.onSecondaryContainer,
     ) {
+        Box {
+        if (busy) androidx.compose.material3.LinearProgressIndicator(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 28.dp))
         Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onClose) {
                 Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.selection_close))
@@ -81,7 +84,7 @@ internal fun CalendarSelectionBar(
                 maxLines = 1,
             )
             if (tasksOnly) {
-                IconButton(onClick = onDone) {
+                IconButton(onClick = onDone, enabled = !busy) {
                     Icon(
                         Icons.Filled.Check,
                         contentDescription = stringResource(if (marksDone) R.string.cal_task_mark_done_button else R.string.cal_task_mark_open),
@@ -89,11 +92,11 @@ internal fun CalendarSelectionBar(
                 }
             }
             if (moveOffered) {
-                IconButton(onClick = onMove) {
+                IconButton(onClick = onMove, enabled = !busy) {
                     Icon(painterResource(R.drawable.ic_calendar), contentDescription = stringResource(R.string.cal_sel_move_date))
                 }
             }
-            IconButton(onClick = onDelete) {
+            IconButton(onClick = onDelete, enabled = !busy) {
                 Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.cal_delete))
             }
             if (!allSelected) {
@@ -114,6 +117,7 @@ internal fun CalendarSelectionBar(
                     }
                 }
             }
+        }
         }
     }
 }
@@ -196,5 +200,5 @@ internal fun MoveDateDialog(today: LocalDate, onPick: (LocalDate) -> Unit, onDis
     }
 }
 
-/** The border and the check of a chosen entry's card. */
+/** The border of a chosen entry's card. */
 internal fun selectedBorder(colors: androidx.compose.material3.ColorScheme): BorderStroke = BorderStroke(2.dp, colors.primary)

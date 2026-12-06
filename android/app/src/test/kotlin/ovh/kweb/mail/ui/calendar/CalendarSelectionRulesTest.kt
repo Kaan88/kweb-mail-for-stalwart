@@ -63,9 +63,20 @@ class CalendarSelectionRulesTest {
 
     @Test fun aMovedDateKeepsTheTimeOfDay() {
         val day = LocalDate.of(2026, 12, 9)
-        assertEquals("2026-12-09T17:30:00", CalendarSelectionRules.movedStart("2026-11-18T17:30:00", day))
-        assertEquals("2026-12-09T00:00:00", CalendarSelectionRules.movedStart("2026-11-18T00:00:00", day))
-        assertNull(CalendarSelectionRules.movedStart("", day))
+        val phone = java.time.ZoneId.of("Europe/Istanbul")
+        // Floating and all-day entries only get the date; a zone the phone shares changes nothing else.
+        assertEquals("2026-12-09T17:30:00", CalendarSelectionRules.movedStart("2026-11-18T17:30:00", null, false, phone, day))
+        assertEquals("2026-12-09T00:00:00", CalendarSelectionRules.movedStart("2026-11-18T00:00:00", "Europe/Istanbul", true, phone, day))
+        assertEquals("2026-12-09T17:30:00", CalendarSelectionRules.movedStart("2026-11-18T17:30:00", "Europe/Istanbul", false, phone, day))
+        assertNull(CalendarSelectionRules.movedStart("", null, false, phone, day))
+    }
+
+    @Test fun aTaskInAnotherZoneKeepsItsTimeOnThePhone() {
+        // 23:30 in Los Angeles is 10:30 the next day on the phone (UTC+3): moving it to the 9th puts it at 10:30 on the 9th
+        // there, which is 23:30 on the 8th in Los Angeles.
+        val phone = java.time.ZoneId.of("Europe/Istanbul")
+        val day = LocalDate.of(2026, 12, 9)
+        assertEquals("2026-12-08T23:30:00", CalendarSelectionRules.movedStart("2026-11-18T23:30:00", "America/Los_Angeles", false, phone, day))
     }
 
     @Test fun theSummaryCountsWhatTheDialogSays() {
@@ -78,7 +89,7 @@ class CalendarSelectionRulesTest {
         )
         val roles = mapOf("mine" to Role.ORGANISER, "theirs" to Role.GUEST)
         val s = CalendarSelectionRules.summary(chosen, roles)
-        assertEquals(CalendarSelectionRules.Summary(total = 5, repeating = 1, organiser = 1, guest = 1, tasks = 1), s)
+        assertEquals(CalendarSelectionRules.Summary(total = 5, repeating = 1, organiser = 1, guest = 1, tasks = 1, unknown = 0), s)
         assertTrue(CalendarSelectionRules.mustAsk(s, confirmSetting = false))
         // Plain entries are asked about only when the setting says so.
         val plain = CalendarSelectionRules.summary(listOf(entry("a"), entry("b", task = true)), emptyMap())
@@ -115,6 +126,21 @@ class CalendarSelectionRulesTest {
             ),
             CalendarSelectionRules.deletions(chosen, emptyMap(), Scope.THIS_ONE),
         )
+    }
+
+    @Test fun aSeriesChosenSeveralTimesIsCountedOnce() {
+        val one = entry("s", recurrence = "2026-12-01T09:00:00", repeats = true, status = "accepted", at = 1)
+        val two = entry("s", recurrence = "2026-12-02T09:00:00", repeats = true, status = "accepted", at = 2)
+        val s = CalendarSelectionRules.summary(listOf(one, two), mapOf("s" to Role.ORGANISER))
+        assertEquals(listOf(1, 1, 1, 0), listOf(s.total, s.repeating, s.organiser, s.tasks))
+        assertEquals(1, CalendarSelectionRules.distinctEvents(listOf(one, two)).size)
+    }
+
+    @Test fun anEntryWhoseGuestsCouldNotBeLookedUpIsLeftAlone() {
+        val chosen = listOf(entry("ok"), entry("unsure", status = "accepted"))
+        val roles = mapOf("unsure" to Role.UNKNOWN)
+        assertEquals(listOf(EventDeletion("ok", null, false)), CalendarSelectionRules.deletions(chosen, roles, Scope.ALL))
+        assertEquals(1, CalendarSelectionRules.summary(chosen, roles).unknown)
     }
 
     @Test fun onlyAParticipantNeedsItsGuestsLookedUp() {
