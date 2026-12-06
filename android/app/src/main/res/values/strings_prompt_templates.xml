@@ -6,7 +6,9 @@
     <string name="prompt_templates_manage">Manage</string>
     <string name="prompt_templates_empty">No templates yet. Save a prompt below, or what you have typed, as a template.</string>
     <string name="prompt_templates_save_input">Save what I typed as a template</string>
-    <string name="prompt_templates_save_as">Save as template</string>
+    <string name="prompt_templates_save_as_named">Save as template: %1$s</string>
+    <string name="prompt_templates_put">Put in the message field</string>
+    <string name="prompt_templates_clipped">This text was longer than %1$d characters and has been cut.</string>
     <string name="prompt_templates_count">%1$d / %2$d</string>
     <string name="prompt_templates_note">Prompt templates are plain text, kept on this phone for this account only. Picking one puts its text in the chat field to edit; nothing is sent. Resetting the assistant keeps them; signing out of the account removes them.</string>
 </resources>

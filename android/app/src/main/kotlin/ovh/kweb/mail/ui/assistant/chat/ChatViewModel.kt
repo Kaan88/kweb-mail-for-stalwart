@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -39,6 +40,7 @@ import uniffi.kweb_core.AiChatSummary
 import uniffi.kweb_core.AiChatListener
 import uniffi.kweb_core.AiLink
 import uniffi.kweb_core.AiStep
+import ovh.kweb.mail.ui.settings.templateWriteLock
 import uniffi.kweb_core.ComposeTemplate
 import uniffi.kweb_core.ConnectionStatus
 import uniffi.kweb_core.DraftKind
@@ -49,6 +51,9 @@ sealed interface ChatEvent {
 
     /** A reply draft the user asked for is ready: it opens in the composer. Nothing is sent. */
     data class OpenDraft(val draftId: String) : ChatEvent
+
+    /** A prompt was saved as a template: a short confirmation. */
+    data object TemplateSaved : ChatEvent
 }
 
 /**
@@ -204,22 +209,32 @@ class ChatViewModel(app: Application, private val session: AccountSession) : And
         templateErrorFlow.value = null
     }
 
-    /** Adds [template] (named by the user) at the end of the saved prompt templates. [done] gets whether it was kept. */
+    /**
+     * Adds [template] (named by the user) at the end of the core's saved prompt templates (read, change, write, one at a
+     * time with every other template write). [done] gets whether it was kept.
+     */
     fun saveAsTemplate(template: ComposeTemplate, done: (Boolean) -> Unit) {
         viewModelScope.launch {
-            try {
-                val now = withContext(Dispatchers.IO) { session.core.aiPromptTemplates() }
-                val next = PromptTemplateRules.appended(now, template)
-                withContext(Dispatchers.IO) { session.core.saveAiPromptTemplates(next) }
-                templateErrorFlow.value = null
-                done(true)
+            val kept = try {
+                templateWriteLock.withLock {
+                    withContext(Dispatchers.IO) {
+                        val now = session.core.aiPromptTemplates()
+                        session.core.saveAiPromptTemplates(PromptTemplateRules.appended(now, template))
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 // The core's own words (a repeated name, too many); never the template's text.
-                templateErrorFlow.value = (e as? uniffi.kweb_core.Exception)?.message ?: e.javaClass.simpleName
-                done(false)
+                templateErrorFlow.value = (e as? uniffi.kweb_core.Exception)?.message ?: getApplication<Application>().getString(R.string.templates_failed)
+                null
             }
+            if (kept != null) {
+                templatesFlow.value = kept
+                templateErrorFlow.value = null
+                eventChannel.trySend(ChatEvent.TemplateSaved)
+            }
+            done(kept != null)
         }
     }
 

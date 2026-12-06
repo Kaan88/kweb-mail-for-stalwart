@@ -25,10 +25,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ovh.kweb.mail.R
+import ovh.kweb.mail.ui.settings.TemplateEdits
 import uniffi.kweb_core.AiChatSummary
 import uniffi.kweb_core.ComposeTemplate
 
@@ -107,6 +111,7 @@ fun PromptsSheet(
     prompts: List<String>?,
     templates: List<ComposeTemplate>?,
     input: String,
+    canAdd: Boolean,
     onPick: (String) -> Unit,
     onSaveAsTemplate: (String) -> Unit,
     onManage: () -> Unit,
@@ -118,14 +123,22 @@ fun PromptsSheet(
                 Text(
                     stringResource(R.string.prompt_templates_title),
                     style = MaterialTheme.typography.titleLarge,
-                    modifier = Modifier.weight(1f).padding(vertical = 8.dp),
+                    modifier = Modifier.weight(1f).padding(vertical = 8.dp).semantics { heading() },
                 )
                 TextButton(onClick = onManage) { Text(stringResource(R.string.prompt_templates_manage)) }
             }
             if (PromptTemplateRules.canSaveInput(input)) {
-                TextButton(onClick = { onSaveAsTemplate(input) }, modifier = Modifier.padding(horizontal = 12.dp)) {
+                TextButton(onClick = { onSaveAsTemplate(input) }, enabled = canAdd, modifier = Modifier.padding(horizontal = 12.dp)) {
                     Text(stringResource(R.string.prompt_templates_save_input))
                 }
+            }
+            if (!canAdd) {
+                Text(
+                    stringResource(R.string.templates_full, PromptTemplateRules.COUNT_MAX),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.padding(horizontal = 24.dp),
+                )
             }
             LazyColumn(Modifier.heightIn(max = 480.dp)) {
                 when {
@@ -138,7 +151,12 @@ fun PromptsSheet(
                         )
                     }
                     else -> items(templates, key = { "t" + it.id }) { template ->
-                        Column(Modifier.fillMaxWidth().clickable { onPick(template.text) }.padding(horizontal = 24.dp, vertical = 10.dp)) {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .clickable(onClickLabel = stringResource(R.string.prompt_templates_put), role = Role.Button) { onPick(template.text) }
+                                .padding(horizontal = 24.dp, vertical = 10.dp),
+                        ) {
                             Text(template.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
                             Text(
                                 template.text,
@@ -155,7 +173,7 @@ fun PromptsSheet(
                         stringResource(R.string.chat_prompts_title),
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 4.dp),
+                        modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 4.dp).semantics { heading() },
                     )
                 }
                 when {
@@ -168,7 +186,10 @@ fun PromptsSheet(
                         )
                     }
                     else -> items(prompts, key = { "p" + it }) { prompt ->
-                        Row(Modifier.fillMaxWidth().clickable { onPick(prompt) }.padding(start = 24.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            Modifier.fillMaxWidth().clickable(onClickLabel = stringResource(R.string.prompt_templates_put), role = Role.Button) { onPick(prompt) }.padding(start = 24.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                             Text(
                                 prompt,
                                 maxLines = 3,
@@ -176,8 +197,11 @@ fun PromptsSheet(
                                 style = MaterialTheme.typography.bodyLarge,
                                 modifier = Modifier.weight(1f).padding(vertical = 12.dp),
                             )
-                            IconButton(onClick = { onSaveAsTemplate(prompt) }) {
-                                Icon(painterResource(R.drawable.ic_article), contentDescription = stringResource(R.string.prompt_templates_save_as))
+                            IconButton(onClick = { onSaveAsTemplate(prompt) }, enabled = canAdd) {
+                                Icon(
+                                    painterResource(R.drawable.ic_bookmark_add),
+                                    contentDescription = stringResource(R.string.prompt_templates_save_as_named, TemplateEdits.cut(prompt, 30)),
+                                )
                             }
                         }
                     }

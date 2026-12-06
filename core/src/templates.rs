@@ -205,6 +205,9 @@ mod tests {
     fn the_assistant_reset_keeps_prompt_templates_and_sign_out_removes_them() {
         let st = store();
         save_prompts(&st, "a", vec![t("", "Keep", "me")]).unwrap();
+        // What `Core::ai_reset_settings` does to the store: the assistant's reset, then the kept chats.
+        let secrets = crate::secrets::MemorySecrets::default();
+        crate::assistant::reset(&st, &secrets, "a").unwrap();
         st.chat_delete_all("a").unwrap();
         assert_eq!(load_prompts(&st, "a").unwrap().len(), 1);
         st.delete_account("a").unwrap();

@@ -86,6 +86,7 @@ fun ChatScreen(
     val vm: ChatViewModel = viewModel()
     val state by vm.state.collectAsStateWithLifecycle()
     val resources = LocalResources.current
+    val context = androidx.compose.ui.platform.LocalContext.current
     val words = rememberChatWords()
     val listState = rememberLazyListState()
     var menuOpen by remember { mutableStateOf(false) }
@@ -112,6 +113,7 @@ fun ChatScreen(
             when (event) {
                 is ChatEvent.OpenThread -> onOpenThread(event.threadId, event.messageId)
                 is ChatEvent.OpenDraft -> onOpenDraft(event.draftId)
+                is ChatEvent.TemplateSaved -> android.widget.Toast.makeText(context, R.string.templates_saved, android.widget.Toast.LENGTH_SHORT).show()
             }
         }
     }
@@ -179,7 +181,8 @@ fun ChatScreen(
             templates = promptTemplates,
             input = vm.input,
             onPick = { text -> promptsOpen = false; vm.pickPrompt(text) },
-            onSaveAsTemplate = { text -> savingText = text },
+            canAdd = (promptTemplates?.size ?: 0) < PromptTemplateRules.COUNT_MAX,
+            onSaveAsTemplate = { text -> vm.clearTemplateError(); savingText = text },
             onManage = { promptsOpen = false; onOpenPromptTemplates() },
             onDismiss = { promptsOpen = false },
         )
@@ -189,6 +192,9 @@ fun ChatScreen(
             initial = uniffi.kweb_core.ComposeTemplate("", PromptTemplateRules.suggestedName(text), PromptTemplateRules.clipped(text)),
             error = templateError,
             textMax = PromptTemplateRules.TEXT_MAX,
+            wasCut = PromptTemplateRules.wouldBeCut(text),
+            full = !PromptTemplateRules.canAdd(promptTemplates?.size ?: 0),
+            countMax = PromptTemplateRules.COUNT_MAX,
             onSave = { t -> vm.saveAsTemplate(t) { kept -> if (kept) savingText = null } },
             onDelete = null,
             onDismiss = { vm.clearTemplateError(); savingText = null },

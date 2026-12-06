@@ -18,4 +18,6 @@
     <string name="templates_save_selection">Save selection as template</string>
     <string name="templates_loading">The templates are still loading. Try again in a moment.</string>
     <string name="templates_saved">Template saved</string>
+    <string name="templates_full">The list is full (%1$d templates). Delete one first.</string>
+    <string name="templates_failed">The templates could not be saved.</string>
 </resources>
