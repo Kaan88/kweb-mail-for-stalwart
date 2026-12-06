@@ -113,4 +113,35 @@ class HomeRulesTest {
         assertEquals("XLSX", extensionOf("Budget 2027.xlsx"))
         assertEquals("FILE", extensionOf("README"))
     }
+
+    @Test fun theTileSaysInboxOnlyWhenItCoversOnlyTheInbox() {
+        val inbox = box("i", "inbox")
+        assertTrue(HomeRules.coversOnlyInbox(listOf(inbox)))
+        assertFalse(HomeRules.coversOnlyInbox(listOf(inbox, box("w"))))
+        assertFalse(HomeRules.coversOnlyInbox(listOf(box("w"))))
+    }
+
+    @Test fun theTileOpensTheFolderOfTheNewestUnreadMail() {
+        val inbox = box("i", "inbox")
+        val work = box("w")
+        fun inFolder(id: String, folder: String, at: Long, unread: Boolean = true) = mail(id, at, unread).copy(mailboxIds = listOf(folder))
+        val covered = listOf(inbox, work)
+        assertEquals("w", HomeRules.unreadFolder(covered, listOf(inFolder("1", "i", 10), inFolder("2", "w", 20))))
+        // The Inbox is null (the list's own default); an unread mail older than a read one does not count; nothing unread is the Inbox.
+        assertNull(HomeRules.unreadFolder(covered, listOf(inFolder("1", "i", 30), inFolder("2", "w", 20))))
+        assertEquals("w", HomeRules.unreadFolder(covered, listOf(inFolder("1", "i", 30, unread = false), inFolder("2", "w", 20))))
+        assertNull(HomeRules.unreadFolder(covered, emptyList()))
+        // Unread mail the cache's newest part does not hold: the first covered folder that counts some.
+        val counted = listOf(box("i", "inbox"), box("w", unread = 5u))
+        assertEquals("w", HomeRules.unreadFolder(counted, emptyList()))
+        assertNull(HomeRules.unreadFolder(listOf(box("i", "inbox", unread = 2u), box("w", unread = 5u)), emptyList()))
+    }
+
+    @Test fun theMailBadgeIsTheTilesCountOnceTheTilesAreRead() {
+        val all = listOf(box("i", "inbox", unread = 3u), box("w", unread = 4u), box("s", "junk", unread = 9u))
+        assertEquals(3, HomeRules.mailBadge(true, all, emptySet(), 3))
+        assertEquals(7, HomeRules.mailBadge(true, all, setOf("w", "i"), 3))
+        assertEquals(3, HomeRules.mailBadge(true, all, setOf("s"), 3))
+        assertEquals(3, HomeRules.mailBadge(false, all, setOf("w"), 3))
+    }
 }

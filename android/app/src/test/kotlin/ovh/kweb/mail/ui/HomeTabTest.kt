@@ -19,7 +19,7 @@ class HomeTabTest {
 
     @Test fun theStartIsHomeOnlyWhenItIsOn() {
         assertEquals(BackStack.initial, BackStack.start(false))
-        assertEquals(listOf(Route.MailList, Route.Home), BackStack.start(true))
+        assertEquals(listOf(Route.Home), BackStack.start(true))
         assertEquals(listOf(Route.MailList), BackStack.initial)
     }
 

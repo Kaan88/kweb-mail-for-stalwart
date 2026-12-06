@@ -69,6 +69,8 @@ class AccountsUi(
     val onAdd: () -> Unit,
     /** Opens Settings; null where the sheet has nothing to do with them (the share's "send from" choice). */
     val onSettings: (() -> Unit)? = null,
+    /** A swipe on the avatar switched to this account (id, name): the app says "Now: name". Defaults to the plain switch. */
+    val onSwiped: ((accountId: String, label: String) -> Unit)? = null,
 )
 
 val LocalAccountsUi = compositionLocalOf { AccountsUi(emptyList(), {}, {}) }
@@ -109,7 +111,7 @@ private fun AccountRowItem(row: AccountRow, shape: Shape, onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Avatar(row.initial, strong = row.active)
+        Avatar(row.initial, strong = row.active, tone = row.tone)
         Column(Modifier.weight(1f)) {
             Text(
                 row.label,
@@ -118,13 +120,16 @@ private fun AccountRowItem(row: AccountRow, shape: Shape, onClick: () -> Unit) {
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Text(
-                if (row.needsSignIn) stringResource(R.string.accounts_sign_in_needed) else row.login ?: row.host,
-                style = MaterialTheme.typography.bodyMedium,
-                color = if (row.needsSignIn) colors.error else if (row.active) colors.onSecondaryContainer else colors.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
+            val second = if (row.needsSignIn) stringResource(R.string.accounts_sign_in_needed) else AccountRows.secondLine(row)
+            if (second != null) {
+                Text(
+                    second,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (row.needsSignIn) colors.error else if (row.active) colors.onSecondaryContainer else colors.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
         if (row.needsSignIn) {
             Icon(Icons.Filled.Warning, contentDescription = stringResource(R.string.accounts_sign_in_needed), tint = colors.error, modifier = Modifier.size(20.dp))
@@ -236,6 +241,7 @@ fun SwipeableAvatar(ui: AccountsUi, onOpen: () -> Unit, modifier: Modifier = Mod
     val maxPull = with(density) { 10.dp.toPx() }
     val rows by rememberUpdatedState(ui.rows)
     val onSwitch by rememberUpdatedState(ui.onSwitch)
+    val onSwiped by rememberUpdatedState(ui.onSwiped)
     val pull = remember { Animatable(0f) }
     // True from the slide-out until the shown account changes (or a moment passes without it doing so).
     var pending by remember(active?.id) { mutableStateOf(false) }
@@ -257,7 +263,8 @@ fun SwipeableAvatar(ui: AccountsUi, onOpen: () -> Unit, modifier: Modifier = Mod
         haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
         scope.launch {
             pull.animateTo(if (swipe == AvatarSwipe.NEXT) -slideOut else slideOut, tween(110))
-            onSwitch(target)
+            val label = rows.firstOrNull { it.id == target }?.label.orEmpty()
+            onSwiped?.invoke(target, label) ?: onSwitch(target)
             // If the switch did not come (or this composition stays), put the letter back after a moment.
             delay(1500)
             pending = false
@@ -297,6 +304,6 @@ fun SwipeableAvatar(ui: AccountsUi, onOpen: () -> Unit, modifier: Modifier = Mod
             }
             .graphicsLayer { translationY = pull.value; alpha = 1f - kotlin.math.abs(pull.value) / slideOut * 0.8f },
     ) {
-        Avatar(active?.initial ?: fallbackInitial, size = 36.dp)
+        Avatar(active?.initial ?: fallbackInitial, size = 36.dp, tone = active?.tone)
     }
 }

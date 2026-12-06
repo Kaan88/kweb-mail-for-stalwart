@@ -74,6 +74,10 @@ data class MailListState(
     val swipeEpoch: Int = 0,
     /** A draft the server refused to send; the list offers to open it. */
     val failedDraftId: String? = null,
+    /** Messages held back to be sent later (the drawer's Scheduled entry shows only when there are some); null: not read yet. */
+    val scheduled: Int? = null,
+    /** The list was opened by a Home tile (and no folder or filter was chosen since): Back goes straight to Home. */
+    val fromHome: Boolean = false,
     /** Messages that are held back or wait for a connection to be sent. */
     val waiting: Int = 0,
     /** The message just sent whose Undo is still on offer; cleared by a timer when the core lets it go. */
@@ -116,6 +120,7 @@ class MailListViewModel(app: Application, private val session: AccountSession) :
     private val eventChannel = Channel<ListEvent>(Channel.BUFFERED)
     private var startingDraft = false
     private var holdJob: Job? = null
+    private var scheduledJob: Job? = null
 
     val state: StateFlow<MailListState> get() = stateFlow
 
@@ -161,14 +166,30 @@ class MailListViewModel(app: Application, private val session: AccountSession) :
     fun showInbox() = selectFolder(null)
 
     fun selectFolder(mailboxId: String?) {
-        stateFlow.update { it.fresh(selectedId = mailboxId, filter = ListFilter.ALL) }
+        stateFlow.update { it.fresh(selectedId = mailboxId, filter = ListFilter.ALL).copy(fromHome = false) }
+        listState.requestScrollToItem(0)
+        reload()
+    }
+
+    /** Counts the held messages (asks the server): called when the drawer opens. A failed read leaves the old number. */
+    fun refreshScheduled() {
+        scheduledJob?.cancel()
+        scheduledJob = viewModelScope.launch {
+            val count = withContext(Dispatchers.IO) { runCatching { session.core.scheduledSends().size }.getOrNull() } ?: return@launch
+            stateFlow.update { if (it.scheduled == count) it else it.copy(scheduled = count) }
+        }
+    }
+
+    /** Shows [mailboxId] (null: the Inbox) with [filter] at once (the Home tile's tap). */
+    fun show(mailboxId: String?, filter: ListFilter) {
+        stateFlow.update { it.fresh(selectedId = mailboxId, filter = filter).copy(fromHome = true) }
         listState.requestScrollToItem(0)
         reload()
     }
 
     fun selectFilter(filter: ListFilter) {
         if (stateFlow.value.filter == filter) return
-        stateFlow.update { it.fresh(selectedId = it.selectedId, filter = filter) }
+        stateFlow.update { it.fresh(selectedId = it.selectedId, filter = filter).copy(fromHome = false) }
         listState.requestScrollToItem(0)
         reload()
     }

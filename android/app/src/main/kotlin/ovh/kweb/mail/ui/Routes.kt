@@ -196,16 +196,35 @@ object BackStack {
      * A tap on an entry of the bottom bar: the mail list is the bottom of the stack, the agenda and the
      * contacts sit on it, so system back from either goes to the mail list and then out.
      */
-    fun switchTo(root: Route): List<Route> = if (root == Route.MailList) initial else initial + root
+    fun switchTo(root: Route, homeOn: Boolean = false): List<Route> = when {
+        // Home on: Home is the bottom of the stack, so Back on Home leaves the app and Back from another tab goes to Home.
+        homeOn && root == Route.Home -> listOf(Route.Home)
+        homeOn -> listOf(Route.Home, root)
+        root == Route.MailList -> initial
+        else -> initial + root
+    }
 
     /** The four screens the bottom bar leads to; only they show it. */
     fun isRoot(route: Route): Boolean = route == Route.MailList || route == Route.Home || route == Route.Calendar || route == Route.Contacts || route == Route.Files
 
     /** What the app opens on: the Home tab over the mail list when it is switched on, the mail list otherwise. */
-    fun start(homeOn: Boolean): List<Route> = if (homeOn) switchTo(Route.Home) else initial
+    fun start(homeOn: Boolean): List<Route> = if (homeOn) switchTo(Route.Home, homeOn = true) else initial
 
-    /** The Home tab was switched off: it is not a screen any more. */
-    fun withoutHome(stack: List<Route>): List<Route> = stack.filter { it != Route.Home }.ifEmpty { initial }
+    /**
+     * With Home on, Home is the bottom of every stack: a stack built without it (a notification, a reminder, a sent message)
+     * gets it underneath, and a tab root directly above the mail list replaces that list (Back from the tab then reaches Home).
+     */
+    fun withBase(stack: List<Route>, homeOn: Boolean): List<Route> {
+        if (!homeOn || stack.firstOrNull() == Route.Home) return stack
+        val rest = if (stack.size >= 2 && stack[0] == Route.MailList && isRoot(stack[1])) stack.drop(1) else stack
+        return listOf(Route.Home) + rest
+    }
+
+    /** The Home tab was switched off: it is not a screen any more; what was over it sits on the mail list. */
+    fun withoutHome(stack: List<Route>): List<Route> {
+        val rest = stack.filter { it != Route.Home }
+        return if (rest.firstOrNull() == Route.MailList) rest else initial + rest
+    }
 
     /** The share is gone: back to the shared screen (it reads itself again), or the root when it is not on the stack. */
     fun backToShared(stack: List<Route>): List<Route> {
@@ -227,10 +246,10 @@ object BackStack {
      * target goes over the current stack instead of replacing it, so back returns to the form and what
      * was typed is not thrown away without the question the screen asks.
      */
-    fun showOver(stack: List<Route>, target: List<Route>): List<Route> {
+    fun showOver(stack: List<Route>, target: List<Route>, homeOn: Boolean = false): List<Route> {
         val top = stack.last()
         val isForm = top is Route.EditEvent || top is Route.EditContact || top is Route.Compose || top == Route.Away || top == Route.Senders || top == Route.Templates || top == Route.Assistant || top == Route.AssistantChat || top is Route.AssistantChatAbout || top is Route.Filters || top == Route.AccountSecurity || (top is Route.Admin && top.screen.holdsInput)
-        if (!isForm) return target
+        if (!isForm) return withBase(target, homeOn)
         return if (target.size > initial.size) push(stack, target.last()) else stack
     }
 
@@ -254,5 +273,5 @@ object BackStack {
      * After a message was sent: the mail list, where Undo is offered, whatever the message was
      * written from (a thread, a search, an Undo that opened it again).
      */
-    fun afterSend(): List<Route> = initial
+    fun afterSend(homeOn: Boolean = false): List<Route> = withBase(initial, homeOn)
 }

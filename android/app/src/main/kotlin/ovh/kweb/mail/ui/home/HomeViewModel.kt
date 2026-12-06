@@ -27,6 +27,10 @@ data class HomeState(
     val loaded: Boolean = false,
     val at: Long = 0,
     val unread: Int = 0,
+    /** The unread tile covers the Inbox alone: its title says "in Inbox". */
+    val unreadInboxOnly: Boolean = true,
+    /** The folder the unread tile opens (the newest unread mail's); null: the Inbox. */
+    val unreadFolderId: String? = null,
     val newest: List<MessageHeader> = emptyList(),
     val next: Occurrence? = null,
     val then: Occurrence? = null,
@@ -121,6 +125,8 @@ class HomeViewModel(app: Application, private val session: AccountSession) : And
             loaded = true,
             at = now,
             unread = HomeRules.unreadCount(covered, lists, unreadMail),
+            unreadInboxOnly = HomeRules.coversOnlyInbox(covered),
+            unreadFolderId = HomeRules.unreadFolder(covered, unreadMail),
             newest = HomeRules.newestUnread(unreadMail),
             next = next,
             then = then,
