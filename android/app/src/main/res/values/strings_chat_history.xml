@@ -15,4 +15,8 @@
     <string name="assistant_chats_delete_confirm">Delete</string>
     <string name="assistant_chats_deleted">Earlier chats deleted.</string>
     <string name="assistant_chats_delete_failed">The earlier chats could not be deleted.</string>
+    <string name="chat_prompts_open">Earlier prompts</string>
+    <string name="chat_prompts_title">Earlier prompts</string>
+    <string name="chat_prompts_empty">Nothing yet. What you write to the assistant is kept on this phone, with the chat, and shows here.</string>
+    <string name="chat_jump_latest">Jump to latest</string>
 </resources>

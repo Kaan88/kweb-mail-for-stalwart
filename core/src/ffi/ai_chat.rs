@@ -542,6 +542,14 @@ impl Core {
         })
     }
 
+    /// What the user typed in earlier chats, the latest first, each text once, at most 30, to pick
+    /// from again in the input. Reads the device only; the texts are the user's own and are never
+    /// logged. Empty after the chats are deleted, the assistant reset or sign-out.
+    pub fn ai_prompt_history(&self) -> Result<Vec<String>> {
+        let account_id = self.account_id()?;
+        self.store.chat_prompts(&account_id, PROMPT_HISTORY)
+    }
+
     /// Removes the kept chat; the current conversation too when it is that one (its next send is then
     /// "this conversation is over"). Never fails for an id that is not there.
     pub fn ai_chat_delete(&self, chat_id: String) -> Result<()> {
@@ -678,6 +686,9 @@ impl Core {
         }
     }
 }
+
+/// The most earlier prompts offered for picking again.
+const PROMPT_HISTORY: usize = 30;
 
 impl Core {
     /// Keeps one exchange of a chat for the list of earlier chats. Quiet on failure; nothing of the

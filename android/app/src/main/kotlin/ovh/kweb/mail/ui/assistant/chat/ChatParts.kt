@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -383,7 +384,16 @@ private fun ClosedCard(card: ChatItem.Card, words: ChatWords, onApprove: () -> U
 
 /** The input at the bottom: a pill to type in and Send, which is Stop while an answer is being written. */
 @Composable
-internal fun InputPill(text: String, onText: (String) -> Unit, enabled: Boolean, running: Boolean, canSend: Boolean, onSend: () -> Unit, onStop: () -> Unit) {
+internal fun InputPill(
+    text: String,
+    onText: (String) -> Unit,
+    enabled: Boolean,
+    running: Boolean,
+    canSend: Boolean,
+    onSend: () -> Unit,
+    onStop: () -> Unit,
+    onPrompts: (() -> Unit)? = null,
+) {
     val colors = MaterialTheme.colorScheme
     Row(
         Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 8.dp),
@@ -399,6 +409,15 @@ internal fun InputPill(text: String, onText: (String) -> Unit, enabled: Boolean,
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             minLines = 1,
             maxLines = 6,
+            leadingIcon = if (onPrompts != null) {
+                {
+                    IconButton(onClick = onPrompts, enabled = enabled && !running) {
+                        Icon(painterResource(R.drawable.ic_history), contentDescription = stringResource(R.string.chat_prompts_open))
+                    }
+                }
+            } else {
+                null
+            },
             shape = RoundedCornerShape(Groups.OUTER_DP.dp),
             colors = TextFieldDefaults.colors(
                 focusedContainerColor = colors.surfaceContainerHigh,

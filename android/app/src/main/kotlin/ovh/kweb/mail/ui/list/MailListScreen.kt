@@ -440,6 +440,7 @@ fun MailListScreen(
                                 onSearch = onOpenSearch,
                                 onMenu = { scope.launch { drawerState.open() } },
                                 onAccount = { accountSheet = true },
+                                onAssistant = if (chatOffered) onOpenChat else null,
                             )
                         }
                     }
@@ -687,7 +688,7 @@ private fun SendingBar(onUndo: () -> Unit) {
 
 /** The rounded "Search mail" field with the account's round avatar at its right end. */
 @Composable
-private fun SearchPill(initial: String, onSearch: () -> Unit, onMenu: () -> Unit, onAccount: () -> Unit) {
+private fun SearchPill(initial: String, onSearch: () -> Unit, onMenu: () -> Unit, onAccount: () -> Unit, onAssistant: (() -> Unit)? = null) {
     Surface(
         modifier = Modifier.statusBarsPadding().padding(horizontal = 14.dp, vertical = 8.dp).fillMaxWidth().height(52.dp),
         shape = CircleShape,
@@ -713,6 +714,16 @@ private fun SearchPill(initial: String, onSearch: () -> Unit, onMenu: () -> Unit
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyLarge,
                 )
+            }
+            // The assistant, one tap from the list (when it is on); the drawer keeps its entry too.
+            if (onAssistant != null) {
+                IconButton(onClick = onAssistant) {
+                    Icon(
+                        painterResource(R.drawable.ic_assistant),
+                        contentDescription = stringResource(R.string.chat_entry),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
             Box(
                 Modifier

@@ -77,6 +77,11 @@ class ChatViewModel(app: Application, private val session: AccountSession) : And
     /** The earlier chats of this account for the list; null until read. */
     val history: StateFlow<List<AiChatSummary>?> get() = historyFlow
 
+    private val promptsFlow = MutableStateFlow<List<String>?>(null)
+
+    /** What the user typed in earlier chats (latest first) for picking again; null until read. Stays on the device. */
+    val prompts: StateFlow<List<String>?> get() = promptsFlow
+
     val events: Flow<ChatEvent> get() = eventChannel.receiveAsFlow()
 
     /** What is being typed. The user's own text, kept across a rotation with the view model. */
@@ -149,6 +154,25 @@ class ChatViewModel(app: Application, private val session: AccountSession) : And
                 emptyList()
             }
         }
+    }
+
+    /** Reads the user's earlier prompts (on the device only). A failure shows an empty list; the text is never logged. */
+    fun loadPrompts() {
+        viewModelScope.launch {
+            promptsFlow.value = try {
+                withContext(Dispatchers.IO) { session.core.aiPromptHistory() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(Background.TAG, "reading the earlier prompts failed: ${e.javaClass.simpleName}")
+                emptyList()
+            }
+        }
+    }
+
+    /** An earlier prompt goes into the field for editing. Nothing is sent. */
+    fun pickPrompt(prompt: String) {
+        input = ChatRules.pickedPrompt(prompt)
     }
 
     /** Opens an earlier chat: its words come back and the next message continues it. A running answer is stopped first. */

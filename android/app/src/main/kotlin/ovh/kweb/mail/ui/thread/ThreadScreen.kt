@@ -441,6 +441,12 @@ fun ThreadScreen(
                             }
                         }
                     }
+                    // The assistant about this conversation, in the bar and not only in the menu.
+                    if (ChatRules.entryShown(assistantState.settings)) {
+                        IconButton(onClick = { onAskAssistant(route.threadId) }, enabled = hasMessages) {
+                            Icon(painterResource(R.drawable.ic_assistant), contentDescription = stringResource(R.string.assistant_ask_about))
+                        }
+                    }
                     if (from?.role != "archive") {
                         IconButton(onClick = vm::archive, enabled = canAct) {
                             Icon(painterResource(R.drawable.ic_archive), contentDescription = stringResource(R.string.action_archive))
@@ -476,14 +482,6 @@ fun ThreadScreen(
                                 enabled = hasMessages,
                                 onClick = { menuOpen = false; vm.toggleFlag() },
                             )
-                            if (ChatRules.entryShown(assistantState.settings)) {
-                                DropdownMenuItem(
-                                    text = { Text(stringResource(R.string.assistant_ask_about)) },
-                                    leadingIcon = { Icon(painterResource(R.drawable.ic_assistant), contentDescription = null) },
-                                    enabled = hasMessages,
-                                    onClick = { menuOpen = false; onAskAssistant(route.threadId) },
-                                )
-                            }
                             if (AssistantRules.Kind.SUMMARY in offered) {
                                 DropdownMenuItem(
                                     text = { Text(stringResource(R.string.assistant_summarize)) },

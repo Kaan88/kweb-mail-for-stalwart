@@ -90,3 +90,40 @@ fun EarlierChatsSheet(
         }
     }
 }
+
+/**
+ * What the user typed in earlier chats, the latest first, to pick again. A tap puts the text into the field to be
+ * edited; nothing is sent. [prompts] is null while the list is being read. The texts stay on the phone.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PromptsSheet(prompts: List<String>?, onPick: (String) -> Unit, onDismiss: () -> Unit) {
+    ModalBottomSheet(onDismissRequest = onDismiss) {
+        Column(Modifier.navigationBarsPadding().padding(bottom = 16.dp)) {
+            Text(
+                stringResource(R.string.chat_prompts_title),
+                style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+            )
+            when {
+                prompts == null -> CircularProgressIndicator(Modifier.padding(24.dp))
+                prompts.isEmpty() -> Text(
+                    stringResource(R.string.chat_prompts_empty),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp),
+                )
+                else -> LazyColumn(Modifier.heightIn(max = 480.dp)) {
+                    items(prompts) { prompt ->
+                        Text(
+                            prompt,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
+                            style = MaterialTheme.typography.bodyLarge,
+                            modifier = Modifier.fillMaxWidth().clickable { onPick(prompt) }.padding(horizontal = 24.dp, vertical = 12.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
