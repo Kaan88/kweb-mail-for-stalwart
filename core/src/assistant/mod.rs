@@ -23,6 +23,7 @@ pub mod request;
 pub mod settings;
 pub mod sparkle;
 pub mod sse;
+pub mod tasks;
 pub mod tools;
 pub mod wire;
 

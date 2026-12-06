@@ -197,7 +197,8 @@ impl Reader for CoreReader<'_> {
 }
 
 /// What an approved suggestion is done with. Made by `ai_apply` and `ai_undo` only. It cannot
-/// delete mail, and of events it can only add one and take that one back.
+/// delete mail; of events it can add one and take that one back, and of the user's own tasks it
+/// can mark, move the due time or delete one (each only through `assistant::tasks`).
 struct CoreWriter<'a> {
     core: &'a Core,
     account_id: String,
@@ -299,6 +300,21 @@ impl Writer for CoreWriter<'_> {
     fn create_folder(&self, name: &str, parent_id: Option<&str>) -> Result<String> {
         self.check()?;
         Ok(self.core.create_mailbox(name.to_string(), parent_id.map(str::to_string))?.id)
+    }
+
+    fn set_task_done(&self, id: &str, done: bool) -> Result<()> {
+        self.check()?;
+        self.core
+            .with_connection_within(Some(TOOL_BUDGET), |conn| async move { conn.set_task_done(id, done).await })?;
+        self.core.store.agenda_forget_event(self.check()?, id)
+    }
+
+    fn change_task_due(&self, id: &str, from: (&str, bool), to: (&str, bool)) -> Result<()> {
+        self.check()?;
+        self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move {
+            conn.change_task_due(id, from, to).await
+        })?;
+        self.core.store.agenda_forget_event(self.check()?, id)
     }
 
     fn remove_new_folder(&self, id: &str) -> Result<()> {
@@ -899,7 +915,9 @@ impl Core {
             // Nothing was saved: the suggestion stays open and can be tried again.
             (Err(_), AiChange::AddEvent { .. }) => (State::Pending, None),
             // One write that did not go through: nothing changed, so it can be tried again.
-            (Err(_), change) if abilities::is_own(change) => (State::Pending, None),
+            (Err(_), change) if abilities::is_own(change) || crate::assistant::tasks::is_own(change) => {
+                (State::Pending, None)
+            }
             (Err(_), _) => (State::Failed(applied.undo), Some("could not be done")),
         };
         self.settle(proposal_id, state, line);

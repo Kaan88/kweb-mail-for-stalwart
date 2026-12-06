@@ -356,12 +356,18 @@ impl Core {
         }
         let (mut applied, mut failed, mut undoable) = (Vec::new(), Vec::new(), Vec::new());
         for id in ids {
-            // A filter, the away message, a new label or folder is done by its own tap only.
-            if self.runs_lock().as_ref().is_some_and(|c| {
-                c.entries.iter().any(|e| e.proposal.id == id && crate::assistant::abilities::is_own(&e.proposal.change))
-            }) || self.chat.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|c| {
-                c.entries.iter().any(|e| e.proposal.id == id && crate::assistant::abilities::is_own(&e.proposal.change))
-            }) {
+            // A filter, the away message, a new label or folder, a deleted task: by its own tap only.
+            if self
+                .runs_lock()
+                .as_ref()
+                .is_some_and(|c| c.entries.iter().any(|e| e.proposal.id == id && one_at_a_time(&e.proposal.change)))
+                || self
+                    .chat
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .as_ref()
+                    .is_some_and(|c| c.entries.iter().any(|e| e.proposal.id == id && one_at_a_time(&e.proposal.change)))
+            {
                 failed
                     .push(AiBatchFailure { proposal_id: id, message: "this suggestion is done one at a time".into() });
                 continue;
@@ -771,4 +777,9 @@ impl Reader for NoJunk<'_> {
     fn event(&self, id: &str, recurrence_id: Option<&str>) -> Result<crate::model::EventDetail> {
         self.inner.event(id, recurrence_id)
     }
+}
+
+/// A card that is done only by its own tap, never in a batch.
+fn one_at_a_time(change: &crate::model::AiChange) -> bool {
+    crate::assistant::abilities::is_own(change) || crate::assistant::tasks::one_at_a_time(change)
 }

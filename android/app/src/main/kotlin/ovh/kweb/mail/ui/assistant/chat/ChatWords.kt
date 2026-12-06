@@ -59,6 +59,12 @@ interface ChatWords {
 
     /** The warning of a rule that matches all mail or stops the rules after it. */
     fun ruleWarning(): String
+
+    /** A task without a due date. */
+    fun noDue(): String
+
+    /** The warning of a card that deletes a task. */
+    fun deleteTaskWarning(): String
 }
 
 /** The chat's wording from the string resources. */
@@ -103,6 +109,10 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
         ChangeKind.END_AWAY -> resources.getString(R.string.chat_end_away_q)
         ChangeKind.NEW_LABEL -> resources.getString(R.string.chat_new_label_q, target)
         ChangeKind.NEW_FOLDER -> resources.getString(R.string.chat_new_folder_q, target)
+        ChangeKind.TASK_DONE -> resources.getString(R.string.chat_task_done_q, target)
+        ChangeKind.TASK_UNDONE -> resources.getString(R.string.chat_task_undone_q, target)
+        ChangeKind.TASK_DUE -> resources.getString(R.string.chat_task_due_q, target)
+        ChangeKind.DELETE_TASK -> resources.getString(R.string.chat_delete_task_q, target)
     }
 
     override fun done(kind: ChangeKind, count: Int, target: String): String = when (kind) {
@@ -124,6 +134,10 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
         ChangeKind.END_AWAY -> resources.getString(R.string.chat_away_ended)
         ChangeKind.NEW_LABEL -> resources.getString(R.string.chat_label_created, target)
         ChangeKind.NEW_FOLDER -> resources.getString(R.string.chat_folder_created, target)
+        ChangeKind.TASK_DONE -> resources.getString(R.string.chat_task_marked_done, target)
+        ChangeKind.TASK_UNDONE -> resources.getString(R.string.chat_task_marked_undone, target)
+        ChangeKind.TASK_DUE -> resources.getString(R.string.chat_task_due_changed, target)
+        ChangeKind.DELETE_TASK -> resources.getString(R.string.chat_task_deleted, target)
     }
 
     override fun warning(count: Int): String = resources.getQuantityString(R.plurals.chat_warning, count, count)
@@ -152,4 +166,8 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
     override fun awayWarning(): String = resources.getString(R.string.chat_away_warning)
 
     override fun ruleWarning(): String = resources.getString(R.string.chat_rule_warning)
+
+    override fun noDue(): String = resources.getString(R.string.chat_task_no_due)
+
+    override fun deleteTaskWarning(): String = resources.getString(R.string.chat_delete_task_warning)
 }

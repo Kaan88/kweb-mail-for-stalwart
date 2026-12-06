@@ -170,6 +170,17 @@
     <string name="chat_detail_spam">Also for spam</string>
     <string name="chat_away_warning">This text is sent automatically to everyone who writes to you.</string>
     <string name="chat_rule_warning">This rule acts on all mail, or stops the rules after it.</string>
+    <string name="chat_task_done_q">Mark “%1$s” done?</string>
+    <string name="chat_task_undone_q">Mark “%1$s” not done?</string>
+    <string name="chat_task_due_q">Change when “%1$s” is due?</string>
+    <string name="chat_delete_task_q">Delete the task “%1$s”?</string>
+    <string name="chat_task_marked_done">Marked “%1$s” done</string>
+    <string name="chat_task_marked_undone">Marked “%1$s” not done</string>
+    <string name="chat_task_due_changed">Changed when “%1$s” is due</string>
+    <string name="chat_task_deleted">Deleted the task “%1$s”</string>
+    <string name="chat_task_no_due">No due date</string>
+    <string name="chat_delete_task_warning">This deletes the task from your calendar. It is done only when you tap Approve on this card.</string>
+    <string name="chat_detail_due">Due</string>
     <string name="chat_undone">Undone</string>
     <string name="chat_declined">Not done</string>
     <string name="chat_apply_failed">That could not be done.</string>

@@ -153,7 +153,11 @@ fn the_model_searches_reads_and_answers_and_what_it_read_is_framed_and_escaped()
     assert!(last.body.to_string().contains("What is the budget?"));
     let offered = last.tool_names();
     assert!(offered.iter().any(|t| t == "search_mail") && offered.iter().any(|t| t == "archive"));
-    assert!(!offered.iter().any(|t| t.contains("send") || t.contains("delete") || t.contains("contact")));
+    // Deleting is only the tap-only cards named here (owner, 2026-12-06); nothing sends or reaches contacts.
+    let tap_only = ["delete_task"];
+    assert!(!offered.iter().any(|t| t.contains("send")
+        || (t.contains("delete") && !tap_only.contains(&t.as_str()))
+        || t.contains("contact")));
     // The key went to the service it was entered for and is in no request body.
     assert!(rig.ai.seen().iter().all(|s| !s.body.to_string().contains(KEY)));
 }
@@ -1346,4 +1350,74 @@ fn an_old_filter_script_without_a_new_one_stops_the_chat() {
     assert!(turn.proposals.is_empty());
     assert!(result_of(&rig, "c1").contains("old filters"), "{}", result_of(&rig, "c1"));
     assert_eq!(rig.server.sieve_active().as_deref(), Some("kweb-filters"));
+}
+
+// ---- tasks (stage 2) -------------------------------------------------------------------------
+
+fn a_task(title: &str) -> Value {
+    json!({"@type": "Task", "title": title, "due": "2026-11-18T17:00:00", "timeZone": ZONE})
+}
+
+#[test]
+fn a_task_is_marked_moved_and_deleted_only_as_its_cards_say_and_each_is_undone() {
+    let rig = ready();
+    let id = rig.server.add_event(a_task("Pay rent"));
+    rig.core.calendars().unwrap();
+
+    // Done, and back.
+    let turn = one_tool(&rig, "mark_task", json!({"task_id": id, "done": true}));
+    let done = turn.proposals[0].clone();
+    assert!(matches!(&done.change, AiChange::TaskDone { done: true, title, .. } if title == "Pay rent"));
+    assert_eq!(rig.server.event(&id).unwrap().get("progress"), None, "nothing before the tap");
+    assert!(rig.core.ai_apply(done.id.clone()).unwrap().can_undo);
+    assert_eq!(rig.server.event(&id).unwrap()["progress"], "completed");
+    rig.core.ai_undo(done.id).unwrap();
+    assert_eq!(rig.server.event(&id).unwrap()["progress"], "needs-action");
+
+    // A new due date: only `due` changes, and Undo puts it back.
+    let before = rig.server.event(&id).unwrap();
+    let turn = one_tool(&rig, "change_task_due", json!({"task_id": id, "due": "2026-11-25T09:00:00"}));
+    let moved = turn.proposals[0].clone();
+    rig.core.ai_apply(moved.id.clone()).unwrap();
+    let after = rig.server.event(&id).unwrap();
+    assert_eq!(after["due"], "2026-11-25T09:00:00");
+    assert_eq!((&after["title"], &after["timeZone"]), (&before["title"], &before["timeZone"]));
+    rig.core.ai_undo(moved.id.clone()).unwrap();
+    assert_eq!(rig.server.event(&id).unwrap()["due"], "2026-11-18T17:00:00");
+
+    // Changed by someone else after the card: the tap writes nothing.
+    let turn = one_tool(&rig, "change_task_due", json!({"task_id": id, "due": "2026-11-26"}));
+    rig.server.patch_event(&id, json!({"due": "2026-11-19T08:00:00"}));
+    assert!(refused(rig.core.ai_apply(turn.proposals[0].id.clone())).contains("changed"));
+    assert_eq!(rig.server.event(&id).unwrap()["due"], "2026-11-19T08:00:00");
+
+    // Deleting: a Confirm card, never in a batch, done on its own tap, and Undo makes it again.
+    let turn = one_tool(&rig, "delete_task", json!({"task_id": id}));
+    let delete = turn.proposals[0].clone();
+    assert_eq!(delete.risk, AiRisk::Confirm);
+    let batch = rig.core.ai_apply_all(vec![delete.id.clone()]).unwrap();
+    assert!(batch.applied.is_empty() && batch.failed[0].message.contains("one at a time"));
+    assert!(rig.server.event(&id).is_some());
+    rig.core.ai_apply(delete.id.clone()).unwrap();
+    assert!(rig.server.event(&id).is_none());
+    rig.core.ai_undo(delete.id).unwrap();
+    let again: Vec<Value> = rig.server.events().into_iter().filter(|e| e["title"] == "Pay rent").collect();
+    assert_eq!(again.len(), 1);
+    assert_eq!(again[0]["due"], "2026-11-19T08:00:00");
+}
+
+#[test]
+fn with_automatic_changes_on_marking_a_task_is_done_and_deleting_still_waits() {
+    let rig = ready();
+    let id = rig.server.add_event(a_task("Water plants"));
+    rig.core.calendars().unwrap();
+    auto_on(&rig);
+    let turn = one_tool(&rig, "mark_task", json!({"task_id": id, "done": true}));
+    assert_eq!(turn.automatic.len(), 1);
+    assert_eq!(rig.server.event(&id).unwrap()["progress"], "completed");
+    let turn = one_tool(&rig, "delete_task", json!({"task_id": id}));
+    assert!(turn.automatic.is_empty() && turn.proposals.len() == 1);
+    let turn = one_tool(&rig, "change_task_due", json!({"task_id": id, "due": "2026-11-30"}));
+    assert!(turn.automatic.is_empty() && turn.proposals.len() == 1);
+    assert!(rig.server.event(&id).is_some());
 }

@@ -443,14 +443,6 @@ fn attribution_lines(lines: &[&str], i: usize) -> Option<usize> {
     }
 }
 
-/// The next non-blank line is a mail header, as in a pasted "original message".
-fn starts_header_block(rest: &[&str]) -> bool {
-    rest.iter().find(|l| !l.trim().is_empty()).is_some_and(|l| {
-        let l = l.trim().to_ascii_lowercase();
-        ["from:", "sent:", "to:", "subject:", "date:"].iter().any(|h| l.starts_with(h))
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

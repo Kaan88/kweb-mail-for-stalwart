@@ -1,6 +1,7 @@
 //! What a suggestion of the chat is and does. The loop only builds one ([`propose`]); it is
 //! applied ([`apply`]) and taken back ([`undo`]) through a [`Writer`], which only `ai_apply` and
-//! `ai_undo` hold, called by the host when the user taps. Nothing here sends or deletes.
+//! `ai_undo` hold, called by the host when the user taps. Nothing here sends; deleting is only
+//! `tasks::DeleteTask`, done by its own tap.
 //!
 //! No network code, no `Store` and no `Core` in this file.
 //!
@@ -14,7 +15,7 @@ use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime};
 use serde_json::Value;
 
 use super::{
-    abilities, prompts,
+    abilities, prompts, tasks,
     tools::{
         bool_arg, check_id, id_arg, int_arg, optional_id, text_arg, zone_of, Env, Look, Reader, ACTIONS_OFF,
         MESSAGES_PER_CHANGE, NO_FOLDER, NO_MESSAGE,
@@ -56,6 +57,10 @@ pub trait Writer {
     fn create_folder(&self, name: &str, parent_id: Option<&str>) -> Result<String>;
     /// Deletes a folder the assistant made; refused while it holds mail or folders.
     fn remove_new_folder(&self, id: &str) -> Result<()>;
+    /// Marks a task of the user's own calendar done or not done.
+    fn set_task_done(&self, id: &str, done: bool) -> Result<()>;
+    /// Moves a task's due time from `from` to `to` (start, all day), only while it is still `from`.
+    fn change_task_due(&self, id: &str, from: (&str, bool), to: (&str, bool)) -> Result<()>;
 }
 
 /// How an applied change is taken back.
@@ -86,6 +91,20 @@ pub enum Undo {
     NewFolder {
         id: String,
     },
+    TaskDone {
+        id: String,
+        done: bool,
+    },
+    TaskDue {
+        id: String,
+        from: (String, bool),
+        to: (String, bool),
+    },
+    /// A deleted task made again as it was (a new id), done again when it was done.
+    Recreate {
+        input: EventInput,
+        done: bool,
+    },
 }
 
 /// More messages than this in one change and its card warns ([`AiRisk::Confirm`]).
@@ -96,7 +115,7 @@ const LOCATION_CHARS: usize = 500;
 const DESCRIPTION_CHARS: usize = 4_000;
 /// The longest entry, in minutes (31 days).
 const MOST_MINUTES: u64 = 44_640;
-const LOCAL_FORMAT: &str = "%Y-%m-%dT%H:%M:%S";
+pub(super) const LOCAL_FORMAT: &str = "%Y-%m-%dT%H:%M:%S";
 
 const NO_IDS: &str = "name at least one message in 'message_ids'";
 const NOT_A_LIST: &str = "the argument 'message_ids' must be a list of message ids";
@@ -151,6 +170,9 @@ pub fn propose(reader: &dyn Reader, env: &Env<'_>, kind: AiToolKind, args: &serd
         | AiToolKind::EndAway
         | AiToolKind::CreateLabel
         | AiToolKind::CreateFolder => return abilities::propose(&look, env, kind, args),
+        AiToolKind::MarkTask | AiToolKind::ChangeTaskDue | AiToolKind::DeleteTask => {
+            return tasks::propose(&look, env, kind, args)
+        }
         _ => return refuse(NOT_A_CHANGE),
     }
     let ids = ids_arg(args)?;
@@ -276,7 +298,7 @@ fn calendar_for<'a>(calendars: &'a [Calendar], id: Option<&str>) -> Result<&'a C
 }
 
 /// `2026-11-12T10:00:00`, `2026-11-12T10:00` or the bare date; the flag says it was only a date.
-fn parse_start(text: &str) -> Option<(NaiveDateTime, bool)> {
+pub(super) fn parse_start(text: &str) -> Option<(NaiveDateTime, bool)> {
     let at = match text.len() {
         19 => (NaiveDateTime::parse_from_str(text, LOCAL_FORMAT).ok()?, false),
         16 => (NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M").ok()?, false),
@@ -402,6 +424,9 @@ pub fn risk(change: &AiChange) -> AiRisk {
     if abilities::is_own(change) {
         return abilities::risk(change);
     }
+    if tasks::is_own(change) {
+        return tasks::risk(change);
+    }
     if messages_of(change).len() > CONFIRM_ABOVE {
         AiRisk::Confirm
     } else {
@@ -433,6 +458,7 @@ pub fn automatic(change: &AiChange, risk: AiRisk) -> bool {
                 | AiChange::Archive { .. }
                 | AiChange::Move { .. }
                 | AiChange::AddEvent { .. }
+                | AiChange::TaskDone { .. }
         )
 }
 
@@ -486,6 +512,9 @@ pub fn apply(reader: &dyn Reader, writer: &dyn Writer, change: &AiChange) -> App
     };
     if abilities::is_own(change) {
         return abilities::apply(&Look(reader), writer, change);
+    }
+    if tasks::is_own(change) {
+        return tasks::apply(&Look(reader), writer, change);
     }
     // The inverse is complete before anything is done.
     match plan(&Look(reader), change) {
@@ -600,6 +629,15 @@ pub fn undo(writer: &dyn Writer, undo: &Undo) -> Result<()> {
         Undo::Away { before, set } => abilities::undo_away(writer, before, set),
         Undo::NewLabel { id } => writer.remove_new_label(id),
         Undo::NewFolder { id } => writer.remove_new_folder(id),
+        Undo::TaskDone { id, done } => writer.set_task_done(id, *done),
+        Undo::TaskDue { id, from, to } => writer.change_task_due(id, (&from.0, from.1), (&to.0, to.1)),
+        Undo::Recreate { input, done } => {
+            let id = writer.save_event(input)?;
+            if *done {
+                writer.set_task_done(&id, true)?;
+            }
+            Ok(())
+        }
     }
 }
 

@@ -48,6 +48,7 @@ pub(super) const CALENDARS_CAPABILITY: &str = "urn:ietf:params:jmap:calendars";
 /// The span an agenda may cover when the server does not say.
 const FALLBACK_SPAN_SECS: u64 = 366 * 86_400;
 const NO_SUCH_EVENT: &str = "the event no longer exists on the server";
+const TASK_CHANGED: &str = "the task changed since it was suggested";
 
 impl Connection {
     pub(super) fn calendar_account_id(&self) -> String {
@@ -228,6 +229,23 @@ impl Connection {
     pub async fn respond_to_event(&self, id: &str, status: &str) -> Result<()> {
         let me = self.my_addresses().await?;
         self.change(&self.calendar_account_id(), id, true, |event| jscal::respond_patch(event, &me, status)).await
+    }
+
+    /// Moves the due time of a task from `from` to `to` (each the `start` and `all_day` of
+    /// [`EventInput`]), patching only that, as of the state it was read at. A task whose due time
+    /// is no longer `from`, or an entry that is no task, is `Error::Invalid` and nothing is written.
+    pub async fn change_task_due(&self, id: &str, from: (&str, bool), to: (&str, bool)) -> Result<()> {
+        let calendars = self.calendars_in(&self.calendar_account_id()).await?;
+        self.change(&self.calendar_account_id(), id, false, |event| {
+            let now = jscal::current_input(event).ok_or_else(|| Error::invalid(TASK_CHANGED))?;
+            if !now.is_task || (now.start.as_str(), now.all_day) != from {
+                return Err(Error::invalid(TASK_CHANGED));
+            }
+            let wanted = EventInput { start: to.0.to_string(), all_day: to.1, ..now.clone() };
+            jscal::validate(&wanted, &calendars, Some(&now))?;
+            jscal::update_patch(event, &wanted)
+        })
+        .await
     }
 
     pub async fn set_task_done(&self, id: &str, done: bool) -> Result<()> {
