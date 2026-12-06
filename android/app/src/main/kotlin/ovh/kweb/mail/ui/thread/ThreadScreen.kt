@@ -56,6 +56,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -81,6 +82,7 @@ import ovh.kweb.mail.ui.transfer.ActiveTransfer
 import ovh.kweb.mail.ui.transfer.DownloadFailure
 import ovh.kweb.mail.ui.transfer.DownloadRules
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ovh.kweb.mail.R
@@ -408,6 +410,12 @@ fun ThreadScreen(
         ActionRules.replyAllPrimary(actionPrefs.replyAllDefault, body?.let { it.to.size + it.cc.size } ?: target.to.size)
     } ?: false
 
+    // With a single recipient Reply all would do what Reply does, so the bar leaves it out.
+    val replyAllOffered = replyTarget?.let { target ->
+        val body = (state.bodies[target.id] as? BodyState.Loaded)?.body
+        ActionRules.replyAllOffered(body?.let { it.to.size + it.cc.size } ?: target.to.size.takeIf { it > 0 })
+    } ?: true
+
     // The list is made here, above the bar: once the subject heading has scrolled out the bar shows it on one line.
     val listState = rememberLazyListState()
     val headingPx = with(androidx.compose.ui.platform.LocalDensity.current) { 56.dp.toPx() }.toInt()
@@ -565,6 +573,24 @@ fun ThreadScreen(
         // Item 0 is the subject. A target that is the first message needs no scroll, but stays the target: older
         // messages that arrive later land above it, and the list then goes to it.
         val landIndex = state.scrollToId?.let { id -> state.messages.indexOfFirst { it.id == id } }?.takeIf { it >= 1 }?.plus(1)
+        // Coming back from a screen opened over this one (the assistant's chat), the list is rebuilt while the messages are
+        // read again; a saved position past the few items there are then is cut back to the top. The place is kept here and
+        // put back once the list has grown to it; it is only written after that, so the cut-back never overwrites it.
+        var savedIndex by rememberSaveable { androidx.compose.runtime.mutableIntStateOf(0) }
+        var savedOffset by rememberSaveable { androidx.compose.runtime.mutableIntStateOf(0) }
+        var placeBack by remember { mutableStateOf(savedIndex == 0) }
+        LaunchedEffect(listState, placeBack) {
+            if (!placeBack) {
+                snapshotFlow { listState.layoutInfo.totalItemsCount }.first { it > savedIndex }
+                if (listState.firstVisibleItemIndex != savedIndex) listState.scrollToItem(savedIndex, savedOffset)
+                placeBack = true
+            } else {
+                snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }.collect { (i, o) ->
+                    savedIndex = i
+                    savedOffset = o
+                }
+            }
+        }
         // A screen the user moved is theirs, also before the target is known (older messages still loading).
         LaunchedEffect(listState) {
             listState.interactionSource.interactions.collect { if (it is DragInteraction.Start) scrollDone = true }
@@ -696,6 +722,7 @@ fun ThreadScreen(
             onForward = { replyTarget?.let { vm.startDraft(DraftKind.Forward(it.id)) } },
             modifier = Modifier.align(Alignment.BottomCenter).padding(16.dp),
             replyAllFirst = replyAllFirst,
+            replyAllOffered = replyAllOffered,
         )
         }
     }

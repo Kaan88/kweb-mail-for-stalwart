@@ -87,6 +87,8 @@ class HomeActions(
     val openMail: (folderId: String?) -> Unit,
     val openFlagged: () -> Unit,
     val openCalendar: () -> Unit,
+    /** The next-event tile opens that event's own screen. */
+    val openEvent: (eventId: String, recurrenceId: String?) -> Unit = { _, _ -> },
     val openFiles: () -> Unit,
     val openSearch: () -> Unit,
     val openDeliveryCheck: () -> Unit,
@@ -136,6 +138,7 @@ fun HomeScreen(
     val catchUp: ovh.kweb.mail.ui.catchup.CatchUpViewModel = viewModel()
     val catchUpOffered by catchUp.offered.collectAsStateWithLifecycle()
     val catchUpState by catchUp.state.collectAsStateWithLifecycle()
+    val catchUpLast by catchUp.last.collectAsStateWithLifecycle()
 
     // What the runs of the sparkle buttons say; while a sheet is open it shows them itself.
     val sparkle: ovh.kweb.mail.ui.attention.SparkleRunViewModel = viewModel()
@@ -216,6 +219,17 @@ fun HomeScreen(
                 }
             }
 
+            // After a run: the user can tell "nothing new" from a count that has not been looked at.
+            if (catchUpOffered) {
+                catchUpLast?.let { last ->
+                    Text(
+                        stringResource(if (last.mails == 0) R.string.home_caught_up_at else R.string.home_summary_at, AttentionWords.time(last.at, clock)),
+                        modifier = Modifier.padding(horizontal = 6.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
             if (tiles.unread) {
                 UnreadTile(state, marked, sparks(HomeTile.UNREAD), { actions.openMail(state.unreadFolderId) }) { openSheet(HomeTile.UNREAD) }
             }
@@ -226,7 +240,7 @@ fun HomeScreen(
                 Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (showEvent || showFlagged) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (showEvent) EventTile(state, clock, texts, sparks(HomeTile.NEXT_EVENT), actions.openCalendar) { openSheet(HomeTile.NEXT_EVENT) }
+                            if (showEvent) EventTile(state, clock, texts, sparks(HomeTile.NEXT_EVENT), { state.next?.let { actions.openEvent(it.eventId, it.recurrenceId) } ?: actions.openCalendar() }) { openSheet(HomeTile.NEXT_EVENT) }
                             if (showFlagged) FlaggedTile(state, actions.openFlagged)
                         }
                     }

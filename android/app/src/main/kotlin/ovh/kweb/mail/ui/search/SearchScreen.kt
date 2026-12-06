@@ -70,7 +70,13 @@ fun SearchScreen(onBack: () -> Unit, onOpen: (threadId: String, messageId: Strin
     val state by vm.state.collectAsStateWithLifecycle()
     val focus = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
-    LaunchedEffect(Unit) { focus.requestFocus() }
+    // Only on the first open with nothing typed: not after a recent search, a return from a result or a back preview.
+    LaunchedEffect(Unit) {
+        if (!vm.focusAsked && state.query.isEmpty()) {
+            vm.focusAsked = true
+            runCatching { focus.requestFocus() }
+        }
+    }
     // The field keeps its own cursor and composing text; it is set here only where the words come from
     // outside (a recent search, the clear button), with the cursor at the end.
     var field by remember { mutableStateOf(TextFieldValue(state.query, TextRange(state.query.length))) }
@@ -136,6 +142,7 @@ fun SearchScreen(onBack: () -> Unit, onOpen: (threadId: String, messageId: Strin
                         state.recents,
                         onPick = {
                             field = TextFieldValue(it, TextRange(it.length))
+                            focusManager.clearFocus()
                             vm.onQueryChange(it)
                         },
                         onForget = vm::forgetRecent,

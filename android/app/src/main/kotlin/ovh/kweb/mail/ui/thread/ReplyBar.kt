@@ -34,6 +34,8 @@ fun ReplyBar(
     modifier: Modifier = Modifier,
     /** The setting "Reply all by default" for a message with more than one recipient: Reply all is the filled button and Reply the other. */
     replyAllFirst: Boolean = false,
+    /** False when the message has a single recipient: Reply all would be the same as Reply, so it is left out. */
+    replyAllOffered: Boolean = true,
 ) {
     val colors = MaterialTheme.colorScheme
     Surface(
@@ -43,19 +45,22 @@ fun ReplyBar(
         shadowElevation = 6.dp,
     ) {
         Row(Modifier.padding(8.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            val allFirst = replyAllFirst && replyAllOffered
             Segment(
-                Modifier.weight(1.3f),
+                Modifier.weight(if (replyAllOffered) 1.3f else 2.6f),
                 RoundedCornerShape(topStart = 24.dp, bottomStart = 24.dp, topEnd = 8.dp, bottomEnd = 8.dp),
                 colors.primary,
                 colors.onPrimary,
                 enabled,
-                if (replyAllFirst) onReplyAll else onReply,
+                if (allFirst) onReplyAll else onReply,
             ) {
-                Icon(painterResource(if (replyAllFirst) R.drawable.ic_reply_all else R.drawable.ic_reply), contentDescription = null, modifier = Modifier.size(20.dp))
-                Text(stringResource(if (replyAllFirst) R.string.action_reply_all else R.string.action_reply), style = MaterialTheme.typography.labelLarge)
+                Icon(painterResource(if (allFirst) R.drawable.ic_reply_all else R.drawable.ic_reply), contentDescription = null, modifier = Modifier.size(20.dp))
+                Text(stringResource(if (allFirst) R.string.action_reply_all else R.string.action_reply), style = MaterialTheme.typography.labelLarge)
             }
-            Segment(Modifier.weight(1.3f), RoundedCornerShape(8.dp), colors.surfaceContainer, colors.onSurface, enabled, if (replyAllFirst) onReply else onReplyAll) {
-                Text(stringResource(if (replyAllFirst) R.string.action_reply else R.string.action_reply_all), style = MaterialTheme.typography.labelLarge)
+            if (replyAllOffered) {
+                Segment(Modifier.weight(1.3f), RoundedCornerShape(8.dp), colors.surfaceContainer, colors.onSurface, enabled, if (allFirst) onReply else onReplyAll) {
+                    Text(stringResource(if (allFirst) R.string.action_reply else R.string.action_reply_all), style = MaterialTheme.typography.labelLarge)
+                }
             }
             Segment(
                 Modifier.weight(0.7f),

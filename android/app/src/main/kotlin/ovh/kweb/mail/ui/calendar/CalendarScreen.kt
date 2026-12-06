@@ -211,6 +211,8 @@ fun CalendarScreen(
                         if (boxOpen && !tasksMode) vm.goToToday()
                     },
                 )
+                // The chips sit above the week strip, so they stay put when the strip goes away in the Tasks view.
+                ModeChips(mode, vm::setMode)
                 if (!tasksMode) {
                     WeekStrip(
                         selected = state.selected,
@@ -221,7 +223,6 @@ fun CalendarScreen(
                         onWeek = vm::moveWeek,
                     )
                 }
-                ModeChips(mode, vm::setMode)
             }
         },
         bottomBar = bottomBar,

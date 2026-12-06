@@ -225,15 +225,17 @@ fun NotificationsScreen(onBack: () -> Unit, onOpenFolders: () -> Unit, onOpenBut
     choosing?.let { choice ->
         AlertDialog(
             onDismissRequest = { choosing = null },
-            title = { Text(choice.name.ifBlank { choice.address }) },
+            title = { Text(choice.address) },
             text = {
                 Column {
-                    Text(
-                        choice.address,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(bottom = 8.dp),
-                    )
+                    if (choice.name.isNotBlank() && choice.name != choice.address) {
+                        Text(
+                            choice.name,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = 8.dp),
+                        )
+                    }
                     NotificationsRules.modes.forEach { mode ->
                         Row(
                             Modifier

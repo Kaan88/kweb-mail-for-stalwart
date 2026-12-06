@@ -120,6 +120,16 @@ fun AssistantScreen(
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
                     }
                 },
+                actions = {
+                    // Save is in the top bar, not three screens down.
+                    TextButton(onClick = vm::save, enabled = !state.saving && !state.switching) {
+                        if (state.saving) {
+                            CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                        } else {
+                            Text(stringResource(R.string.assistant_save))
+                        }
+                    }
+                },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
             )
         },
@@ -414,20 +424,6 @@ private fun Form(
             color = colors.onSurfaceVariant,
             style = MaterialTheme.typography.bodyMedium,
         )
-
-        // The main action: a filled pill, 52 dp high.
-        Button(
-            onClick = vm::save,
-            enabled = !state.saving && !state.switching,
-            shape = CircleShape,
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).height(52.dp),
-        ) {
-            if (state.saving) {
-                CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = colors.onPrimary)
-            } else {
-                Text(stringResource(R.string.assistant_save), style = MaterialTheme.typography.labelLarge)
-            }
-        }
 
         // Only a stored service can be removed (its key and agreement go with it).
         if (form.serviceId.isNotEmpty()) {

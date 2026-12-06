@@ -108,7 +108,9 @@ class HomeViewModel(app: Application, private val session: AccountSession) : And
         val boxes = core.mailboxes()
         val inboxBox = boxes.firstOrNull { it.role == "inbox" }
         val inbox = inboxBox?.let { core.messages(it.id, 300u, 0u) }.orEmpty()
-        val flagged = HomeRules.flagged(inbox)
+        // The same query the Flagged list runs (conversations in the Inbox with a star), not the newest 300 mails.
+        val flagged = inboxBox?.let { runCatching { core.threads(it.id, uniffi.kweb_core.ListFilter.FLAGGED, 200u, 0u) }.getOrNull() }
+            ?.map { it.newest } ?: HomeRules.flagged(inbox)
         // The unread tile covers the folders the user chose for this account (the Inbox alone by default).
         val covered = HomeRules.covered(boxes, UiPrefs(getApplication()).homeFolders(session.record.id))
         val lists = if (covered.size == 1 && covered[0].id == inboxBox?.id) listOf(inbox) else covered.map { box -> core.messages(box.id, 300u, 0u) }

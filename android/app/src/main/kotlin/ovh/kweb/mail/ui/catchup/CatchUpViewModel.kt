@@ -43,6 +43,9 @@ data class CatchUpAsk(
     val showCost: Boolean,
 )
 
+/** The last run that gave a result, for the line on Home: when it was, and whether it found any mail to sum up. */
+data class CatchUpLast(val at: Long, val mails: Int)
+
 sealed interface CatchUpState {
     data object Idle : CatchUpState
 
@@ -65,12 +68,16 @@ sealed interface CatchUpState {
 class CatchUpViewModel(app: Application, private val session: AccountSession) : AndroidViewModel(app) {
     private val stateFlow = MutableStateFlow<CatchUpState>(CatchUpState.Idle)
     private val offeredFlow = MutableStateFlow(false)
+    private val lastFlow = MutableStateFlow<CatchUpLast?>(null)
 
     /** Each start gets a number; Stop, closing and sign-out move it on, so a late step of an older start sends nothing. */
     private val generation = RunGeneration()
     private var job: Job? = null
 
     val state: StateFlow<CatchUpState> get() = stateFlow
+
+    /** The last result of this session, kept after it is closed so Home can say "nothing new" or when it ran. */
+    val last: StateFlow<CatchUpLast?> get() = lastFlow
 
     /** The assistant is on and summaries are allowed: the entry is shown. */
     val offered: StateFlow<Boolean> get() = offeredFlow
@@ -85,6 +92,7 @@ class CatchUpViewModel(app: Application, private val session: AccountSession) : 
                     running?.takeIf { it.runId.isNotEmpty() }?.let { cancelCore(it.runId) }
                     stateFlow.value = CatchUpState.Idle
                     offeredFlow.value = false
+                    lastFlow.value = null
                 }
             }
         }
@@ -168,7 +176,9 @@ class CatchUpViewModel(app: Application, private val session: AccountSession) : 
             } ?: return
             // Stopped while it ran: what came back is dropped.
             if ((stateFlow.value as? CatchUpState.Running)?.runId != runId) return
-            stateFlow.value = CatchUpState.Done(result, service, showCost, System.currentTimeMillis() / 1000, canFind = settings.allowExtract)
+            val now = System.currentTimeMillis() / 1000
+            lastFlow.value = CatchUpLast(now, result.mails.toInt())
+            stateFlow.value = CatchUpState.Done(result, service, showCost, now, canFind = settings.allowExtract)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

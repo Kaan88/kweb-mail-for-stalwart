@@ -208,8 +208,8 @@ private fun spec(motion: RouteMotion): ContentTransform = when (motion) {
     RouteMotion.Pop ->
         ContentTransform(
             slideInHorizontally(tween(SLIDE_MS, easing = LinearEasing)) { -it / 4 } + fadeIn(tween(SLIDE_MS, easing = LinearEasing)),
-            // Mostly opaque all the way (as the system's own back preview): the slide carries it off the screen.
-            slideOutHorizontally(tween(SLIDE_MS, easing = LinearEasing)) { it } + fadeOut(tween(SLIDE_MS, easing = LinearEasing), targetAlpha = 0.85f),
+            // Fully opaque all the way (as the system's own back preview): the slide carries it off the screen; a fade let text ghost through.
+            slideOutHorizontally(tween(SLIDE_MS, easing = LinearEasing)) { it },
             targetContentZIndex = -1f,
         )
     RouteMotion.Fade -> fadeIn(tween(220, 90)) togetherWith fadeOut(tween(90))

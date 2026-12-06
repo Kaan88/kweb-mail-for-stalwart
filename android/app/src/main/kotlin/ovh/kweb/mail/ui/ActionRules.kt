@@ -54,4 +54,7 @@ object ActionRules {
      * counts To and Cc); with one recipient (or none known) it is Reply as before.
      */
     fun replyAllPrimary(setting: Boolean, recipients: Int): Boolean = setting && recipients > 1
+
+    /** Reply all is offered only when it could differ from Reply: more than one recipient, or none known (it is then not hidden). */
+    fun replyAllOffered(recipients: Int?): Boolean = recipients == null || recipients != 1
 }

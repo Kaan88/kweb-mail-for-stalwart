@@ -183,6 +183,17 @@ private fun RuleList(state: FiltersUi, c: FiltersController) {
         if (state.textOnly) {
             TextOnly(core, state, c)
         } else {
+            if (!preview) {
+                Button(
+                    onClick = c::addRule,
+                    enabled = !state.busy,
+                    shape = CircleShape,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(top = 12.dp, bottom = 4.dp).heightIn(min = 52.dp),
+                ) {
+                    Icon(Icons.Filled.Add, contentDescription = null)
+                    Text(stringResource(R.string.filters_add), modifier = Modifier.padding(start = 8.dp), style = MaterialTheme.typography.labelLarge)
+                }
+            }
             if (state.rules.isEmpty() && !preview) Quiet(stringResource(R.string.filters_empty))
             if (state.rules.isNotEmpty() && !core.active && !preview) Quiet(stringResource(R.string.filters_off_hint), bottom = 8)
             if (state.rules.isNotEmpty()) {
@@ -204,17 +215,6 @@ private fun RuleList(state: FiltersUi, c: FiltersController) {
                             onEnabled = { c.setRuleEnabled(rule.id, it) },
                         )
                     }
-                }
-            }
-            if (!preview) {
-                Button(
-                    onClick = c::addRule,
-                    enabled = !state.busy,
-                    shape = CircleShape,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).padding(top = 16.dp).heightIn(min = 52.dp),
-                ) {
-                    Icon(Icons.Filled.Add, contentDescription = null)
-                    Text(stringResource(R.string.filters_add), modifier = Modifier.padding(start = 8.dp), style = MaterialTheme.typography.labelLarge)
                 }
             }
         }

@@ -128,7 +128,8 @@ fun LogsScreen(onBack: () -> Unit, vm: AdminLogsViewModel = viewModel()) {
                     FilterChip(selected = state.level == level, onClick = { c.setLevel(level) }, label = { Text(stringResource(label)) })
                 }
             }
-            Notices(state.error, null, c::dismissError) {}
+            // A failed first read shows its one error box with Retry below, not a second bar for the same thing.
+            if (state.phase != LogPhase.FAILED) Notices(state.error, null, c::dismissError) {}
             when (state.phase) {
                 LogPhase.IDLE, LogPhase.LOADING -> LoadingBox()
                 LogPhase.FAILED -> FailureBox(stringResource(R.string.admin_logs_load_failed), onRetry = c::search)

@@ -254,11 +254,11 @@ private fun SignedInContent(app: AppViewModel, snackbar: SnackbarHostState) {
                             app.switchTo(Route.MailList)
                         },
                         openFlagged = {
-                            mailList.selectFolder(null)
-                            mailList.selectFilter(uniffi.kweb_core.ListFilter.FLAGGED)
+                            mailList.show(null, uniffi.kweb_core.ListFilter.FLAGGED)
                             app.switchTo(Route.MailList)
                         },
                         openCalendar = { app.switchTo(Route.Calendar) },
+                        openEvent = { eventId, recurrenceId -> app.open(Route.Event(eventId, recurrenceId)) },
                         openTasks = { calendar.showTasks(); app.switchTo(Route.Calendar) },
                         openFiles = { app.switchTo(Route.Files) },
                         openSearch = {

@@ -267,12 +267,32 @@ class ChatViewModel(app: Application, private val session: AccountSession) : And
         }
     }
 
-    /** Deletes one earlier chat; when it is the one on screen a new chat begins. */
+    private val pendingDeletes = HashMap<String, kotlinx.coroutines.Job>()
+
+    /**
+     * Takes one earlier chat out of the list at once and deletes it after [UNDO_MILLIS] unless [undoDeleteEarlier] came
+     * first; when it is the one on screen a new chat begins then.
+     */
     fun deleteEarlier(id: String) {
+        if (pendingDeletes.containsKey(id)) return
+        historyFlow.update { list -> list?.filterNot { it.id == id } }
+        pendingDeletes[id] = viewModelScope.launch {
+            kotlinx.coroutines.delay(UNDO_MILLIS)
+            pendingDeletes.remove(id)
+            deleteNow(id)
+        }
+    }
+
+    /** The Undo of [deleteEarlier]: the chat stays. */
+    fun undoDeleteEarlier(id: String) {
+        pendingDeletes.remove(id)?.cancel()
+        loadHistory()
+    }
+
+    private fun deleteNow(id: String) {
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) { session.core.aiChatDelete(id) }
-                historyFlow.update { list -> list?.filterNot { it.id == id } }
                 promptsFlow.value = null
                 if (id == chatId) restart(restarted = false)
             } catch (e: CancellationException) {
@@ -604,6 +624,7 @@ class ChatViewModel(app: Application, private val session: AccountSession) : And
     }
 
     private companion object {
+        const val UNDO_MILLIS = 5_000L
         fun newChatId(): String = UUID.randomUUID().toString()
     }
 }

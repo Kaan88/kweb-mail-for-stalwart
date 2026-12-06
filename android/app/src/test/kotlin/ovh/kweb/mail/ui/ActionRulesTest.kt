@@ -61,4 +61,11 @@ class ActionRulesTest {
         assertFalse(ActionRules.replyAllPrimary(setting = true, recipients = 0))
         assertFalse(ActionRules.replyAllPrimary(setting = false, recipients = 4))
     }
+
+    @Test fun replyAllIsLeftOutOnlyForASingleRecipient() {
+        assertFalse(ActionRules.replyAllOffered(1))
+        assertTrue(ActionRules.replyAllOffered(2))
+        assertTrue(ActionRules.replyAllOffered(0))
+        assertTrue(ActionRules.replyAllOffered(null))
+    }
 }
