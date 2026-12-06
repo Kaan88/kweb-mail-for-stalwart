@@ -141,8 +141,9 @@ impl Core {
                 }
             }
         }
-        // The look-back moves only now, when a result was made.
-        self.store.kv_set(&account_id, LAST_KEY, &now().to_string())?;
+        // The look-back moves only now, when a result was made, and only up to the newest mail that was
+        // sent: mail that reached the cache during the run (a late sync) is offered next time.
+        self.store.kv_set(&account_id, LAST_KEY, &catchup::next_since(&prep.chosen, prep.since).to_string())?;
         Ok(AiCatchUp {
             groups,
             mails: prep.chosen.mails.len() as u32,

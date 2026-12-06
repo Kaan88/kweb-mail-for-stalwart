@@ -160,12 +160,14 @@ class Notifier(context: Context) {
 
     /**
      * Shows the server's notices (invited, changed, cancelled, shared) of [record], each as a notification of its own on the
-     * Invitations and sharing channel, the newest [NoticeRules.MOST] at most. The words are the other person's (a name, an
-     * event title) and are shown as text only. Returns true: the notices are handled, and the core tells the server so.
+     * Invitations and sharing channel, the newest [NoticeRules.MOST], and the rest as one summary. The words are the other
+     * person's (a name, an event title) and are shown as text only. Returns true only when every notice reached the screen
+     * that way; false (notifications or the channel off, the account going away) and the core offers them again later.
      */
     fun showNotices(record: AccountRecord, notices: List<Notice>): Boolean {
-        if (Settings.isGone(record)) return true
         Channels.ensure(context)
+        val importance = manager.getNotificationChannel(Channels.NOTICES)?.importance
+        if (!NoticeRules.canShow(manager.areNotificationsEnabled(), importance, Settings.isGone(record))) return false
         val label = labelOf(record)
         val now = Instant.now()
         for (notice in NoticeRules.newest(notices)) {
@@ -188,6 +190,19 @@ class Notifier(context: Context) {
                 }
                 .build()
             manager.notify(NoticeRules.tag(record, notice), NoticeRules.ID, notification)
+        }
+        val rest = NoticeRules.rest(notices)
+        if (rest > 0) {
+            val open = NotificationIntents.openNotice(context, record, NoticeRules.restTag(record).hashCode(), NoticeRules.restOpens(notices))
+            val summary = NotificationCompat.Builder(context, Channels.NOTICES)
+                .setSmallIcon(R.drawable.ic_stat_mail)
+                .setContentTitle(context.resources.getQuantityString(R.plurals.notice_more, rest, rest))
+                .setCategory(NotificationCompat.CATEGORY_EVENT)
+                .setAutoCancel(true)
+                .setContentIntent(open)
+                .apply { label?.let { setSubText(it) } }
+                .build()
+            manager.notify(NoticeRules.restTag(record), NoticeRules.ID, summary)
         }
         return true
     }

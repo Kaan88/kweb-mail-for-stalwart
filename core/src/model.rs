@@ -944,7 +944,7 @@ pub struct AiCatchUp {
     pub groups: Vec<AiCatchUpGroup>,
     /// Mails that were sent.
     pub mails: u32,
-    /// Unread mail since then that was left out (the most is 30).
+    /// Unread mail since then that was left out (the most is 30): newer than every mail sent, for the next run.
     pub more: u32,
     /// The time it looked back to (Unix seconds).
     pub since: i64,

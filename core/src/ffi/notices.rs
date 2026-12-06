@@ -14,7 +14,7 @@ impl Core {
 
     /// Switches the notices for this account on or off. Off: nothing is read from the server for them.
     pub fn set_notices_enabled(&self, on: bool) -> Result<()> {
-        notices::set_enabled(&self.store, &self.account_id()?, on)
+        notices::set_enabled(&self.store, &self.account_id()?, on, super::now())
     }
 
     /// What the server holds for the user now, oldest first, without showing or acknowledging anything.

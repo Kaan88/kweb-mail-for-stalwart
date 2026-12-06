@@ -35,11 +35,13 @@ internal object NotificationKeys {
     /**
      * Whether the notification ([tag], [id]) on screen belongs to [record]. For the legacy account: no tag, and
      * the id is the summary, a reminder's or a mail's (1000 or more); never the service entry (2), the test (3)
-     * or the check (4). For the others: the tag is the account's id.
+     * or the check (4). For the others: the tag is the account's id. For every account also its server notices
+     * (`notice:<id>:...`, [NoticeRules.owns]).
      */
     fun owns(record: AccountRecord, tag: String?, id: Int): Boolean =
-        if (record.legacy) tag == null && (id == SUMMARY_ID || ReminderRules.isReminderId(id) || id >= FIRST_MAIL_ID)
-        else tag == record.id
+        NoticeRules.owns(record, tag, id) ||
+            if (record.legacy) tag == null && (id == SUMMARY_ID || ReminderRules.isReminderId(id) || id >= FIRST_MAIL_ID)
+            else tag == record.id
 
     /** Ids below this are the app's own; the core keeps mail ids at or above it. */
     const val FIRST_MAIL_ID = 1000

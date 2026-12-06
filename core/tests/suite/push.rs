@@ -425,7 +425,7 @@ fn now_secs() -> i64 {
 }
 
 #[tokio::test]
-async fn a_notice_is_shown_once_and_acknowledged_and_an_old_one_is_left_alone() {
+async fn a_notice_is_shown_once_and_stays_on_the_server_and_an_old_one_is_left_alone() {
     let r = rig(fast()).await;
     let now = now_secs();
     // The first look sets the baseline (a few minutes back): this one is older and stays on the server, unshown.
@@ -443,12 +443,28 @@ async fn a_notice_is_shown_once_and_acknowledged_and_an_old_one_is_left_alone() 
         (shown[0].local_start.as_deref(), shown[0].time_zone.as_deref()),
         (Some("2026-11-26T10:00:00"), Some("Europe/Istanbul"))
     );
-    // Acknowledged: gone from the server; the old one is still there.
-    assert_eq!(r.server.notice_ids(), (vec!["old".to_string()], Vec::<String>::new()));
+    // Shown, but left on the server for the account's other clients (a tablet, the cli).
+    assert_eq!(r.server.notice_ids(), (vec!["n1".to_string(), "old".to_string()], vec!["s1".to_string()]));
 
     // Nothing new, nothing again.
     push::check_once(&r.deps, OnScreen::Unknown).await.unwrap();
     assert_eq!(r.rec.notices.lock().unwrap().len(), 2);
+}
+
+#[tokio::test]
+async fn a_notice_this_device_showed_is_destroyed_only_once_it_is_a_week_old() {
+    let r = rig(fast()).await;
+    let now = now_secs();
+    push::check_once(&r.deps, OnScreen::Unknown).await.unwrap();
+    let week = kweb_core::notices::CLEANUP_AFTER_SECS;
+    // Shown by this device a week ago (its id is in the device's list), one it never showed, and a new one.
+    r.server.add_notice("event", event_notice("shown", "created", "Lunch", now - week - 60));
+    r.server.add_notice("event", event_notice("unseen", "created", "Dinner", now - week - 60));
+    r.server.add_notice("event", event_notice("n1", "created", "Tea", now));
+    r.deps.store.kv_set(&r.deps.account.id, "notices_seen", r#"["ce:shown"]"#).unwrap();
+    push::check_once(&r.deps, OnScreen::Unknown).await.unwrap();
+    assert_eq!(r.rec.notices.lock().unwrap().iter().map(|n| n.id.as_str()).collect::<Vec<_>>(), ["ce:n1"]);
+    assert_eq!(r.server.notice_ids().0, ["n1", "unseen"]);
 }
 
 #[tokio::test]
@@ -464,16 +480,21 @@ async fn notices_the_host_could_not_handle_are_offered_again_and_a_switched_off_
     r.rec.refuse_notices.store(false, std::sync::atomic::Ordering::SeqCst);
     push::check_once(&r.deps, OnScreen::Unknown).await.unwrap();
     assert_eq!(r.rec.notices.lock().unwrap().len(), 1);
-    assert!(r.server.notice_ids().0.is_empty());
+    assert_eq!(r.server.notice_ids().0, ["n1"]);
 
     // Switched off for the account: nothing is read, shown or destroyed.
-    kweb_core::notices::set_enabled(&r.deps.store, &r.deps.account.id, false).unwrap();
+    kweb_core::notices::set_enabled(&r.deps.store, &r.deps.account.id, false, now).unwrap();
     r.server.add_notice("event", event_notice("n2", "destroyed", "Cancelled", now));
     r.server.reset_request_counts();
     push::check_once(&r.deps, OnScreen::Unknown).await.unwrap();
     assert_eq!(r.rec.notices.lock().unwrap().len(), 1);
     assert_eq!(r.server.request_count("CalendarEventNotification/query"), 0);
-    assert_eq!(r.server.notice_ids().0, ["n2"]);
+    assert_eq!(r.server.notice_ids().0, ["n1", "n2"]);
+
+    // Switched on again an hour later: what the server made while they were off is not shown.
+    kweb_core::notices::set_enabled(&r.deps.store, &r.deps.account.id, true, now + 3_600).unwrap();
+    push::check_once(&r.deps, OnScreen::Unknown).await.unwrap();
+    assert_eq!(r.rec.notices.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -486,7 +507,7 @@ async fn the_live_connection_shows_a_notice_when_the_server_pushes_its_type_and_
     r.server.push_notice_state();
     eventually("the notice", move || !rec.notices.lock().unwrap().is_empty()).await;
     assert_eq!(r.rec.notices.lock().unwrap()[0].id, "ce:n1");
-    assert!(r.server.notice_ids().0.is_empty());
+    assert_eq!(r.server.notice_ids().0, ["n1"]);
     // No mail changed: no notification plan.
     assert!(r.rec.plans().is_empty());
     handle.stop().await;
