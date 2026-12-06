@@ -370,6 +370,53 @@ impl Writer for CoreWriter<'_> {
         Ok(id)
     }
 
+    fn change_event_fields(
+        &self,
+        id: &str,
+        recurrence_id: Option<&str>,
+        before: &crate::model::AiEventFields,
+        after: &crate::model::AiEventFields,
+    ) -> Result<()> {
+        self.check()?;
+        self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move {
+            conn.change_event_fields(id, recurrence_id, before, after).await
+        })?;
+        self.core.store.agenda_forget_event(self.check()?, id)
+    }
+
+    fn delete_event_checked(
+        &self,
+        id: &str,
+        recurrence_id: Option<&str>,
+        check: &(dyn Fn(&crate::model::AiEventFields, crate::model::DeleteRole) -> Result<()> + Sync),
+    ) -> std::result::Result<Option<String>, (Error, Option<String>)> {
+        self.check().map_err(|e| (e, None))?;
+        let outcome = self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move {
+            Ok(conn.delete_event_checked(id, recurrence_id, check).await)
+        });
+        let outcome = match outcome {
+            Ok(outcome) => outcome,
+            // The budget ran out with the request on its way: not known, and nothing kept.
+            Err(e) => Err((e, None)),
+        };
+        if let Ok(account_id) = self.check() {
+            let _ = self.core.store.agenda_forget_event(account_id, id);
+        }
+        outcome
+    }
+
+    fn restore_event(&self, snapshot: &str) -> Result<()> {
+        self.check()?;
+        self.core
+            .with_connection_within(Some(TOOL_BUDGET), |conn| async move { conn.restore_for_chat(snapshot).await })?;
+        // The series whose occurrence came back is read again; an event made again has a new id.
+        let value: serde_json::Value = serde_json::from_str(snapshot).unwrap_or_default();
+        match value["id"].as_str() {
+            Some(id) => self.core.store.agenda_forget_event(self.check()?, id),
+            None => Ok(()),
+        }
+    }
+
     fn remove_new_folder(&self, id: &str) -> Result<()> {
         self.check()?;
         // Without its mail: a folder that holds mail or folders now is refused by the server's check.
@@ -970,15 +1017,13 @@ impl Core {
             // One write that did not go through: nothing changed, so it can be tried again.
             // A task: a refusal closes the card, as the app shows it; a delete whose outcome is not
             // known keeps its copy to make it again; anything else can be tried again.
-            (Err(Error::Invalid { .. }), change) if crate::assistant::tasks::is_own(change) => {
+            (Err(Error::Invalid { .. }), change) if calendar_change(change) => {
                 (State::Failed(None), Some("could not be done"))
             }
-            (Err(_), change) if crate::assistant::tasks::is_own(change) && applied.undo.is_some() => {
+            (Err(_), change) if calendar_change(change) && applied.undo.is_some() => {
                 (State::Failed(applied.undo), Some("may not have been done"))
             }
-            (Err(_), change) if abilities::is_own(change) || crate::assistant::tasks::is_own(change) => {
-                (State::Pending, None)
-            }
+            (Err(_), change) if abilities::is_own(change) || calendar_change(change) => (State::Pending, None),
             (Err(_), _) => (State::Failed(applied.undo), Some("could not be done")),
         };
         self.settle(proposal_id, state, line);
@@ -1029,4 +1074,9 @@ impl Core {
             *chat = None;
         }
     }
+}
+
+/// A change of the user's calendar (a task or an event): one write each, whose refusal closes its card.
+fn calendar_change(change: &AiChange) -> bool {
+    crate::assistant::tasks::is_own(change) || crate::assistant::events::is_own(change)
 }

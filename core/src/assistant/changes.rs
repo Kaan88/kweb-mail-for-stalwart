@@ -15,7 +15,7 @@ use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime};
 use serde_json::Value;
 
 use super::{
-    abilities, prompts, tasks,
+    abilities, events, prompts, tasks,
     tools::{
         bool_arg, check_id, id_arg, int_arg, optional_id, text_arg, zone_of, Env, Look, Reader, ACTIONS_OFF,
         MESSAGES_PER_CHANGE, NO_FOLDER, NO_MESSAGE,
@@ -74,6 +74,28 @@ pub trait Writer {
     ) -> std::result::Result<String, (Error, Option<String>)>;
     /// Makes an entry again from the server's JSON of it (its uid kept); returns the new id.
     fn recreate(&self, raw: &str) -> Result<String>;
+    /// Changes an event (or one occurrence) from `before` to `after`, only the fields that differ,
+    /// only while it is still `before`; already `after` is done. A meeting the user organises with
+    /// guests is changed with an update to them; an invitation is refused.
+    fn change_event_fields(
+        &self,
+        id: &str,
+        recurrence_id: Option<&str>,
+        before: &crate::model::AiEventFields,
+        after: &crate::model::AiEventFields,
+    ) -> Result<()>;
+    /// Reads the event, lets `check` refuse it, and deletes it (or the occurrence) as of that
+    /// read. Returns what puts it back, None when the guests were told. When it is not known
+    /// whether it was deleted, the error comes with that snapshot.
+    #[allow(clippy::type_complexity)]
+    fn delete_event_checked(
+        &self,
+        id: &str,
+        recurrence_id: Option<&str>,
+        check: &(dyn Fn(&crate::model::AiEventFields, crate::model::DeleteRole) -> Result<()> + Sync),
+    ) -> std::result::Result<Option<String>, (Error, Option<String>)>;
+    /// Puts back what `delete_event_checked` kept.
+    fn restore_event(&self, snapshot: &str) -> Result<()>;
 }
 
 /// How an applied change is taken back.
@@ -118,6 +140,17 @@ pub enum Undo {
     /// A deleted task made again from the server's JSON of it (a new id, the same uid).
     Recreate {
         raw: String,
+    },
+    /// An event's fields set back from `from` to `to`, only while they are still `from`.
+    EventFields {
+        id: String,
+        recurrence_id: Option<String>,
+        from: crate::model::AiEventFields,
+        to: crate::model::AiEventFields,
+    },
+    /// A deleted event or occurrence put back from its snapshot.
+    RestoreEvent {
+        snapshot: String,
     },
 }
 
@@ -187,6 +220,7 @@ pub fn propose(reader: &dyn Reader, env: &Env<'_>, kind: AiToolKind, args: &serd
         AiToolKind::MarkTask | AiToolKind::ChangeTaskDue | AiToolKind::DeleteTask => {
             return tasks::propose(&look, env, kind, args)
         }
+        AiToolKind::ChangeEvent | AiToolKind::DeleteEvent => return events::propose(&look, env, kind, args),
         _ => return refuse(NOT_A_CHANGE),
     }
     let ids = ids_arg(args)?;
@@ -441,6 +475,9 @@ pub fn risk(change: &AiChange) -> AiRisk {
     if tasks::is_own(change) {
         return tasks::risk(change);
     }
+    if events::is_own(change) {
+        return events::risk(change);
+    }
     if messages_of(change).len() > CONFIRM_ABOVE {
         AiRisk::Confirm
     } else {
@@ -529,6 +566,9 @@ pub fn apply(reader: &dyn Reader, writer: &dyn Writer, change: &AiChange) -> App
     }
     if tasks::is_own(change) {
         return tasks::apply(&Look(reader), writer, change);
+    }
+    if events::is_own(change) {
+        return events::apply(writer, change);
     }
     // The inverse is complete before anything is done.
     match plan(&Look(reader), change) {
@@ -648,13 +688,25 @@ pub fn undo(writer: &dyn Writer, undo: &Undo) -> Result<()> {
             writer.change_task_due(id, (&from.0, from.1), (&to.0, to.1), Some(field)).map(|_| ())
         }
         Undo::Recreate { raw } => writer.recreate(raw).map(|_| ()),
+        Undo::EventFields { id, recurrence_id, from, to } => {
+            writer.change_event_fields(id, recurrence_id.as_deref(), from, to)
+        }
+        Undo::RestoreEvent { snapshot } => writer.restore_event(snapshot),
     }
 }
 
 /// Whether an Undo that failed may be tried again: one write that did not go through left
 /// nothing half done (a new entry still there, a task not yet set back or made again).
 pub fn may_retry(undo: &Undo) -> bool {
-    matches!(undo, Undo::Event { .. } | Undo::TaskDone { .. } | Undo::TaskDue { .. } | Undo::Recreate { .. })
+    matches!(
+        undo,
+        Undo::Event { .. }
+            | Undo::TaskDone { .. }
+            | Undo::TaskDue { .. }
+            | Undo::Recreate { .. }
+            | Undo::EventFields { .. }
+            | Undo::RestoreEvent { .. }
+    )
 }
 
 #[cfg(test)]

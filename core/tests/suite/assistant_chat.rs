@@ -19,7 +19,7 @@ use kweb_core::{
     ffi::AiChatListener,
     model::{
         AiActionMode, AiApplied, AiChange, AiChatEnd, AiChatTurn, AiRisk, AiSettings, AiStep, AiTask, AiToolKind,
-        RewriteStyle,
+        DeleteRole, RewriteStyle,
     },
     Error,
 };
@@ -154,7 +154,7 @@ fn the_model_searches_reads_and_answers_and_what_it_read_is_framed_and_escaped()
     let offered = last.tool_names();
     assert!(offered.iter().any(|t| t == "search_mail") && offered.iter().any(|t| t == "archive"));
     // Deleting is only the tap-only cards named here (owner, 2026-12-06); nothing sends or reaches contacts.
-    let tap_only = ["delete_task"];
+    let tap_only = ["delete_task", "delete_event"];
     assert!(!offered.iter().any(|t| t.contains("send")
         || (t.contains("delete") && !tap_only.contains(&t.as_str()))
         || t.contains("contact")));
@@ -1502,4 +1502,145 @@ fn an_undo_that_was_done_already_counts_as_done() {
     rig.server.patch_event(&id, json!({"due": "2026-11-18T17:00:00"}));
     rig.core.ai_undo(moved.id).unwrap();
     assert_eq!(rig.server.event(&id).unwrap()["due"], "2026-11-18T17:00:00");
+}
+
+// ---- events (stage 3) ------------------------------------------------------------------------
+
+fn an_event(title: &str) -> Value {
+    json!({"@type": "Event", "title": title, "start": "2026-11-20T10:00:00", "timeZone": ZONE, "duration": "PT1H",
+        "uid": format!("{title}@example.test"), "priority": 2,
+        "locations": {"l1": {"@type": "Location", "name": "Room 1"}}})
+}
+
+fn a_series() -> Value {
+    json!({"@type": "Event", "title": "Standup", "start": "2026-11-16T09:00:00", "timeZone": ZONE, "duration": "PT15M",
+        "uid": "standup@example.test", "recurrenceRule": {"@type": "RecurrenceRule", "frequency": "daily"}})
+}
+
+fn with_guests(mut event: Value, me_owner: bool) -> Value {
+    event["participants"] = json!({
+        "me": {"@type": "Participant", "name": "Me", "roles": {"attendee": true, "owner": me_owner},
+            "sendTo": {"imip": format!("mailto:{USERNAME}")}},
+        "bo": {"@type": "Participant", "name": "Bo", "roles": {"attendee": true, "owner": !me_owner},
+            "sendTo": {"imip": "mailto:bo@example.test"}}});
+    event
+}
+
+#[test]
+fn an_event_is_changed_only_in_the_fields_named_and_taken_back() {
+    let rig = ready();
+    let id = rig.server.add_event(an_event("Dentist"));
+    rig.core.calendars().unwrap();
+    let card =
+        one_tool(&rig, "change_event", json!({"event_id": id, "start": "2026-11-21T15:00:00", "location": "Room 2"}))
+            .proposals[0]
+            .clone();
+    let AiChange::ChangeEvent { before, after, guests_told, .. } = &card.change else { panic!("{card:?}") };
+    assert_eq!((before.start.as_str(), after.start.as_str()), ("2026-11-20T10:00:00", "2026-11-21T15:00:00"));
+    assert_eq!(after.title, "Dentist");
+    assert!(!guests_told);
+    assert_eq!(card.risk, AiRisk::Change);
+    let untouched = rig.server.event(&id).unwrap();
+    rig.core.ai_apply(card.id.clone()).unwrap();
+    let after = rig.server.event(&id).unwrap();
+    assert_eq!(after["start"], "2026-11-21T15:00:00");
+    assert_eq!(
+        (&after["title"], &after["priority"], &after["uid"]),
+        (&untouched["title"], &untouched["priority"], &untouched["uid"])
+    );
+    assert!(rig.server.scheduled_events().is_empty(), "nobody to tell");
+    rig.core.ai_undo(card.id).unwrap();
+    let back = rig.server.event(&id).unwrap();
+    assert_eq!(back["start"], "2026-11-20T10:00:00");
+    assert!(back["locations"].to_string().contains("Room 1"));
+
+    // Changed elsewhere after the card: refused, nothing written.
+    let card = one_tool(&rig, "change_event", json!({"event_id": id, "title": "Dentist 2"})).proposals[0].clone();
+    rig.server.patch_event(&id, json!({"title": "Dentist (by phone)"}));
+    assert!(refused(rig.core.ai_apply(card.id)).contains("changed"));
+    assert_eq!(rig.server.event(&id).unwrap()["title"], "Dentist (by phone)");
+}
+
+#[test]
+fn one_occurrence_is_changed_or_deleted_and_put_back() {
+    let rig = ready();
+    let id = rig.server.add_event(a_series());
+    rig.core.calendars().unwrap();
+    let rid = "2026-11-18T09:00:00";
+    // A repeating entry needs 'which'.
+    let turn = one_tool(&rig, "change_event", json!({"event_id": id, "title": "Planning"}));
+    assert!(turn.proposals.is_empty());
+    let card = one_tool(
+        &rig,
+        "change_event",
+        json!({"event_id": id, "which": "this", "recurrence_id": rid, "title": "Planning"}),
+    )
+    .proposals[0]
+        .clone();
+    assert!(matches!(&card.change, AiChange::ChangeEvent { recurrence_id: Some(r), series: false, .. } if r == rid));
+    rig.core.ai_apply(card.id.clone()).unwrap();
+    let event = rig.server.event(&id).unwrap();
+    assert_eq!(event["recurrenceOverrides"][rid]["title"], "Planning");
+    assert_eq!(event["title"], "Standup", "the series stays");
+    rig.core.ai_undo(card.id).unwrap();
+    let back = rig.server.event(&id).unwrap();
+    assert_ne!(back["recurrenceOverrides"][rid]["title"], "Planning");
+
+    let delete = one_tool(&rig, "delete_event", json!({"event_id": id, "which": "this", "recurrence_id": rid}))
+        .proposals[0]
+        .clone();
+    assert_eq!(delete.risk, AiRisk::Confirm);
+    rig.core.ai_apply(delete.id.clone()).unwrap();
+    assert_eq!(rig.server.event(&id).unwrap()["recurrenceOverrides"][rid]["excluded"], true);
+    rig.core.ai_undo(delete.id).unwrap();
+    assert_ne!(rig.server.event(&id).unwrap()["recurrenceOverrides"][rid]["excluded"], true);
+}
+
+#[test]
+fn a_deleted_event_comes_back_with_its_uid_and_never_in_a_batch() {
+    let rig = ready();
+    let id = rig.server.add_event(an_event("Lunch"));
+    rig.core.calendars().unwrap();
+    let delete = one_tool(&rig, "delete_event", json!({"event_id": id})).proposals[0].clone();
+    let batch = rig.core.ai_apply_all(vec![delete.id.clone()]).unwrap();
+    assert!(batch.applied.is_empty() && batch.failed[0].message.contains("one at a time"));
+    assert!(rig.core.ai_apply(delete.id.clone()).unwrap().can_undo);
+    assert!(rig.server.event(&id).is_none());
+    rig.core.ai_undo(delete.id).unwrap();
+    let again: Vec<Value> = rig.server.events().into_iter().filter(|e| e["title"] == "Lunch").collect();
+    assert_eq!(again.len(), 1);
+    assert_eq!((&again[0]["uid"], &again[0]["priority"]), (&json!("Lunch@example.test"), &json!(2)));
+}
+
+#[test]
+fn a_meeting_the_user_organises_tells_the_guests_and_an_invitation_is_only_removed() {
+    let rig = ready();
+    let meeting = rig.server.add_event(with_guests(an_event("Review"), true));
+    let invite = rig.server.add_event(with_guests(an_event("Their party"), false));
+    rig.core.calendars().unwrap();
+
+    // The organiser's change goes out as an update; its card asks first and is not in a batch.
+    let change = one_tool(&rig, "change_event", json!({"event_id": meeting, "start": "2026-11-20T11:00:00"})).proposals
+        [0]
+    .clone();
+    assert!(matches!(change.change, AiChange::ChangeEvent { guests_told: true, .. }));
+    assert_eq!(change.risk, AiRisk::Confirm);
+    rig.core.ai_apply(change.id.clone()).unwrap();
+    assert!(rig.server.scheduled_events().contains(&meeting));
+    // The organiser's delete is a cancellation: no Undo.
+    let delete = one_tool(&rig, "delete_event", json!({"event_id": meeting})).proposals[0].clone();
+    assert!(matches!(delete.change, AiChange::DeleteEvent { role: DeleteRole::Organiser, .. }));
+    assert!(!rig.core.ai_apply(delete.id).unwrap().can_undo);
+    assert!(rig.server.event(&meeting).is_none());
+
+    // An invitation is not the user's to change; deleting it tells nobody and can be undone.
+    let turn = one_tool(&rig, "change_event", json!({"event_id": invite, "title": "Mine now"}));
+    assert!(turn.proposals.is_empty());
+    let before = rig.server.scheduled_events().len();
+    let delete = one_tool(&rig, "delete_event", json!({"event_id": invite})).proposals[0].clone();
+    assert!(matches!(delete.change, AiChange::DeleteEvent { role: DeleteRole::Guest, .. }));
+    assert!(rig.core.ai_apply(delete.id.clone()).unwrap().can_undo);
+    assert_eq!(rig.server.scheduled_events().len(), before, "nobody is told");
+    rig.core.ai_undo(delete.id).unwrap();
+    assert!(rig.server.events().iter().any(|e| e["title"] == "Their party"));
 }

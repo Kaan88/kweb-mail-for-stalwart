@@ -781,5 +781,7 @@ impl Reader for NoJunk<'_> {
 
 /// A card that is done only by its own tap, never in a batch.
 fn one_at_a_time(change: &crate::model::AiChange) -> bool {
-    crate::assistant::abilities::is_own(change) || crate::assistant::tasks::one_at_a_time(change)
+    crate::assistant::abilities::is_own(change)
+        || crate::assistant::tasks::one_at_a_time(change)
+        || crate::assistant::events::one_at_a_time(change)
 }

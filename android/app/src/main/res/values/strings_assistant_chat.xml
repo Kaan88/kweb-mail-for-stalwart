@@ -181,6 +181,25 @@
     <string name="chat_task_no_due">No due date</string>
     <string name="chat_delete_task_warning">This deletes the task from your calendar. It is done only when you tap Approve on this card.</string>
     <string name="chat_detail_due">Due</string>
+    <string name="chat_change_event_q">Change the event “%1$s”?</string>
+    <string name="chat_delete_event_q">Delete the event “%1$s”?</string>
+    <string name="chat_event_changed">Changed the event “%1$s”</string>
+    <string name="chat_event_deleted">Deleted the event “%1$s”</string>
+    <string name="chat_delete_event_warning">This deletes the event from your calendar. It is done only when you tap Approve on this card.</string>
+    <string name="chat_delete_event_organiser">You organise this meeting: the guests get a cancellation, and this cannot be undone. It is done only when you tap Approve.</string>
+    <string name="chat_delete_event_guest">This is an invitation: it is taken off your calendar only, and the organiser is not told. It is done only when you tap Approve.</string>
+    <string name="chat_change_event_guests">You organise this meeting: the guests get an update with the change.</string>
+    <string name="chat_event_one_occurrence">This occurrence only</string>
+    <string name="chat_event_whole_series">The whole series</string>
+    <string name="chat_field_none">(none)</string>
+    <string name="chat_detail_which">Which</string>
+    <string name="chat_detail_when">When</string>
+    <string name="chat_detail_place">Place</string>
+    <string name="chat_detail_notes">Notes</string>
+    <plurals name="chat_event_lasting">
+        <item quantity="one">%1$s, %2$d minute</item>
+        <item quantity="other">%1$s, %2$d minutes</item>
+    </plurals>
     <string name="chat_undone">Undone</string>
     <string name="chat_declined">Not done</string>
     <string name="chat_apply_failed">That could not be done.</string>

@@ -910,6 +910,10 @@ pub enum AiToolKind {
     ChangeTaskDue,
     /// Suggests deleting a task; done only on the user's tap.
     DeleteTask,
+    /// Suggests changing an event, or one occurrence of it.
+    ChangeEvent,
+    /// Suggests deleting an event, or one occurrence of it; done only on the user's tap.
+    DeleteEvent,
 }
 
 /// A tool the model is using now. `detail` is plain text of at most 80 characters (the query, a subject,
@@ -1032,6 +1036,47 @@ pub enum AiChange {
         done: bool,
         calendar_name: String,
     },
+    /// An event of the user's own calendar changed: the series (or the one event), or with
+    /// `recurrence_id` one occurrence. `before` is how it was when suggested, `after` what it
+    /// becomes; only the fields that differ are written. `guests_told`: the user organises it and
+    /// has guests, so the server sends them an update. Never automatic.
+    ChangeEvent {
+        event_id: String,
+        recurrence_id: Option<String>,
+        /// A repeating event changed as a whole.
+        series: bool,
+        calendar_name: String,
+        before: AiEventFields,
+        after: AiEventFields,
+        guests_told: bool,
+        /// The event's own time zone when it is not the phone's.
+        zone: Option<String>,
+    },
+    /// An event deleted (or with `recurrence_id` one occurrence). Done only by its own tap: never
+    /// automatic, never in a batch. `role` says who is told: an event the user organises with
+    /// guests is cancelled for them (and cannot be undone); an invitation is only taken off the
+    /// user's own calendar.
+    DeleteEvent {
+        event_id: String,
+        recurrence_id: Option<String>,
+        series: bool,
+        calendar_name: String,
+        fields: AiEventFields,
+        role: DeleteRole,
+        zone: Option<String>,
+    },
+}
+
+/// What a card of the chat shows of an event, and what a change of it writes.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize, uniffi::Record)]
+pub struct AiEventFields {
+    pub title: String,
+    /// Local to the event's own zone, `2026-11-18T17:00:00`.
+    pub start: String,
+    pub duration_secs: u64,
+    pub all_day: bool,
+    pub location: String,
+    pub description: String,
 }
 
 /// A change the chat suggests. It is done only by `ai_apply` with this `id`, once.

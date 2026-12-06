@@ -11,6 +11,7 @@ mod admin;
 mod calendar;
 mod calendar_batch;
 mod calendars;
+mod chat_events;
 mod clock;
 mod contacts;
 mod convert;

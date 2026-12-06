@@ -16,6 +16,7 @@ import uniffi.kweb_core.AiAbout
 import uniffi.kweb_core.AiApplied
 import uniffi.kweb_core.AiAutoResult
 import uniffi.kweb_core.AiChange
+import uniffi.kweb_core.AiEventFields
 import uniffi.kweb_core.AiChatEnd
 import uniffi.kweb_core.AiChatTurn
 import uniffi.kweb_core.AiLink
@@ -340,7 +341,7 @@ object ChatRules {
         // An event, a filter, the away message, a label or a folder is one write: when it failed nothing was done.
         val single = change is AiChange.AddEvent || isSetting(change)
         // A delete whose answer was lost may have happened: the core keeps the task's copy, so Undo stays offered.
-        val maybeDone = change is AiChange.DeleteTask && !refused
+        val maybeDone = (change is AiChange.DeleteTask || change is AiChange.DeleteEvent) && !refused
         return CardState.Failed(
             message(error, R.string.chat_apply_failed),
             canUndo = !refused && (!single || maybeDone),
@@ -373,7 +374,7 @@ object ChatRules {
     enum class ChangeKind {
         ARCHIVE, MOVE, MARK_READ, MARK_UNREAD, STAR, UNSTAR, TAG, UNTAG, ADD_EVENT, ADD_TASK,
         ADD_FILTER, CHANGE_FILTER, FILTER_ON, FILTER_OFF, SET_AWAY, END_AWAY, NEW_LABEL, NEW_FOLDER,
-        TASK_DONE, TASK_UNDONE, TASK_DUE, DELETE_TASK,
+        TASK_DONE, TASK_UNDONE, TASK_DUE, DELETE_TASK, CHANGE_EVENT, DELETE_EVENT,
     }
 
     fun kind(change: AiChange): ChangeKind = when (change) {
@@ -393,13 +394,15 @@ object ChatRules {
         is AiChange.TaskDone -> if (change.done) ChangeKind.TASK_DONE else ChangeKind.TASK_UNDONE
         is AiChange.TaskDue -> ChangeKind.TASK_DUE
         is AiChange.DeleteTask -> ChangeKind.DELETE_TASK
+        is AiChange.ChangeEvent -> ChangeKind.CHANGE_EVENT
+        is AiChange.DeleteEvent -> ChangeKind.DELETE_EVENT
     }
 
     /** A change of the filters, the away message, or a new label or folder: shown as fields, never automatic. */
     fun isSetting(change: AiChange): Boolean = when (change) {
         is AiChange.AddFilter, is AiChange.ChangeFilter, is AiChange.ToggleFilter, is AiChange.SetAway, is AiChange.EndAway,
         is AiChange.CreateLabel, is AiChange.CreateFolder, is AiChange.TaskDone, is AiChange.TaskDue,
-        is AiChange.DeleteTask -> true
+        is AiChange.DeleteTask, is AiChange.ChangeEvent, is AiChange.DeleteEvent -> true
         else -> false
     }
 
@@ -425,6 +428,8 @@ object ChatRules {
         is AiChange.TaskDone -> change.title
         is AiChange.TaskDue -> change.title
         is AiChange.DeleteTask -> change.title
+        is AiChange.ChangeEvent -> change.after.title
+        is AiChange.DeleteEvent -> change.fields.title
         else -> ""
     }
 
@@ -437,7 +442,7 @@ object ChatRules {
 
     // ---- the fields of a filter, away or new label or folder card ----
 
-    enum class DetailField { NAME, STATE, MATCH, CONDITION, ACTION, STOP, SPAM, PERIOD, BEFORE, SUBJECT, TEXT, FROM, UNTIL, IN, DUE }
+    enum class DetailField { NAME, STATE, MATCH, CONDITION, ACTION, STOP, SPAM, PERIOD, BEFORE, SUBJECT, TEXT, FROM, UNTIL, IN, DUE, WHICH, WHEN, PLACE, NOTES }
 
     data class DetailLine(val field: DetailField, val value: String)
 
@@ -481,6 +486,29 @@ object ChatRules {
                 add(DetailLine(DetailField.DUE, due(change.due, change.allDay, words, locale, change.zone)))
                 add(DetailLine(DetailField.IN, change.calendarName))
             }
+            is AiChange.ChangeEvent -> {
+                which(change.recurrenceId, change.series, words)?.let { add(DetailLine(DetailField.WHICH, it)) }
+                val (old, new) = change.before to change.after
+                add(DetailLine(DetailField.NAME, new.title))
+                add(DetailLine(DetailField.WHEN, `when`(new, words, locale, change.zone)))
+                if (new.location.isNotBlank()) add(DetailLine(DetailField.PLACE, new.location))
+                if (new.description.isNotBlank()) add(DetailLine(DetailField.NOTES, new.description))
+                add(DetailLine(DetailField.IN, change.calendarName))
+                val was = buildList {
+                    if (old.title != new.title) add(old.title)
+                    if (old.start != new.start || old.durationSecs != new.durationSecs || old.allDay != new.allDay) add(`when`(old, words, locale, change.zone))
+                    if (old.location != new.location) add(old.location.ifBlank { words.none() })
+                    if (old.description != new.description) add(old.description.ifBlank { words.none() })
+                }
+                if (was.isNotEmpty()) add(DetailLine(DetailField.BEFORE, was.joinToString(" · ")))
+            }
+            is AiChange.DeleteEvent -> {
+                which(change.recurrenceId, change.series, words)?.let { add(DetailLine(DetailField.WHICH, it)) }
+                add(DetailLine(DetailField.NAME, change.fields.title))
+                add(DetailLine(DetailField.WHEN, `when`(change.fields, words, locale, change.zone)))
+                if (change.fields.location.isNotBlank()) add(DetailLine(DetailField.PLACE, change.fields.location))
+                add(DetailLine(DetailField.IN, change.calendarName))
+            }
             else -> {}
         }
     }
@@ -516,6 +544,19 @@ object ChatRules {
         }
     }
 
+    /** "This occurrence only" or "The whole series" for a repeating event; null for a single one. */
+    private fun which(recurrenceId: String?, series: Boolean, words: ChatWords): String? = when {
+        recurrenceId != null -> words.oneOccurrence()
+        series -> words.wholeSeries()
+        else -> null
+    }
+
+    /** When an event is: its start (a date for all day) and, timed, its length. */
+    fun `when`(fields: AiEventFields, words: ChatWords, locale: Locale, zone: String?): String {
+        val start = due(fields.start, fields.allDay, words, locale, zone)
+        return if (fields.allDay || fields.durationSecs == 0uL) start else words.lasting(start, (fields.durationSecs / 60uL).toInt())
+    }
+
     private fun moment(at: Long, locale: Locale, zone: java.time.ZoneId): String =
         DateTimeFormatter.ofLocalizedDateTime(FormatStyle.FULL, FormatStyle.SHORT).withLocale(locale)
             .format(java.time.Instant.ofEpochSecond(at).atZone(zone))
@@ -531,6 +572,8 @@ object ChatRules {
     fun warning(proposal: AiProposal, words: ChatWords): String? = when {
         proposal.risk != AiRisk.CONFIRM -> null
         proposal.change is AiChange.DeleteTask -> words.deleteTaskWarning()
+        proposal.change is AiChange.DeleteEvent -> words.deleteEventWarning((proposal.change as AiChange.DeleteEvent).role)
+        proposal.change is AiChange.ChangeEvent -> words.guestsUpdateWarning()
         proposal.change is AiChange.SetAway -> words.awayWarning()
         isSetting(proposal.change) -> words.ruleWarning()
         else -> words.warning(messages(proposal.change).size)
@@ -619,7 +662,7 @@ object ChatRules {
         AiToolKind.ARCHIVE, AiToolKind.MOVE, AiToolKind.MARK, AiToolKind.TAG, AiToolKind.ADD_EVENT, AiToolKind.ADD_TASK,
         AiToolKind.ADD_FILTER, AiToolKind.CHANGE_FILTER, AiToolKind.TOGGLE_FILTER, AiToolKind.SET_AWAY, AiToolKind.END_AWAY,
         AiToolKind.CREATE_LABEL, AiToolKind.CREATE_FOLDER, AiToolKind.MARK_TASK, AiToolKind.CHANGE_TASK_DUE,
-        AiToolKind.DELETE_TASK -> StepKind.SUGGEST
+        AiToolKind.DELETE_TASK, AiToolKind.CHANGE_EVENT, AiToolKind.DELETE_EVENT -> StepKind.SUGGEST
         AiToolKind.LIST_FILTERS -> StepKind.FILTERS
         AiToolKind.READ_AWAY -> StepKind.AWAY
         else -> StepKind.OTHER

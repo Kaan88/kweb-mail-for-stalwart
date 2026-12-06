@@ -15,6 +15,7 @@ pub mod abilities;
 pub mod catchup;
 pub mod changes;
 pub mod chat;
+pub mod events;
 pub mod insights;
 pub mod models;
 pub mod prompts;

@@ -2,6 +2,7 @@ package ovh.kweb.mail.ui.assistant.chat
 
 import android.content.res.Resources
 import ovh.kweb.mail.R
+import uniffi.kweb_core.DeleteRole
 import ovh.kweb.mail.ui.assistant.chat.ChatRules.ChangeKind
 import ovh.kweb.mail.ui.assistant.chat.ChatRules.StepKind
 import ovh.kweb.mail.ui.filters.FilterLabels
@@ -65,6 +66,24 @@ interface ChatWords {
 
     /** The warning of a card that deletes a task. */
     fun deleteTaskWarning(): String
+
+    /** The warning of a card that deletes an event: who is told, by the user's role on it. */
+    fun deleteEventWarning(role: DeleteRole): String
+
+    /** The warning of a change of a meeting the user organises with guests. */
+    fun guestsUpdateWarning(): String
+
+    /** "This occurrence only". */
+    fun oneOccurrence(): String
+
+    /** "The whole series". */
+    fun wholeSeries(): String
+
+    /** "Wednesday … 10:00, 45 minutes". */
+    fun lasting(start: String, minutes: Int): String
+
+    /** A field that was empty. */
+    fun none(): String
 }
 
 /** The chat's wording from the string resources. */
@@ -113,6 +132,8 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
         ChangeKind.TASK_UNDONE -> resources.getString(R.string.chat_task_undone_q, target)
         ChangeKind.TASK_DUE -> resources.getString(R.string.chat_task_due_q, target)
         ChangeKind.DELETE_TASK -> resources.getString(R.string.chat_delete_task_q, target)
+        ChangeKind.CHANGE_EVENT -> resources.getString(R.string.chat_change_event_q, target)
+        ChangeKind.DELETE_EVENT -> resources.getString(R.string.chat_delete_event_q, target)
     }
 
     override fun done(kind: ChangeKind, count: Int, target: String): String = when (kind) {
@@ -138,6 +159,8 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
         ChangeKind.TASK_UNDONE -> resources.getString(R.string.chat_task_marked_undone, target)
         ChangeKind.TASK_DUE -> resources.getString(R.string.chat_task_due_changed, target)
         ChangeKind.DELETE_TASK -> resources.getString(R.string.chat_task_deleted, target)
+        ChangeKind.CHANGE_EVENT -> resources.getString(R.string.chat_event_changed, target)
+        ChangeKind.DELETE_EVENT -> resources.getString(R.string.chat_event_deleted, target)
     }
 
     override fun warning(count: Int): String = resources.getQuantityString(R.plurals.chat_warning, count, count)
@@ -170,4 +193,23 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
     override fun noDue(): String = resources.getString(R.string.chat_task_no_due)
 
     override fun deleteTaskWarning(): String = resources.getString(R.string.chat_delete_task_warning)
+
+    override fun deleteEventWarning(role: DeleteRole): String = resources.getString(
+        when (role) {
+            DeleteRole.ORGANISER -> R.string.chat_delete_event_organiser
+            DeleteRole.GUEST -> R.string.chat_delete_event_guest
+            else -> R.string.chat_delete_event_warning
+        },
+    )
+
+    override fun guestsUpdateWarning(): String = resources.getString(R.string.chat_change_event_guests)
+
+    override fun oneOccurrence(): String = resources.getString(R.string.chat_event_one_occurrence)
+
+    override fun wholeSeries(): String = resources.getString(R.string.chat_event_whole_series)
+
+    override fun lasting(start: String, minutes: Int): String =
+        resources.getQuantityString(R.plurals.chat_event_lasting, minutes, start, minutes)
+
+    override fun none(): String = resources.getString(R.string.chat_field_none)
 }

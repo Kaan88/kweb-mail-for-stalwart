@@ -348,6 +348,10 @@ private fun DetailFields(change: AiChange, words: ChatWords) {
                             ChatRules.DetailField.UNTIL -> R.string.chat_detail_until
                             ChatRules.DetailField.IN -> R.string.chat_detail_in
                             ChatRules.DetailField.DUE -> R.string.chat_detail_due
+                            ChatRules.DetailField.WHICH -> R.string.chat_detail_which
+                            ChatRules.DetailField.WHEN -> R.string.chat_detail_when
+                            ChatRules.DetailField.PLACE -> R.string.chat_detail_place
+                            ChatRules.DetailField.NOTES -> R.string.chat_detail_notes
                         },
                     ),
                     color = colors.onSurfaceVariant,

@@ -669,6 +669,8 @@ fn tool_name(kind: AiToolKind) -> &'static str {
         AiToolKind::MarkTask => "suggest marking a task",
         AiToolKind::ChangeTaskDue => "suggest a new due date",
         AiToolKind::DeleteTask => "suggest deleting a task",
+        AiToolKind::ChangeEvent => "suggest changing an event",
+        AiToolKind::DeleteEvent => "suggest deleting an event",
         AiToolKind::AddTask => "suggest a task",
         AiToolKind::ListFilters => "list filter rules",
         AiToolKind::ReadAway => "read the away message",
@@ -818,9 +820,47 @@ pub fn proposal_text(n: usize, proposal: &AiProposal) -> String {
         AiChange::DeleteTask { event_id, title, calendar_name, .. } => {
             (format!("DELETE the task {} from the calendar \"{}\"", named(title, event_id), line(calendar_name)), None)
         }
+        AiChange::ChangeEvent { event_id, recurrence_id, series, before, after, guests_told, .. } => {
+            let which = match (recurrence_id, series) {
+                (Some(rid), _) => format!(" (only the occurrence {})", line(rid)),
+                (None, true) => " (the whole series)".to_string(),
+                (None, false) => String::new(),
+            };
+            let told = if *guests_told { "\n  The guests get an update." } else { "" };
+            (
+                format!(
+                    "change the event {}{which}\n  from {} | {} | {} min | {}\n  to   {} | {} | {} min | {}{told}",
+                    named(&before.title, event_id),
+                    line(&before.title),
+                    before.start,
+                    before.duration_secs / 60,
+                    line(&before.location),
+                    line(&after.title),
+                    after.start,
+                    after.duration_secs / 60,
+                    line(&after.location)
+                ),
+                None,
+            )
+        }
+        AiChange::DeleteEvent { event_id, recurrence_id, series, fields, role, .. } => {
+            let which = match (recurrence_id, series) {
+                (Some(rid), _) => format!("the occurrence {} of ", line(rid)),
+                (None, true) => "the whole series ".to_string(),
+                (None, false) => String::new(),
+            };
+            let told = match role {
+                kweb_core::model::DeleteRole::Organiser => "\n  The guests get a cancellation; this cannot be undone.",
+                kweb_core::model::DeleteRole::Guest => "\n  Taken off your calendar only; the organiser is not told.",
+                _ => "",
+            };
+            (format!("DELETE {which}the event {} at {}{told}", named(&fields.title, event_id), fields.start), None)
+        }
     };
     let mut out = format!("Suggestion {n}: {title}");
-    if matches!(proposal.change, AiChange::DeleteTask { .. }) {
+    if matches!(proposal.change, AiChange::DeleteEvent { .. }) {
+        out.push_str("\n  Careful: this deletes. Only done when you say yes to this one suggestion.");
+    } else if matches!(proposal.change, AiChange::DeleteTask { .. }) {
         out.push_str("\n  Careful: this deletes the task. Only done when you say yes to this one suggestion.");
     } else if proposal.risk == AiRisk::Confirm {
         out.push_str("\n  Careful: this changes many messages at once.");

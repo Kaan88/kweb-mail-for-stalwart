@@ -59,12 +59,12 @@ pub fn one_at_a_time(change: &AiChange) -> bool {
 
 /// A title as a card shows it: one line, at most [`TITLE_CHARS`] characters. The checks compare
 /// the same form, so a card never stands for a task it does not show.
-fn shown(title: &str) -> String {
+pub(super) fn shown(title: &str) -> String {
     prompts::flatten(title).trim().chars().take(TITLE_CHARS).collect()
 }
 
 /// The task's own zone when it is not the phone's; None for the phone's zone or a floating time.
-fn other_zone(input: &EventInput, env: &Env<'_>) -> Option<String> {
+pub(super) fn other_zone(input: &EventInput, env: &Env<'_>) -> Option<String> {
     input.time_zone.clone().filter(|z| z != env.zone)
 }
 
@@ -93,7 +93,12 @@ fn task(look: &Look<'_>, id: &str) -> Result<EventDetail> {
 
 /// A due time the model gave in the phone's zone, as the task's own zone has it (a floating task
 /// and a date without a time of day stay as they are).
-fn in_task_zone(at: NaiveDateTime, only_date: bool, task_zone: Option<&str>, env: &Env<'_>) -> Result<NaiveDateTime> {
+pub(super) fn in_task_zone(
+    at: NaiveDateTime,
+    only_date: bool,
+    task_zone: Option<&str>,
+    env: &Env<'_>,
+) -> Result<NaiveDateTime> {
     let Some(task_zone) = task_zone.filter(|z| *z != env.zone && !only_date) else { return Ok(at) };
     let (phone, task): (Tz, Tz) = (zone_of(env.zone)?, task_zone.parse().map_err(|_| Error::invalid(BAD_ZONE))?);
     let moment = phone.from_local_datetime(&at).earliest().ok_or_else(|| Error::invalid(NO_SUCH_TIME))?;

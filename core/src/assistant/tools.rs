@@ -107,7 +107,7 @@ const SUGGESTED: &str = "Suggested to the user as a card; nothing was changed. I
 const LEFT_OUT: &str = "[Part of this message was left out to fit.]";
 
 /// The closed list: every tool there is, by the name the model uses.
-const TOOLS: [(&str, AiToolKind); 30] = [
+const TOOLS: [(&str, AiToolKind); 32] = [
     ("search_mail", AiToolKind::SearchMail),
     ("list_messages", AiToolKind::ListMessages),
     ("read_message", AiToolKind::ReadMessage),
@@ -138,6 +138,8 @@ const TOOLS: [(&str, AiToolKind); 30] = [
     ("mark_task", AiToolKind::MarkTask),
     ("change_task_due", AiToolKind::ChangeTaskDue),
     ("delete_task", AiToolKind::DeleteTask),
+    ("change_event", AiToolKind::ChangeEvent),
+    ("delete_event", AiToolKind::DeleteEvent),
 ];
 
 /// The tools offered: read and ui always, change tools only with AskFirst.
@@ -193,7 +195,9 @@ pub fn risk_of(kind: AiToolKind) -> AiRisk {
         | AiToolKind::CreateFolder
         | AiToolKind::MarkTask
         | AiToolKind::ChangeTaskDue
-        | AiToolKind::DeleteTask => AiRisk::Change,
+        | AiToolKind::DeleteTask
+        | AiToolKind::ChangeEvent
+        | AiToolKind::DeleteEvent => AiRisk::Change,
     }
 }
 
@@ -309,6 +313,19 @@ fn description(kind: AiToolKind) -> &'static str {
             "Suggests a new due date or time for one task (by its id from list_tasks), or none. Only the due \
              time changes. The user sees a card and decides. Repeating tasks cannot be changed."
         }
+        AiToolKind::ChangeEvent => {
+            "Suggests changing one calendar entry (by its id from list_events): its title, start, length, \
+             place or description; what is left out stays. For a repeating entry say which: \"this\" with the \
+             occurrence's recurrence_id, or \"all\". A meeting the user organises with guests is changed with an \
+             update to the guests; an invitation from someone else cannot be changed. The user sees a card and \
+             decides."
+        }
+        AiToolKind::DeleteEvent => {
+            "Suggests deleting one calendar entry (by its id from list_events), or one occurrence of a repeating \
+             one (which \"this\" with its recurrence_id; \"all\" for the series). A meeting the user organises \
+             with guests is cancelled for them; an invitation is only taken off the user's calendar. The user sees \
+             a card that says so, and it is done only if the user taps it."
+        }
         AiToolKind::DeleteTask => {
             "Suggests deleting one task (by its id from list_tasks). The user sees a card that says the task \
              is deleted, and it is done only if the user taps it. Repeating tasks cannot be deleted."
@@ -393,6 +410,27 @@ fn schema(kind: AiToolKind) -> Value {
             &["task_id", "due"],
         ),
         AiToolKind::DeleteTask => (json!({ "task_id": text("The id of the task, from list_tasks.") }), &["task_id"]),
+        AiToolKind::ChangeEvent => (
+            json!({
+                "event_id": text("The id of the entry, from list_events."),
+                "which": text("For a repeating entry: \"this\" (one occurrence) or \"all\" (the series). Leave out otherwise."),
+                "recurrence_id": text("With which \"this\": the occurrence, as list_events gave it."),
+                "title": text("The new title. Left out: unchanged."),
+                "start": text("The new start: a local date and time such as 2026-11-20T10:00:00, or a date for all day. Left out: unchanged."),
+                "duration_minutes": { "type": "integer", "minimum": 1, "maximum": 10080, "description": "The new length in minutes. Left out: unchanged." },
+                "location": text("The new place; empty for none. Left out: unchanged."),
+                "description": text("The new description; empty for none. Left out: unchanged."),
+            }),
+            &["event_id"],
+        ),
+        AiToolKind::DeleteEvent => (
+            json!({
+                "event_id": text("The id of the entry, from list_events."),
+                "which": text("For a repeating entry: \"this\" (one occurrence) or \"all\" (the series). Leave out otherwise."),
+                "recurrence_id": text("With which \"this\": the occurrence, as list_events gave it."),
+            }),
+            &["event_id"],
+        ),
         AiToolKind::CreateFolder => (
             json!({
                 "name": text("The name of the new folder."),
@@ -578,6 +616,7 @@ fn detail_of(kind: AiToolKind, args: &Value) -> String {
         }
         AiToolKind::ToggleFilter => text("rule_id"),
         AiToolKind::MarkTask | AiToolKind::ChangeTaskDue | AiToolKind::DeleteTask => text("task_id"),
+        AiToolKind::ChangeEvent | AiToolKind::DeleteEvent => text("event_id"),
         AiToolKind::SetAway => text("subject"),
         AiToolKind::ListEvents | AiToolKind::FindFreeTime => match (text("from"), text("to")) {
             (from, to) if to.is_empty() || to == from => from,
@@ -660,7 +699,9 @@ fn act(look: &Look<'_>, env: &Env<'_>, kind: AiToolKind, args: &Value) -> Result
         | AiToolKind::CreateFolder
         | AiToolKind::MarkTask
         | AiToolKind::ChangeTaskDue
-        | AiToolKind::DeleteTask => {
+        | AiToolKind::DeleteTask
+        | AiToolKind::ChangeEvent
+        | AiToolKind::DeleteEvent => {
             if env.actions != AiActionMode::AskFirst {
                 return Err(Error::invalid(ACTIONS_OFF));
             }
@@ -1499,6 +1540,8 @@ pub(crate) mod fake {
         TaskDone(String, bool),
         TaskDue(String, String, String),
         Recreate(String),
+        EventFields(String, Option<String>, String),
+        Restore(String),
     }
 
     /// How the reader fails, when it is to fail.
@@ -1859,6 +1902,77 @@ pub(crate) mod fake {
             let gone = entries.remove(at);
             Ok(copy(&gone))
         }
+        fn change_event_fields(
+            &self,
+            id: &str,
+            recurrence_id: Option<&str>,
+            before: &crate::model::AiEventFields,
+            after: &crate::model::AiEventFields,
+        ) -> Result<()> {
+            self.calls.borrow_mut().push(Call::EventFields(
+                id.to_string(),
+                recurrence_id.map(str::to_string),
+                after.title.clone(),
+            ));
+            let mut entries = self.entries.borrow_mut();
+            let entry = entries.iter_mut().find(|o| o.event_id == id).ok_or_else(|| Error::invalid("gone"))?;
+            if entry.title == after.title {
+                return Ok(());
+            }
+            if entry.title != before.title {
+                return Err(Error::invalid("the event changed since it was suggested"));
+            }
+            entry.title = after.title.clone();
+            Ok(())
+        }
+        fn delete_event_checked(
+            &self,
+            id: &str,
+            recurrence_id: Option<&str>,
+            check: &(dyn Fn(&crate::model::AiEventFields, crate::model::DeleteRole) -> Result<()> + Sync),
+        ) -> std::result::Result<Option<String>, (Error, Option<String>)> {
+            let detail = self.event(id, recurrence_id).map_err(|e| (e, None))?;
+            let input = detail.input;
+            let fields = crate::model::AiEventFields {
+                title: input.title,
+                start: input.start,
+                duration_secs: input.duration_secs,
+                all_day: input.all_day,
+                location: input.location,
+                description: input.description,
+            };
+            check(&fields, crate::model::DeleteRole::Alone).map_err(|e| (e, None))?;
+            self.calls.borrow_mut().push(Call::DeleteEvent(id.to_string()));
+            let mut entries = self.entries.borrow_mut();
+            let at = entries.iter().position(|o| o.event_id == id).ok_or_else(|| (Error::invalid("gone"), None))?;
+            let gone = entries.remove(at);
+            let snapshot =
+                json!({ "id": gone.event_id, "title": gone.title, "calendar": gone.calendar_id }).to_string();
+            if self.fail_write.get() {
+                return Err((Error::temporary("offline"), Some(snapshot)));
+            }
+            Ok(Some(snapshot))
+        }
+        fn restore_event(&self, snapshot: &str) -> Result<()> {
+            self.calls.borrow_mut().push(Call::Restore(snapshot.to_string()));
+            let raw: Value = serde_json::from_str(snapshot).map_err(|_| Error::invalid("bad"))?;
+            let mut entries = self.entries.borrow_mut();
+            entries.push(Occurrence {
+                event_id: raw["id"].as_str().unwrap_or("").into(),
+                recurrence_id: None,
+                calendar_id: raw["calendar"].as_str().unwrap_or("").into(),
+                title: raw["title"].as_str().unwrap_or("").into(),
+                location: String::new(),
+                starts_at: 0,
+                ends_at: 3_600,
+                all_day: false,
+                is_task: false,
+                is_done: false,
+                is_recurring: false,
+                my_status: None,
+            });
+            Ok(())
+        }
         fn recreate(&self, raw: &str) -> Result<String> {
             self.calls.borrow_mut().push(Call::Recreate(raw.to_string()));
             if self.fail_write.get() {
@@ -1991,7 +2105,7 @@ mod tests {
         }
     }
 
-    const ALL: [AiToolKind; 30] = [
+    const ALL: [AiToolKind; 32] = [
         AiToolKind::SearchMail,
         AiToolKind::ListMessages,
         AiToolKind::ReadMessage,
@@ -2022,19 +2136,21 @@ mod tests {
         AiToolKind::MarkTask,
         AiToolKind::ChangeTaskDue,
         AiToolKind::DeleteTask,
+        AiToolKind::ChangeEvent,
+        AiToolKind::DeleteEvent,
     ];
 
     #[test]
     fn the_registry_is_closed() {
         let offered = specs(AiActionMode::AskFirst);
         let kinds: Vec<AiToolKind> = offered.iter().map(|s| kind_of(s.name).expect("a tool")).collect();
-        assert_eq!(kinds, ALL, "the names are exactly the thirty kinds, once each");
+        assert_eq!(kinds, ALL, "the names are exactly the thirty-two kinds, once each");
         for spec in &offered {
             let kind = kind_of(spec.name).unwrap();
             assert_ne!(risk_of(kind), AiRisk::Confirm, "{}", spec.name);
             // Deleting is a card done only on the user's own tap (owner, 2026-12-06): the named
             // exceptions only, each tested where it is built.
-            let tap_only = ["delete_task"];
+            let tap_only = ["delete_task", "delete_event"];
             for word in ["send", "delete", "destroy", "spam", "contact", "trash", "junk", "forward", "remove"] {
                 assert!(tap_only.contains(&spec.name) || !spec.name.contains(word), "{} must not be a tool", spec.name);
             }
