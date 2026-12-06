@@ -14,6 +14,8 @@ mod assistant;
 mod assistant_chat;
 #[path = "suite/assistant_converse.rs"]
 mod assistant_converse;
+#[path = "suite/attention.rs"]
+mod attention;
 #[path = "suite/bulwark_filters.rs"]
 mod bulwark_filters;
 #[path = "suite/calendar.rs"]
@@ -28,6 +30,8 @@ mod crypto_raw;
 mod crypto_send;
 #[path = "suite/crypto_trust.rs"]
 mod crypto_trust;
+#[path = "suite/devcal.rs"]
+mod devcal;
 #[path = "suite/enterprise.rs"]
 mod enterprise;
 #[path = "suite/ffi.rs"]
