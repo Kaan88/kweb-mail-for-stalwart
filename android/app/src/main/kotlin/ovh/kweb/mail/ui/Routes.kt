@@ -117,6 +117,9 @@ sealed interface Route {
     /** The saved sentence templates of the account, reached from Settings. */
     data object Templates : Route
 
+    /** The assistant's prompt templates of the account, reached from the chat's prompt picker and the assistant's settings. */
+    data object PromptTemplates : Route
+
     /** The masked addresses of the account, reached from Settings. */
     data object MaskedAddresses : Route
 
@@ -229,7 +232,7 @@ object BackStack {
      */
     fun showOver(stack: List<Route>, target: List<Route>): List<Route> {
         val top = stack.last()
-        val isForm = top is Route.EditEvent || top is Route.EditContact || top is Route.Compose || top == Route.Away || top == Route.Senders || top == Route.Templates || top == Route.Assistant || top == Route.AssistantChat || top is Route.AssistantChatAbout || top is Route.Filters || top == Route.AccountSecurity || (top is Route.Admin && top.screen.holdsInput)
+        val isForm = top is Route.EditEvent || top is Route.EditContact || top is Route.Compose || top == Route.Away || top == Route.Senders || top == Route.Templates || top == Route.PromptTemplates || top == Route.Assistant || top == Route.AssistantChat || top is Route.AssistantChatAbout || top is Route.Filters || top == Route.AccountSecurity || (top is Route.Admin && top.screen.holdsInput)
         if (!isForm) return target
         return if (target.size > initial.size) push(stack, target.last()) else stack
     }

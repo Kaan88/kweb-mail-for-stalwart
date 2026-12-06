@@ -134,6 +134,22 @@ impl Core {
         crate::templates::save(&self.store, &self.account_id()?, templates)
     }
 
+    /// The account's saved assistant prompt templates, in the user's order. Kept on this phone only;
+    /// the texts are the user's own and are never logged. The assistant reset keeps them.
+    pub fn ai_prompt_templates(&self) -> Result<Vec<crate::templates::ComposeTemplate>> {
+        crate::templates::load_prompts(&self.store, &self.account_id()?)
+    }
+
+    /// Replaces the account's prompt templates (at most 50, each text at most 4000 characters; an empty
+    /// id is new). Returns the list as kept. A bad name or text is `Error::Invalid`, nothing changes.
+    /// Putting one into the chat input sends nothing.
+    pub fn save_ai_prompt_templates(
+        &self,
+        templates: Vec<crate::templates::ComposeTemplate>,
+    ) -> Result<Vec<crate::templates::ComposeTemplate>> {
+        crate::templates::save_prompts(&self.store, &self.account_id()?, templates)
+    }
+
     /// The name the user gave the account ("Work"), if any.
     pub fn account_name(&self) -> Result<Option<String>> {
         self.store.kv_get(&self.account_id()?, NAME_KEY)

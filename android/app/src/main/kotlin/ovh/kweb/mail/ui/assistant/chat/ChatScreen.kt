@@ -78,6 +78,7 @@ fun ChatScreen(
     onOpenThread: (threadId: String, messageId: String) -> Unit,
     onOpenDraft: (draftId: String) -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenPromptTemplates: () -> Unit,
     /** The conversation this chat is opened about (from the thread screen); null for the plain chat. */
     aboutThreadId: String? = null,
 ) {
@@ -92,6 +93,10 @@ fun ChatScreen(
     val history by vm.history.collectAsStateWithLifecycle()
     var promptsOpen by rememberSaveable { mutableStateOf(false) }
     val prompts by vm.prompts.collectAsStateWithLifecycle()
+    val promptTemplates by vm.promptTemplates.collectAsStateWithLifecycle()
+    val templateError by vm.templateError.collectAsStateWithLifecycle()
+    // The text being saved as a template (from the input or an earlier prompt), or null.
+    var savingText by rememberSaveable { mutableStateOf<String?>(null) }
     // The explanation before automatic changes go on: "" from the menu, the card's id from "Accept, and accept the rest".
     var explaining by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -171,8 +176,22 @@ fun ChatScreen(
     if (promptsOpen) {
         PromptsSheet(
             prompts = prompts,
+            templates = promptTemplates,
+            input = vm.input,
             onPick = { text -> promptsOpen = false; vm.pickPrompt(text) },
+            onSaveAsTemplate = { text -> savingText = text },
+            onManage = { promptsOpen = false; onOpenPromptTemplates() },
             onDismiss = { promptsOpen = false },
+        )
+    }
+    savingText?.let { text ->
+        ovh.kweb.mail.ui.settings.TemplateForm(
+            initial = uniffi.kweb_core.ComposeTemplate("", PromptTemplateRules.suggestedName(text), PromptTemplateRules.clipped(text)),
+            error = templateError,
+            textMax = PromptTemplateRules.TEXT_MAX,
+            onSave = { t -> vm.saveAsTemplate(t) { kept -> if (kept) savingText = null } },
+            onDelete = null,
+            onDismiss = { vm.clearTemplateError(); savingText = null },
         )
     }
 

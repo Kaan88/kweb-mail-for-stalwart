@@ -393,8 +393,15 @@ private fun SignedInContent(app: AppViewModel, snackbar: SnackbarHostState) {
                 Route.Templates -> CompositionLocalProvider(LocalViewModelStoreOwner provides app.stores.owner(route)) {
                     ovh.kweb.mail.ui.settings.TemplatesScreen(onBack = app::back)
                 }
+                Route.PromptTemplates -> CompositionLocalProvider(LocalViewModelStoreOwner provides app.stores.owner(route)) {
+                    ovh.kweb.mail.ui.settings.PromptTemplatesScreen(onBack = app::back)
+                }
                 Route.Assistant -> CompositionLocalProvider(LocalViewModelStoreOwner provides app.stores.owner(route)) {
-                    AssistantScreen(onBack = app::back, onOpenHomeAttention = { app.open(Route.HomeAttention) })
+                    AssistantScreen(
+                        onBack = app::back,
+                        onOpenHomeAttention = { app.open(Route.HomeAttention) },
+                        onOpenPromptTemplates = { app.open(Route.PromptTemplates) },
+                    )
                 }
                 Route.AssistantChat -> CompositionLocalProvider(LocalViewModelStoreOwner provides app.stores.owner(route)) {
                     ChatScreen(
@@ -402,6 +409,7 @@ private fun SignedInContent(app: AppViewModel, snackbar: SnackbarHostState) {
                         onOpenThread = { threadId, messageId -> app.open(Route.Thread(threadId, null, messageId)) },
                         onOpenDraft = { app.open(Route.Compose(it)) },
                         onOpenSettings = { app.open(Route.Assistant) },
+                        onOpenPromptTemplates = { app.open(Route.PromptTemplates) },
                     )
                 }
                 is Route.AssistantChatAbout -> key(route) {
@@ -411,6 +419,7 @@ private fun SignedInContent(app: AppViewModel, snackbar: SnackbarHostState) {
                             onOpenThread = { threadId, messageId -> app.open(Route.Thread(threadId, null, messageId)) },
                             onOpenDraft = { app.open(Route.Compose(it)) },
                             onOpenSettings = { app.open(Route.Assistant) },
+                            onOpenPromptTemplates = { app.open(Route.PromptTemplates) },
                             aboutThreadId = route.threadId,
                         )
                     }

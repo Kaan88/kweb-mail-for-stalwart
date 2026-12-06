@@ -65,7 +65,7 @@ internal fun <T> moved(list: List<T>, index: Int, up: Boolean): List<T> {
 }
 
 /** The saved sentence templates of the account that is shown. Every change is written to the core at once. */
-class TemplatesViewModel(app: Application, private val session: AccountSession) : AndroidViewModel(app) {
+open class TemplatesViewModel(app: Application, protected val session: AccountSession) : AndroidViewModel(app) {
     private val listFlow = MutableStateFlow<List<ComposeTemplate>?>(null)
     private val errorFlow = MutableStateFlow<String?>(null)
 
@@ -74,9 +74,18 @@ class TemplatesViewModel(app: Application, private val session: AccountSession) 
     /** Why the last change was refused (the core's own words), or null. */
     val error: StateFlow<String?> get() = errorFlow
 
+    /** Reads the list from the core. */
+    protected open fun read(): List<ComposeTemplate> = session.core.composeTemplates()
+
+    /** Writes the whole list to the core and returns it as kept. */
+    protected open fun store(list: List<ComposeTemplate>): List<ComposeTemplate> = session.core.saveComposeTemplates(list)
+
+    /** The longest text the core keeps, for the form's counter. */
+    open val textMax: Int get() = 20_000
+
     init {
         viewModelScope.launch {
-            listFlow.value = withContext(Dispatchers.IO) { try { session.core.composeTemplates() } catch (e: CoreException) { emptyList() } }
+            listFlow.value = withContext(Dispatchers.IO) { try { read() } catch (e: CoreException) { emptyList() } }
         }
     }
 
@@ -87,7 +96,7 @@ class TemplatesViewModel(app: Application, private val session: AccountSession) 
     /** Replaces the list; on a refusal nothing changes and [error] says why. Returns whether it was kept. */
     private suspend fun write(next: List<ComposeTemplate>): Boolean = withContext(Dispatchers.IO) {
         try {
-            listFlow.value = session.core.saveComposeTemplates(next)
+            listFlow.value = store(next)
             errorFlow.value = null
             true
         } catch (e: CoreException) {
@@ -119,15 +128,33 @@ class TemplatesViewModel(app: Application, private val session: AccountSession) 
     }
 }
 
+/** The assistant's prompt templates of the account that is shown (same list handling, its own list in the core). */
+class PromptTemplatesViewModel(app: Application, session: AccountSession) : TemplatesViewModel(app, session) {
+    override fun read(): List<ComposeTemplate> = session.core.aiPromptTemplates()
+    override fun store(list: List<ComposeTemplate>): List<ComposeTemplate> = session.core.saveAiPromptTemplates(list)
+    override val textMax: Int get() = 4_000
+}
+
 private val TemplateSaver = listSaver<ComposeTemplate?, String>(
     save = { t -> if (t == null) emptyList() else listOf(t.id, t.name, t.text) },
     restore = { l -> if (l.size == 3) ComposeTemplate(l[0], l[1], l[2]) else null },
 )
 
 /** "Templates": the list with its order, and a form to add or change one. They stay on this phone. */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TemplatesScreen(onBack: () -> Unit, vm: TemplatesViewModel = viewModel()) {
+    TemplatesList(onBack, vm, R.string.templates_title, R.string.templates_note)
+}
+
+/** "Prompt templates" of the assistant: the same list, kept on its own. They stay on this phone. */
+@Composable
+fun PromptTemplatesScreen(onBack: () -> Unit, vm: PromptTemplatesViewModel = viewModel()) {
+    TemplatesList(onBack, vm, R.string.prompt_templates_title, R.string.prompt_templates_note)
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TemplatesList(onBack: () -> Unit, vm: TemplatesViewModel, title: Int, note: Int) {
     val templates by vm.templates.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
     // The entry being edited ("" id: a new one), or null.
@@ -135,7 +162,7 @@ fun TemplatesScreen(onBack: () -> Unit, vm: TemplatesViewModel = viewModel()) {
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text(stringResource(R.string.templates_title)) },
+                title = { Text(stringResource(title)) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
@@ -173,7 +200,7 @@ fun TemplatesScreen(onBack: () -> Unit, vm: TemplatesViewModel = viewModel()) {
                 }
             }
             Text(
-                stringResource(R.string.templates_note),
+                stringResource(note),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 12.dp),
                 style = MaterialTheme.typography.bodyMedium,
                 color = colors.onSurfaceVariant,
@@ -184,6 +211,7 @@ fun TemplatesScreen(onBack: () -> Unit, vm: TemplatesViewModel = viewModel()) {
         TemplateForm(
             initial = current,
             error = error,
+            textMax = vm.textMax,
             onSave = { saved -> vm.save(saved) { kept -> if (kept) editing = null } },
             onDelete = if (current.id.isNotEmpty()) { { vm.delete(current.id); editing = null } } else null,
             onDismiss = {
@@ -229,9 +257,10 @@ private fun TemplateRow(
 
 /** One template's name and text; Delete only for one that exists. */
 @Composable
-private fun TemplateForm(
+internal fun TemplateForm(
     initial: ComposeTemplate,
     error: String?,
+    textMax: Int,
     onSave: (ComposeTemplate) -> Unit,
     onDelete: (() -> Unit)?,
     onDismiss: () -> Unit,
@@ -253,8 +282,9 @@ private fun TemplateForm(
                 )
                 OutlinedTextField(
                     value = text,
-                    onValueChange = { text = it },
+                    onValueChange = { text = it.take(textMax) },
                     label = { Text(stringResource(R.string.templates_text)) },
+                    supportingText = { Text(stringResource(R.string.prompt_templates_count, text.length, textMax)) },
                     minLines = 3,
                     maxLines = 8,
                     shape = RoundedCornerShape(12.dp),

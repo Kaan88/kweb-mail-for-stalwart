@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The assistant's prompt templates: the picker in the chat, the list and the settings entry -->
+    <string name="prompt_templates_title">Prompt templates</string>
+    <string name="prompt_templates_detail">Saved prompts to pick in the chat</string>
+    <string name="prompt_templates_manage">Manage</string>
+    <string name="prompt_templates_empty">No templates yet. Save a prompt below, or what you have typed, as a template.</string>
+    <string name="prompt_templates_save_input">Save what I typed as a template</string>
+    <string name="prompt_templates_save_as">Save as template</string>
+    <string name="prompt_templates_count">%1$d / %2$d</string>
+    <string name="prompt_templates_note">Prompt templates are plain text, kept on this phone for this account only. Picking one puts its text in the chat field to edit; nothing is sent. Resetting the assistant keeps them; signing out of the account removes them.</string>
+</resources>

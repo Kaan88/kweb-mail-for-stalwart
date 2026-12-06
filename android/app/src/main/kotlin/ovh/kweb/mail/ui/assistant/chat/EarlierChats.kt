@@ -20,14 +20,17 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ovh.kweb.mail.R
 import uniffi.kweb_core.AiChatSummary
+import uniffi.kweb_core.ComposeTemplate
 
 /**
  * The chats kept on this phone for the account, the most recently used first. A tap opens one and the next message
@@ -93,35 +96,90 @@ fun EarlierChatsSheet(
 }
 
 /**
- * What the user typed in earlier chats, the latest first, to pick again. A tap puts the text into the field to be
- * edited; nothing is sent. [prompts] is null while the list is being read. The texts stay on the phone.
+ * The saved prompt templates and what the user typed in earlier chats (latest first), to pick again. A tap puts the
+ * text into the field to be edited; nothing is sent. Each earlier prompt, and the text now in the input, can be saved
+ * as a template; "Manage" opens the list of templates. [prompts] and [templates] are null while being read. The texts
+ * stay on the phone.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PromptsSheet(prompts: List<String>?, onPick: (String) -> Unit, onDismiss: () -> Unit) {
+fun PromptsSheet(
+    prompts: List<String>?,
+    templates: List<ComposeTemplate>?,
+    input: String,
+    onPick: (String) -> Unit,
+    onSaveAsTemplate: (String) -> Unit,
+    onManage: () -> Unit,
+    onDismiss: () -> Unit,
+) {
     ModalBottomSheet(onDismissRequest = onDismiss) {
         Column(Modifier.navigationBarsPadding().padding(bottom = 16.dp)) {
-            Text(
-                stringResource(R.string.chat_prompts_title),
-                style = MaterialTheme.typography.titleLarge,
-                modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
-            )
-            when {
-                prompts == null -> Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
-                prompts.isEmpty() -> Text(
-                    stringResource(R.string.chat_prompts_empty),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 24.dp, vertical = 16.dp),
+            Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    stringResource(R.string.prompt_templates_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.weight(1f).padding(vertical = 8.dp),
                 )
-                else -> LazyColumn(Modifier.heightIn(max = 480.dp)) {
-                    items(prompts) { prompt ->
+                TextButton(onClick = onManage) { Text(stringResource(R.string.prompt_templates_manage)) }
+            }
+            if (PromptTemplateRules.canSaveInput(input)) {
+                TextButton(onClick = { onSaveAsTemplate(input) }, modifier = Modifier.padding(horizontal = 12.dp)) {
+                    Text(stringResource(R.string.prompt_templates_save_input))
+                }
+            }
+            LazyColumn(Modifier.heightIn(max = 480.dp)) {
+                when {
+                    templates == null -> item { Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() } }
+                    templates.isEmpty() -> item {
                         Text(
-                            prompt,
-                            maxLines = 3,
-                            overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.bodyLarge,
-                            modifier = Modifier.fillMaxWidth().clickable { onPick(prompt) }.padding(horizontal = 24.dp, vertical = 12.dp),
+                            stringResource(R.string.prompt_templates_empty),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
                         )
+                    }
+                    else -> items(templates, key = { "t" + it.id }) { template ->
+                        Column(Modifier.fillMaxWidth().clickable { onPick(template.text) }.padding(horizontal = 24.dp, vertical = 10.dp)) {
+                            Text(template.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyLarge)
+                            Text(
+                                template.text,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                item {
+                    Text(
+                        stringResource(R.string.chat_prompts_title),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 16.dp, bottom = 4.dp),
+                    )
+                }
+                when {
+                    prompts == null -> item { Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() } }
+                    prompts.isEmpty() -> item {
+                        Text(
+                            stringResource(R.string.chat_prompts_empty),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
+                        )
+                    }
+                    else -> items(prompts, key = { "p" + it }) { prompt ->
+                        Row(Modifier.fillMaxWidth().clickable { onPick(prompt) }.padding(start = 24.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                prompt,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis,
+                                style = MaterialTheme.typography.bodyLarge,
+                                modifier = Modifier.weight(1f).padding(vertical = 12.dp),
+                            )
+                            IconButton(onClick = { onSaveAsTemplate(prompt) }) {
+                                Icon(painterResource(R.drawable.ic_article), contentDescription = stringResource(R.string.prompt_templates_save_as))
+                            }
+                        }
                     }
                 }
             }

@@ -64,6 +64,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -91,7 +92,12 @@ import uniffi.kweb_core.AiService
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AssistantScreen(onBack: () -> Unit, onOpenHomeAttention: () -> Unit = {}, vm: AssistantSettingsViewModel = viewModel()) {
+fun AssistantScreen(
+    onBack: () -> Unit,
+    onOpenHomeAttention: () -> Unit = {},
+    onOpenPromptTemplates: () -> Unit = {},
+    vm: AssistantSettingsViewModel = viewModel(),
+) {
     val state by vm.state.collectAsStateWithLifecycle()
     var confirmDiscard by rememberSaveable { mutableStateOf(false) }
     var confirmReset by rememberSaveable { mutableStateOf(false) }
@@ -133,6 +139,7 @@ fun AssistantScreen(onBack: () -> Unit, onOpenHomeAttention: () -> Unit = {}, vm
                     form,
                     vm,
                     onOpenHomeAttention,
+                    onOpenPromptTemplates,
                     onDeleteChats = { confirmChats = true },
                     onRemoveService = { confirmRemove = true },
                     onReset = { confirmReset = true },
@@ -242,6 +249,7 @@ private fun Form(
     form: AssistantRules.Form,
     vm: AssistantSettingsViewModel,
     onOpenHomeAttention: () -> Unit,
+    onOpenPromptTemplates: () -> Unit,
     onDeleteChats: () -> Unit,
     onRemoveService: () -> Unit,
     onReset: () -> Unit,
@@ -388,6 +396,17 @@ private fun Form(
             color = colors.onSurfaceVariant,
             style = MaterialTheme.typography.bodyMedium,
         )
+
+        // Saved prompts to pick in the chat; their own list, kept when the assistant is reset.
+        GroupColumn {
+            ovh.kweb.mail.ui.settings.SettingsRow(
+                Groups.shape(0, 1),
+                stringResource(R.string.prompt_templates_title),
+                stringResource(R.string.prompt_templates_detail),
+                icon = { Icon(painterResource(R.drawable.ic_article), contentDescription = null) },
+                onClick = onOpenPromptTemplates,
+            )
+        }
 
         Text(
             stringResource(R.string.assistant_privacy),
