@@ -29,6 +29,10 @@ pub enum SignatureState {
     /// S/MIME: a valid signature from the certificate that came with the message, whose address is
     /// the From address. Nobody vouches for the certificate (it is not checked against an authority).
     CertificateNotChecked,
+    /// S/MIME: a valid signature, and the certificate leads to an authority the phone trusts: it is
+    /// within its dates, meant for mail and names the From address (`CryptoView::issued_by` says who
+    /// issued it). Revocation is not part of this; it is checked only on the user's tap.
+    CertificateValid,
     /// The signature is valid, but the signer's address is not the From address.
     OtherAddress,
     /// The signing key or certificate is not known, so nothing can be said.
@@ -58,6 +62,8 @@ pub enum EncryptionState {
     NeedKey,
     /// A key that fits needs its passphrase.
     NeedPassphrase,
+    /// The key that fits lives on a security key (OpenPGP card): tap or plug it in and enter its PIN.
+    NeedCard,
     /// The passphrase given did not open the key.
     WrongPassphrase,
     /// The message has no protection against change (or it failed): not opened, nothing shown.
@@ -177,6 +183,8 @@ pub struct KeyEntry {
     pub verified: bool,
     /// Addresses of this key for which a different key was seen first: this one is a change to be careful with.
     pub changed_for: Vec<String>,
+    /// The private part is on a security key (OpenPGP card) with this id ("0006:12345678"), not on the phone.
+    pub on_card: Option<String>,
 }
 
 /// A key found in a message that the user may add to the keyring.
@@ -241,7 +249,9 @@ pub struct CryptoView {
     pub notes: Vec<CryptoNote>,
     /// Remote content must not load for this message, whatever the setting says.
     pub remote_content_blocked: bool,
-    /// For `NeedPassphrase` and `WrongPassphrase`: the key to ask about.
+    /// For `CertificateValid`: the authority that issued the signer's certificate.
+    pub issued_by: Option<String>,
+    /// For `NeedPassphrase`, `WrongPassphrase` and `NeedCard`: the key to ask about.
     pub passphrase_for: Option<String>,
     /// For `Unsupported`, `Unreadable` and the like: a short plain reason (never any of the content).
     pub detail: Option<String>,
@@ -261,6 +271,7 @@ impl CryptoView {
             notes: Vec::new(),
             remote_content_blocked: false,
             passphrase_for: None,
+            issued_by: None,
             detail: None,
         }
     }

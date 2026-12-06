@@ -40,7 +40,7 @@ pub(super) fn carol_secret() -> SecretKey {
 
 pub(super) fn open(raw: &[u8], keys: &[KeyRow], secrets: &[SecretKey], passphrase: Option<&str>) -> Outcome {
     let lookup = |_: &str| None;
-    analyze(raw, &Context { now: now(), keys, first_seen: &lookup, secrets, passphrase })
+    analyze(raw, &Context { now: now(), keys, first_seen: &lookup, secrets, passphrase, anchors: &[], card: None })
 }
 
 pub(super) fn text_of(out: &Outcome) -> String {

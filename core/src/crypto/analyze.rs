@@ -27,6 +27,8 @@ pub struct KeyRow {
     /// The key was learned from a mail's Autocrypt header or a key directory and the user has not marked it
     /// verified: a good signature from it is only "first seen", never "verified".
     pub unchecked: bool,
+    /// The private part is on a security key (OpenPGP card) the user linked to this key.
+    pub on_card: bool,
 }
 
 /// What the analysis needs besides the message.
@@ -39,6 +41,10 @@ pub struct Context<'a> {
     pub secrets: &'a [SecretKey],
     /// A passphrase the user just typed.
     pub passphrase: Option<&'a str>,
+    /// The authorities an S/MIME certificate may lead to (DER). Empty: no chain is checked.
+    pub anchors: &'a [Vec<u8>],
+    /// A security key the user just presented (with its PIN verified on use), for one call.
+    pub card: Option<&'a dyn super::card::CardKeys>,
 }
 
 /// A file inside a decrypted or opaque message, held in memory for the host to save on request.
@@ -57,6 +63,8 @@ pub struct Outcome {
     pub unlocked_with: Option<String>,
     /// The keys found in the message, with their bytes, for importing: `(offer, material)`.
     pub offered: Vec<(KeyOffer, Vec<u8>)>,
+    /// S/MIME with a valid chain: the signer's certificate and its issuer (DER), for a revocation check on a tap.
+    pub chain: Option<(Vec<u8>, Vec<u8>)>,
 }
 
 /// The first address of the From header, lower case.
@@ -105,12 +113,13 @@ pub fn inline_kind(text: &str) -> Option<CryptoKind> {
     mime::find_armor(text).filter(|b| b.kind != ArmorKind::PublicKey).map(|_| CryptoKind::PgpInline)
 }
 
-struct Parsed {
+struct Parsed<'a> {
     key: pgp::composed::SignedPublicKey,
     info: KeyInfo,
+    row: &'a KeyRow,
 }
 
-fn parse_keyring(keys: &[KeyRow]) -> (Vec<Parsed>, Vec<Vec<u8>>) {
+fn parse_keyring(keys: &[KeyRow]) -> (Vec<Parsed<'_>>, Vec<Vec<u8>>) {
     let (mut pgp_keys, mut certs) = (Vec::new(), Vec::new());
     for entry in keys {
         match entry.kind {
@@ -118,7 +127,7 @@ fn parse_keyring(keys: &[KeyRow]) -> (Vec<Parsed>, Vec<Vec<u8>>) {
                 if let Ok(mut parsed) = openpgp::parse_public(&entry.material) {
                     if let Some(key) = parsed.pop() {
                         let info = openpgp::info(&key);
-                        pgp_keys.push(Parsed { key, info });
+                        pgp_keys.push(Parsed { key, info, row: entry });
                     }
                 }
             }
@@ -139,6 +148,7 @@ pub fn analyze(raw: &[u8], ctx: &Context<'_>) -> Outcome {
         held: Vec::new(),
         unlocked_with: None,
         offered: Vec::new(),
+        chain: None,
     };
     out.view.from = from.clone();
     let Some(root) = mime::parse(raw) else {
@@ -241,7 +251,28 @@ fn open_pgp(out: &mut Outcome, data: &[u8], ctx: &Context<'_>, kind: CryptoKind,
     };
     let candidates: Vec<_> = secrets.iter().filter(|(_, k)| openpgp::is_recipient(k, &ids)).collect();
     if candidates.is_empty() {
-        out.view.encryption = EncryptionState::NeedKey;
+        // A key of the keyring whose private part is on a security key.
+        let (parsed, _) = parse_keyring(ctx.keys);
+        let on_card = parsed.iter().find(|p| p.row.on_card && openpgp::is_public_recipient(&p.key, &ids));
+        match (on_card, ctx.card) {
+            (None, _) => out.view.encryption = EncryptionState::NeedKey,
+            (Some(p), None) => {
+                out.view.encryption = EncryptionState::NeedCard;
+                out.view.passphrase_for = Some(p.row.label.clone());
+            }
+            (Some(p), Some(card)) => {
+                let public: Vec<_> = parsed.iter().map(|p| p.key.clone()).collect();
+                let label = p.row.label.clone();
+                let result = openpgp::decrypt_with_card(data, card, &public, &public, ctx.now);
+                if let Err(openpgp::DecryptError::Card(why)) = &result {
+                    card.fail(why.clone());
+                    out.view.encryption = EncryptionState::NeedCard;
+                    out.view.passphrase_for = Some(label);
+                    return;
+                }
+                finish_pgp(out, result, &parsed, ctx, mime, None);
+            }
+        }
         return;
     }
     // Which passphrase goes to which key: the one just typed, else the one kept for the key.
@@ -282,14 +313,26 @@ fn open_pgp(out: &mut Outcome, data: &[u8], ctx: &Context<'_>, kind: CryptoKind,
     let public: Vec<_> = parsed.iter().map(|p| p.key.clone()).collect();
     let unlock: Vec<openpgp::Unlockable<'_>> =
         unlockable.iter().map(|(key, pass)| openpgp::Unlockable { key, passphrase: pass }).collect();
-    match openpgp::decrypt(data, &unlock, &public, ctx.now) {
+    let result = openpgp::decrypt(data, &unlock, &public, ctx.now);
+    finish_pgp(out, result, &parsed, ctx, mime, typed_for);
+}
+
+fn finish_pgp(
+    out: &mut Outcome,
+    result: Result<openpgp::Decrypted, openpgp::DecryptError>,
+    parsed: &[Parsed<'_>],
+    ctx: &Context<'_>,
+    mime: bool,
+    typed_for: Option<String>,
+) {
+    match result {
         Ok(done) => {
             out.view.encryption = EncryptionState::Decrypted;
             out.unlocked_with = typed_for;
             let from = out.view.from.clone();
             if let Some(verdict) = done.inner {
                 out.view.notes.push(CryptoNote::SignedInsideEncryption);
-                apply_pgp(out, verdict, &parsed, ctx, None);
+                apply_pgp(out, verdict, parsed, ctx, None);
             }
             if mime {
                 inner_entity(out, &done.plaintext, ctx, &from, false);
@@ -306,6 +349,7 @@ fn open_pgp(out: &mut Outcome, data: &[u8], ctx: &Context<'_>, kind: CryptoKind,
             out.view.detail = Some("an encryption packet this app does not open".into());
         }
         Err(openpgp::DecryptError::Unreadable) => out.view.encryption = EncryptionState::Failed,
+        Err(openpgp::DecryptError::Card(_)) => out.view.encryption = EncryptionState::NeedCard,
     }
 }
 
@@ -494,7 +538,7 @@ fn apply_smime(out: &mut Outcome, result: smime::Signed, ctx: &Context<'_>, date
         add_cert_offer(out, ctx, cert);
     }
     match result.verdict {
-        SmimeVerdict::Valid { cert, from_keyring, signed_at, .. } => {
+        SmimeVerdict::Valid { cert, cert_der, from_keyring, signed_at } => {
             let at = signed_at.or(date).unwrap_or(ctx.now);
             out.view.signer = Some(Signer {
                 label: cert.subject.clone(),
@@ -509,8 +553,24 @@ fn apply_smime(out: &mut Outcome, result: smime::Signed, ctx: &Context<'_>, date
             } else if !names(&cert.emails, &from) {
                 SignatureState::OtherAddress
             } else {
-                let good = if from_keyring { SignatureState::Verified } else { SignatureState::CertificateNotChecked };
-                first_seen(out, ctx, &from, &cert.fingerprint, good)
+                let (_, keyring) = parse_keyring(ctx.keys);
+                let pool: Vec<Vec<u8>> = result.embedded.iter().chain(keyring.iter()).cloned().collect();
+                let chain = super::chain::validate(&cert_der, &pool, ctx.anchors, &from, ctx.now);
+                let good = match chain {
+                    Ok(path) => {
+                        out.view.issued_by = Some(path.issued_by);
+                        out.chain = Some((cert_der.clone(), path.issuer_der));
+                        SignatureState::CertificateValid
+                    }
+                    Err(_) if from_keyring => SignatureState::Verified,
+                    Err(_) => SignatureState::CertificateNotChecked,
+                };
+                let state = first_seen(out, ctx, &from, &cert.fingerprint, good);
+                if state != SignatureState::CertificateValid {
+                    out.view.issued_by = None;
+                    out.chain = None;
+                }
+                state
             };
         }
         SmimeVerdict::Invalid => out.view.signature = SignatureState::Invalid,

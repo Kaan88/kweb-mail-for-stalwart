@@ -289,7 +289,7 @@ impl Core {
             Ok(crate::crypto::types::CryptoKind::None) | Err(_) => return (body, false, false),
             Ok(_) => {}
         }
-        let Ok(outcome) = self.analyse(message_id, None) else { return (body, false, false) };
+        let Ok(outcome) = self.analyse(message_id, None, None) else { return (body, false, false) };
         use crate::crypto::types::EncryptionState;
         match outcome.view.encryption {
             EncryptionState::NotEncrypted => (body, false, false),

@@ -12,6 +12,7 @@ mod ai_chat;
 mod attention;
 mod catchup;
 mod crypto;
+mod crypto_card;
 mod crypto_send;
 mod crypto_trust;
 mod data;

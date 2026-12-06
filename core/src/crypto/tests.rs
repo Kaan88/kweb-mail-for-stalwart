@@ -23,6 +23,7 @@ pub(super) fn pgp_row(file: &str) -> KeyRow {
         fingerprint: info.fingerprint.clone(),
         material: openpgp::public_bytes(&key).unwrap(),
         unchecked: false,
+        on_card: false,
     }
 }
 
@@ -37,13 +38,17 @@ pub(super) fn cert_row(file: &str) -> KeyRow {
         fingerprint: info.fingerprint,
         material: der,
         unchecked: false,
+        on_card: false,
     }
 }
 
 fn check(raw: &[u8], keys: &[KeyRow], first: Option<&str>) -> Outcome {
     let first = first.map(str::to_string);
     let lookup = move |_: &str| first.clone();
-    analyze(raw, &Context { now: now(), keys, first_seen: &lookup, secrets: &[], passphrase: None })
+    analyze(
+        raw,
+        &Context { now: now(), keys, first_seen: &lookup, secrets: &[], passphrase: None, anchors: &[], card: None },
+    )
 }
 
 fn replace(raw: &[u8], from: &str, to: &str) -> Vec<u8> {

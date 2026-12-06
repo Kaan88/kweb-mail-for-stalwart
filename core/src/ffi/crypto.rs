@@ -62,6 +62,7 @@ pub(super) fn entry_of_pgp(key: &pgp::composed::SignedPublicKey, origin: KeyOrig
             expires_at: info.expires,
             verified: false,
             changed_for: Vec::new(),
+            on_card: None,
         },
         material,
     })
@@ -85,6 +86,7 @@ fn entry_of_cert(der: &[u8], origin: KeyOrigin, detail: &str) -> Result<StoredKe
             expires_at: Some(info.not_after),
             verified: false,
             changed_for: Vec::new(),
+            on_card: None,
         },
         material: der.to_vec(),
     })
@@ -133,6 +135,10 @@ impl Core {
     pub fn crypto_keys(&self) -> Result<Vec<KeyEntry>> {
         let account_id = self.account_id()?;
         let mut keys: Vec<KeyEntry> = self.store.crypto_keys(&account_id)?.into_iter().map(|k| k.entry).collect();
+        let cards = self.card_links(&account_id);
+        for key in keys.iter_mut() {
+            key.on_card = cards.iter().find(|(id, _)| *id == key.id).map(|(_, ident)| ident.clone());
+        }
         for key in keys.iter_mut().filter(|k| !k.has_secret) {
             for address in &key.emails {
                 let first = self.store.crypto_first_seen(&account_id, address).ok().flatten();
@@ -190,6 +196,7 @@ impl Core {
     pub fn crypto_remove_key(&self, id: String) -> Result<()> {
         let account_id = self.account_id()?;
         self.wipe_secret(&id);
+        self.store.kv_delete(&account_id, &super::crypto_card::card_kv(&id))?;
         self.store.delete_crypto_key(&account_id, &id)?;
         self.crypto.forget();
         Ok(())
@@ -199,6 +206,9 @@ impl Core {
     pub fn crypto_forget_all(&self) -> Result<()> {
         let account_id = self.account_id()?;
         self.crypto_wipe_secrets(&account_id);
+        for key in self.store.kv_keys_with_prefix(&account_id, super::crypto_card::CARD_KV_PREFIX)? {
+            self.store.kv_delete(&account_id, &key)?;
+        }
         self.store.clear_crypto(&account_id)?;
         self.set_crypto_enabled(false)
     }
@@ -294,7 +304,7 @@ impl Core {
     ) -> Result<CryptoView> {
         let account_id = self.account_id()?;
         let typed = passphrase.map(zeroize::Zeroizing::new);
-        let outcome = self.analyse(&message_id, typed.as_deref().map(String::as_str))?;
+        let outcome = self.analyse(&message_id, typed.as_deref().map(String::as_str), None)?;
         if let (true, Some(key_id), Some(pass)) = (keep_unlocked, &outcome.unlocked_with, &typed) {
             self.secrets
                 .set(pass_name(key_id), pass.to_string())
@@ -302,6 +312,7 @@ impl Core {
         }
         let _ = account_id;
         self.crypto.set_held(&message_id, outcome.held);
+        self.crypto.set_chain(&message_id, outcome.chain);
         Ok(outcome.view)
     }
 
@@ -330,7 +341,7 @@ impl Core {
     /// Adds a key found in a message (an `offer` of [`Core::crypto_open`]) to the keyring.
     pub fn crypto_import_offer(&self, message_id: String, offer_id: String) -> Result<KeyEntry> {
         let account_id = self.account_id()?;
-        let outcome = self.analyse(&message_id, None)?;
+        let outcome = self.analyse(&message_id, None, None)?;
         let (offer, material): &(KeyOffer, Vec<u8>) = outcome
             .offered
             .iter()
@@ -352,7 +363,12 @@ impl Core {
 
 impl Core {
     /// Fetches and analyses a message. Records the first fingerprint seen for the sender.
-    pub(super) fn analyse(&self, message_id: &str, passphrase: Option<&str>) -> Result<analyze::Outcome> {
+    pub(super) fn analyse(
+        &self,
+        message_id: &str,
+        passphrase: Option<&str>,
+        card: Option<&dyn crate::crypto::card::CardKeys>,
+    ) -> Result<analyze::Outcome> {
         let account_id = self.account_id()?;
         if !self.crypto_enabled()? {
             return Err(Error::invalid("Encryption is switched off."));
@@ -378,6 +394,7 @@ impl Core {
                     held: Vec::new(),
                     unlocked_with: None,
                     offered: Vec::new(),
+                    chain: None,
                 });
             }
             Err(e) => return Err(e),
@@ -386,9 +403,18 @@ impl Core {
         let store = &self.store;
         let seen = |address: &str| store.crypto_first_seen(&account_id, address).ok().flatten();
         let secrets = self.secret_keys(&account_id)?;
+        let anchors = crate::crypto::chain::anchors();
         let outcome = analyze::analyze(
             &raw,
-            &analyze::Context { now: now(), keys: &keys, first_seen: &seen, secrets: &secrets, passphrase },
+            &analyze::Context {
+                now: now(),
+                keys: &keys,
+                first_seen: &seen,
+                secrets: &secrets,
+                passphrase,
+                anchors: &anchors,
+                card,
+            },
         );
         if let Some((address, fingerprint)) = &outcome.record_first_seen {
             self.store.put_crypto_first_seen(&account_id, address, fingerprint, now())?;
@@ -466,11 +492,13 @@ impl Core {
     }
 
     fn key_rows(&self, account_id: &str) -> Result<Vec<KeyRow>> {
+        let cards = self.card_links(account_id);
         Ok(self
             .store
             .crypto_keys(account_id)?
             .into_iter()
             .map(|k| KeyRow {
+                on_card: cards.iter().any(|(id, _)| *id == k.entry.id),
                 id: k.entry.id,
                 kind: k.entry.kind,
                 label: k.entry.label,
