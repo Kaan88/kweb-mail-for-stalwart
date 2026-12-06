@@ -3,6 +3,7 @@ package ovh.kweb.mail.ui.assistant.chat
 import android.app.Application
 import android.util.Log
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
@@ -82,6 +83,10 @@ class ChatViewModel(app: Application, private val session: AccountSession) : And
     /** What the user typed in earlier chats (latest first) for picking again; null until read. Stays on the device. */
     val prompts: StateFlow<List<String>?> get() = promptsFlow
 
+    /** Counts the times another conversation took the screen (a new chat, an earlier one opened): the list goes to its end. */
+    var chatEpoch by mutableIntStateOf(0)
+        private set
+
     val events: Flow<ChatEvent> get() = eventChannel.receiveAsFlow()
 
     /** What is being typed. The user's own text, kept across a rotation with the view model. */
@@ -96,6 +101,7 @@ class ChatViewModel(app: Application, private val session: AccountSession) : And
                     cancelCore(stateFlow.value.runId)
                     stateFlow.value = ChatState()
                     input = ""
+                    promptsFlow.value = null
                 }
             }
         }
@@ -158,6 +164,7 @@ class ChatViewModel(app: Application, private val session: AccountSession) : And
 
     /** Reads the user's earlier prompts (on the device only). A failure shows an empty list; the text is never logged. */
     fun loadPrompts() {
+        promptsFlow.value = null
         viewModelScope.launch {
             promptsFlow.value = try {
                 withContext(Dispatchers.IO) { session.core.aiPromptHistory() }
@@ -172,7 +179,7 @@ class ChatViewModel(app: Application, private val session: AccountSession) : And
 
     /** An earlier prompt goes into the field for editing. Nothing is sent. */
     fun pickPrompt(prompt: String) {
-        input = ChatRules.pickedPrompt(prompt)
+        input = ChatRules.pickedPrompt(input, prompt)
     }
 
     /** Opens an earlier chat: its words come back and the next message continues it. A running answer is stopped first. */
@@ -185,6 +192,7 @@ class ChatViewModel(app: Application, private val session: AccountSession) : And
                     val opened = withContext(Dispatchers.IO) { session.core.aiChatOpen(id) }
                     aboutRequest = null
                     chatId = id
+                    chatEpoch++
                     startedId = id
                     stateFlow.update { ChatRules.resumed(it, opened) }
                 } catch (e: CancellationException) {
@@ -204,6 +212,7 @@ class ChatViewModel(app: Application, private val session: AccountSession) : And
             try {
                 withContext(Dispatchers.IO) { session.core.aiChatDelete(id) }
                 historyFlow.update { list -> list?.filterNot { it.id == id } }
+                promptsFlow.value = null
                 if (id == chatId) restart(restarted = false)
             } catch (e: CancellationException) {
                 throw e
@@ -313,6 +322,7 @@ class ChatViewModel(app: Application, private val session: AccountSession) : And
         aboutRequest = null
         val id = newChatId()
         chatId = id
+        chatEpoch++
         stateFlow.update { ChatRules.cleared(it, restarted) }
         startChat(id)
     }

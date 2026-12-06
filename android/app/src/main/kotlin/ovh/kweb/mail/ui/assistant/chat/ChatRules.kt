@@ -131,22 +131,29 @@ object ChatRules {
     // ---- following the newest message ----
 
     /**
-     * Whether the list keeps following its end. Only the user's own scrolling changes it (while a scroll is going
-     * on, it is "at the end" or not); a list that grows under a still finger leaves it as it was, so an answer that
-     * arrives is followed when the user was at the bottom and is not when they had scrolled up to read.
+     * Whether the list keeps following its end. Only the user's own scrolling changes it: reaching the end turns it
+     * on, scrolling back (towards older text) turns it off. A list that grows under a still finger, or a scroll
+     * forward that has not yet reached the end, leaves it as it was, so an answer that arrives is followed when the
+     * user was at the bottom and is not when they had scrolled up to read.
      */
-    fun followAfterScroll(scrolling: Boolean, atEnd: Boolean, following: Boolean): Boolean = if (scrolling) atEnd else following
+    fun followAfterScroll(scrolling: Boolean, atEnd: Boolean, scrolledBackward: Boolean, following: Boolean): Boolean = when {
+        !scrolling -> following
+        atEnd -> true
+        scrolledBackward -> false
+        else -> following
+    }
 
-    /** Sending a message puts the user back at the end: the answer to it is what they wait for. */
-    fun followAfterSend(items: List<ChatItem>, following: Boolean): Boolean = following || items.lastOrNull() is ChatItem.Mine
-
-    /** "Jump to latest" is offered when the user has left the end of a list that has something in it. */
-    fun jumpOffered(following: Boolean, itemCount: Int): Boolean = !following && itemCount > 0
+    /** "Jump to latest" is offered when the user has left the end, or the list can still scroll forward, and it has something in it. */
+    fun jumpOffered(following: Boolean, canScrollForward: Boolean, itemCount: Int): Boolean =
+        itemCount > 0 && (!following || canScrollForward)
 
     // ---- earlier prompts ----
 
-    /** A picked earlier prompt goes into the field to be edited; it is never sent by the pick. */
-    fun pickedPrompt(prompt: String): String = prompt
+    /**
+     * A picked earlier prompt goes into the field to be edited; it is never sent by the pick. A field that already
+     * has text keeps it: the prompt is added on a new line.
+     */
+    fun pickedPrompt(current: String, prompt: String): String = if (current.isBlank()) prompt else current.trimEnd() + "\n" + prompt
 
     /** Send is offered for a text that is not blank, when the chat may be used and nothing is running. */
     fun canSend(gate: ChatGate?, running: Boolean, input: String): Boolean = gate == ChatGate.READY && !running && input.isNotBlank()

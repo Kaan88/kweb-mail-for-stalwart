@@ -2,6 +2,7 @@ package ovh.kweb.mail.ui.assistant.chat
 
 import android.text.format.DateUtils
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -106,7 +107,7 @@ fun PromptsSheet(prompts: List<String>?, onPick: (String) -> Unit, onDismiss: ()
                 modifier = Modifier.padding(horizontal = 24.dp, vertical = 8.dp),
             )
             when {
-                prompts == null -> CircularProgressIndicator(Modifier.padding(24.dp))
+                prompts == null -> Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                 prompts.isEmpty() -> Text(
                     stringResource(R.string.chat_prompts_empty),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

@@ -543,23 +543,28 @@ class ChatRulesTest {
     }
 
     @Test
-    fun the_list_follows_the_end_until_the_user_scrolls_away_and_again_when_they_come_back() {
+    fun the_list_follows_the_end_until_the_user_scrolls_back_and_again_when_they_come_back() {
         // A list that grows under a still finger keeps what it was.
-        assertTrue(ChatRules.followAfterScroll(scrolling = false, atEnd = false, following = true))
-        assertFalse(ChatRules.followAfterScroll(scrolling = false, atEnd = false, following = false))
-        // The user's own scroll decides: away from the end stops following, back at the end resumes.
-        assertFalse(ChatRules.followAfterScroll(scrolling = true, atEnd = false, following = true))
-        assertTrue(ChatRules.followAfterScroll(scrolling = true, atEnd = true, following = false))
-        // A sent message puts the user back at the end; an answer arriving does not.
-        assertTrue(ChatRules.followAfterSend(listOf(ChatItem.Mine("hi")), following = false))
-        assertFalse(ChatRules.followAfterSend(listOf(ChatItem.Mine("hi"), ChatItem.Theirs("yes")), following = false))
-        assertTrue(ChatRules.followAfterSend(emptyList(), following = true))
+        assertTrue(ChatRules.followAfterScroll(scrolling = false, atEnd = false, scrolledBackward = false, following = true))
+        assertFalse(ChatRules.followAfterScroll(scrolling = false, atEnd = false, scrolledBackward = true, following = false))
+        // Scrolling back away from the end stops following; scrolling forward short of the end changes nothing.
+        assertFalse(ChatRules.followAfterScroll(scrolling = true, atEnd = false, scrolledBackward = true, following = true))
+        assertTrue(ChatRules.followAfterScroll(scrolling = true, atEnd = false, scrolledBackward = false, following = true))
+        assertFalse(ChatRules.followAfterScroll(scrolling = true, atEnd = false, scrolledBackward = false, following = false))
+        assertTrue(ChatRules.followAfterScroll(scrolling = true, atEnd = true, scrolledBackward = false, following = false))
     }
 
     @Test
-    fun jump_to_latest_is_offered_only_away_from_the_end_of_a_list_with_something_in_it() {
-        assertTrue(ChatRules.jumpOffered(following = false, itemCount = 3))
-        assertFalse(ChatRules.jumpOffered(following = true, itemCount = 3))
-        assertFalse(ChatRules.jumpOffered(following = false, itemCount = 0))
+    fun jump_to_latest_is_offered_away_from_the_end_or_while_the_list_can_still_scroll_forward() {
+        assertTrue(ChatRules.jumpOffered(following = false, canScrollForward = true, itemCount = 3))
+        assertTrue(ChatRules.jumpOffered(following = true, canScrollForward = true, itemCount = 3))
+        assertFalse(ChatRules.jumpOffered(following = true, canScrollForward = false, itemCount = 3))
+        assertFalse(ChatRules.jumpOffered(following = false, canScrollForward = true, itemCount = 0))
+    }
+
+    @Test
+    fun a_picked_prompt_fills_a_blank_field_and_is_added_below_what_is_already_typed() {
+        assertEquals("Summarise my unread mail", ChatRules.pickedPrompt("  ", "Summarise my unread mail"))
+        assertEquals("Draft a reply\nSummarise my unread mail", ChatRules.pickedPrompt("Draft a reply \n", "Summarise my unread mail"))
     }
 }
