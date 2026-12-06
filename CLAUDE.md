@@ -57,7 +57,7 @@ A native Android mail client for Stalwart 1.1+, JMAP only. Rust core (`core/`, c
     - Compose templates: built (2026-12-06, branch `feat/compose-templates`; PLAN.md, "Owner's list of 2026-12-05"), not seen on a screen. Assistant: a history of earlier prompts to pick from again; a more reachable assistant button.
     - Assistant chat does not scroll to follow a new answer.
     - Done (2026-12-06, branch `fix/unread-renotify`): marking a mail unread no longer brings its notification back; a read or swiped mail is "handled" (PLAN.md, M13, "Marked unread again").
-    - Gmail-style account switch: swipe up or down on the avatar at the top right.
+    - Gmail-style account switch: built (2026-12-06, branch `feat/avatar-swipe`; PLAN.md, "Owner's list of 2026-12-05"), not seen on a screen.
     - Thread view: long threads stutter while scrolling; scrolling feels non-standard for Android (fling too quick in some places, too slow in others); opening a long thread should land on the mail that matters (the first unread).
     - A hands-on review of navigation on the emulator, looking for quality-of-life improvements, done independently by the Astra worker and by Fable at high effort, then judged by Fable at high effort; findings go to the owner to pick from before anything changes.
   - Google push (overnight, several days and after a reboot work on the owner's phone, owner, 2026-11-29): switching back on the bound road, and the device check and audit from the handoff above.

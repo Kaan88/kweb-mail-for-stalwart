@@ -125,6 +125,7 @@ import ovh.kweb.mail.ui.accounts.AccountSheet
 import ovh.kweb.mail.ui.accounts.AccountsUi
 import ovh.kweb.mail.ui.accounts.LocalAccountSession
 import ovh.kweb.mail.ui.accounts.LocalAccountsUi
+import ovh.kweb.mail.ui.accounts.SwipeableAvatar
 import ovh.kweb.mail.ui.admin.AdminEntry
 import ovh.kweb.mail.ui.admin.AdminEntryRules
 import ovh.kweb.mail.ui.assistant.chat.ChatRules
@@ -714,11 +715,7 @@ private fun SearchPill(initial: String, onSearch: () -> Unit, onMenu: () -> Unit
                     style = MaterialTheme.typography.bodyLarge,
                 )
             }
-            Box(
-                Modifier
-                    .clip(CircleShape)
-                    .clickable(onClickLabel = stringResource(R.string.accounts_open_switcher), onClick = onAccount),
-            ) { Avatar(initial, size = 36.dp) }
+            SwipeableAvatar(LocalAccountsUi.current, onOpen = onAccount, fallbackInitial = initial)
         }
     }
 }

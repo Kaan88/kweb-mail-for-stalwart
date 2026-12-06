@@ -1,5 +1,28 @@
 package ovh.kweb.mail.ui.accounts
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -197,9 +220,80 @@ fun AccountSheet(title: String, onDismiss: () -> Unit, ui: AccountsUi = LocalAcc
 @Composable
 fun AccountAvatarButton(modifier: Modifier = Modifier, ui: AccountsUi = LocalAccountsUi.current) {
     var open by rememberSaveable { mutableStateOf(false) }
-    val active = ui.rows.firstOrNull { it.active }
-    Box(
-        modifier.clip(CircleShape).clickable(onClickLabel = stringResource(R.string.accounts_open_switcher)) { open = true },
-    ) { Avatar(active?.initial ?: "?", size = 36.dp) }
+    SwipeableAvatar(ui, onOpen = { open = true }, modifier = modifier)
     if (open) AccountSheet(title = stringResource(R.string.accounts_title), onDismiss = { open = false }, ui = ui)
+}
+
+/**
+ * The round letter of the shown account. A tap calls [onOpen] (the account sheet); a vertical swipe moves to the
+ * next (up) or previous (down) account, as in Gmail, through the same [AccountsUi.onSwitch] as the sheet, with a
+ * short haptic and the letter sliding. With one account the letter only gives a small bounce. The same two moves
+ * are offered as accessibility actions.
+ */
+@Composable
+fun SwipeableAvatar(ui: AccountsUi, onOpen: () -> Unit, modifier: Modifier = Modifier, fallbackInitial: String = "?") {
+    val active = ui.rows.firstOrNull { it.active }
+    val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val threshold = with(density) { AvatarSwipeRules.THRESHOLD_DP.dp.toPx() }
+    val maxPull = with(density) { 10.dp.toPx() }
+    val rows by rememberUpdatedState(ui.rows)
+    val onSwitch by rememberUpdatedState(ui.onSwitch)
+    // The way the last switch went, so that the new letter comes in from the side it was swiped towards.
+    var slide by remember { mutableIntStateOf(1) }
+    val pull = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    val nextLabel = stringResource(R.string.accounts_next)
+    val previousLabel = stringResource(R.string.accounts_previous)
+
+    fun go(swipe: AvatarSwipe): Boolean {
+        val target = AvatarSwipeRules.target(rows, swipe)
+        if (target == null) {
+            scope.launch { pull.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy)) }
+            return false
+        }
+        slide = if (swipe == AvatarSwipe.NEXT) 1 else -1
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        onSwitch(target)
+        return true
+    }
+
+    Box(
+        modifier
+            .clip(CircleShape)
+            .pointerInput(Unit) {
+                var total = 0f
+                detectVerticalDragGestures(
+                    onDragStart = { total = 0f },
+                    onDragEnd = {
+                        AvatarSwipeRules.direction(total, threshold)?.let { go(it) }
+                        scope.launch { pull.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy)) }
+                    },
+                    onDragCancel = { scope.launch { pull.animateTo(0f) } },
+                ) { change, dy ->
+                    change.consume()
+                    total += dy
+                    // With one account the letter gives a little; with several it stays put and the slide does the work.
+                    if (rows.size < 2) scope.launch { pull.snapTo((pull.value + dy / 3).coerceIn(-maxPull, maxPull)) }
+                }
+            }
+            .clickable(onClickLabel = stringResource(R.string.accounts_open_switcher), onClick = onOpen)
+            .semantics {
+                if (rows.size > 1) {
+                    customActions = listOf(
+                        CustomAccessibilityAction(nextLabel) { go(AvatarSwipe.NEXT) },
+                        CustomAccessibilityAction(previousLabel) { go(AvatarSwipe.PREVIOUS) },
+                    )
+                }
+            }
+            .graphicsLayer { translationY = pull.value },
+    ) {
+        AnimatedContent(
+            targetState = active?.id to (active?.initial ?: fallbackInitial),
+            transitionSpec = {
+                (slideInVertically { it * slide } + fadeIn()) togetherWith (slideOutVertically { -it * slide } + fadeOut())
+            },
+            label = "avatar",
+        ) { (_, initial) -> Avatar(initial, size = 36.dp) }
+    }
 }
