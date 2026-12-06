@@ -22,6 +22,7 @@ use crate::{
     actions,
     assistant::{
         self,
+        abilities::{self, FilterRules, FiltersDone},
         changes::{self, Undo, Writer},
         chat::{self, Chat, Model, Origin, State},
         prompts,
@@ -30,11 +31,12 @@ use crate::{
         wire::{Reply, ToolSpec, ToolsRefused, Turn},
         Running,
     },
+    filters::bulwark::{store as filter_store, Rule},
     jmap,
     model::{
         Action, Agenda, AiAbout, AiActionMode, AiApplied, AiAutoResult, AiChange, AiChatEnd, AiChatMessage,
-        AiChatOpened, AiChatSummary, AiChatTurn, AiFinding, AiSettings, AiStep, Calendar, EventDetail, EventInput,
-        Label, Mailbox, MessageBody, MessageHeader, SearchResult,
+        AiChatOpened, AiChatSummary, AiChatTurn, AiFinding, AiSettings, AiStep, AwayMessage, Calendar, EventDetail,
+        EventInput, Label, Mailbox, MessageBody, MessageHeader, SearchResult,
     },
     sync, Error, Result,
 };
@@ -169,6 +171,21 @@ impl Reader for CoreReader<'_> {
         self.core
             .with_connection_within(Some(TOOL_BUDGET), |conn| async move { conn.event_detail(id, recurrence_id).await })
     }
+
+    fn filters(&self) -> Result<FilterRules> {
+        self.check()?;
+        match self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move { filter_store::load(&conn).await })
+        {
+            Ok(loaded) => Ok(abilities::filter_rules(&loaded.view)),
+            Err(Error::Invalid { .. }) => Err(abilities::no_filters()),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn away(&self) -> Result<AwayMessage> {
+        self.check()?;
+        self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move { conn.away_message().await })
+    }
 }
 
 /// What an approved suggestion is done with. Made by `ai_apply` and `ai_undo` only. It cannot
@@ -218,6 +235,56 @@ impl Writer for CoreWriter<'_> {
         self.check()?;
         self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move { conn.delete_event(id, None).await })?;
         self.core.store.agenda_forget_event(self.check()?, id)
+    }
+
+    fn edit_filters(&self, edit: &dyn Fn(&FilterRules) -> Result<Option<Vec<Rule>>>) -> Result<Option<FiltersDone>> {
+        self.check()?;
+        // Read and written in one run: the write names the state read, and fails when the scripts
+        // changed in between. A script the editor cannot read as rules is never written (`store::save`).
+        let result = self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move {
+            let loaded = filter_store::load(&conn).await?;
+            let now = abilities::filter_rules(&loaded.view);
+            let Some(rules) = edit(&now)? else { return Ok(None) };
+            match filter_store::save(&conn, Some(&loaded.state), rules).await {
+                Ok(saved) => Ok(Some((now.rules, Some(saved)))),
+                Err(Error::Temporary { msg }) if msg == crate::filters::SAVED_NOT_READ => Ok(Some((now.rules, None))),
+                Err(e) => Err(e),
+            }
+        });
+        let Some((before, saved)) = result? else { return Ok(None) };
+        // The filter screen reads again before its next write.
+        self.core.lock().filters_state = None;
+        let after = saved.map(|s| s.view.rules);
+        Ok(Some(FiltersDone { before, after }))
+    }
+
+    fn set_away(&self, away: &AwayMessage) -> Result<()> {
+        self.check()?;
+        self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move { conn.set_away_message(away).await })
+    }
+
+    fn create_label(&self, name: &str) -> Result<String> {
+        self.check()?;
+        Ok(self.core.create_label(name.to_string())?.id)
+    }
+
+    fn remove_new_label(&self, id: &str) -> Result<()> {
+        let account_id = self.check()?;
+        if !self.core.store.messages_with_keyword(account_id, id, 1)?.is_empty() {
+            return Err(Error::invalid("mail carries this label now, so it is kept"));
+        }
+        self.core.delete_label(id.to_string())
+    }
+
+    fn create_folder(&self, name: &str, parent_id: Option<&str>) -> Result<String> {
+        self.check()?;
+        Ok(self.core.create_mailbox(name.to_string(), parent_id.map(str::to_string))?.id)
+    }
+
+    fn remove_new_folder(&self, id: &str) -> Result<()> {
+        self.check()?;
+        // Without its mail: a folder that holds mail or folders now is refused by the server's check.
+        self.core.delete_mailbox(id.to_string(), false)
     }
 }
 
@@ -802,6 +869,8 @@ impl Core {
             (Ok(_), _) => (State::Applied(applied.undo), Some(done)),
             // Nothing was saved: the suggestion stays open and can be tried again.
             (Err(_), AiChange::AddEvent { .. }) => (State::Pending, None),
+            // One write that did not go through: nothing changed, so it can be tried again.
+            (Err(_), change) if abilities::is_own(change) => (State::Pending, None),
             (Err(_), _) => (State::Failed(applied.undo), Some("could not be done")),
         };
         self.settle(proposal_id, state, line);

@@ -49,6 +49,8 @@
     <string name="chat_step_draft">Writing a reply draft</string>
     <string name="chat_step_suggest">Preparing a suggestion</string>
     <string name="chat_step_other">Working</string>
+    <string name="chat_step_filters">Looking at the filters</string>
+    <string name="chat_step_away">Looking at the away message</string>
     <string name="chat_step_with_detail">%1$s: %2$s</string>
 
     <!-- The approval card: what it would do -->
@@ -86,6 +88,14 @@
     </plurals>
     <string name="chat_add_event_q">Add this event?</string>
     <string name="chat_add_task_q">Add this task?</string>
+    <string name="chat_add_filter_q">Add the filter rule “%1$s”?</string>
+    <string name="chat_change_filter_q">Change the filter rule “%1$s”?</string>
+    <string name="chat_filter_on_q">Switch on the filter rule “%1$s”?</string>
+    <string name="chat_filter_off_q">Switch off the filter rule “%1$s”?</string>
+    <string name="chat_set_away_q">Switch on the away message?</string>
+    <string name="chat_end_away_q">Switch off the away message?</string>
+    <string name="chat_new_label_q">Create the label “%1$s”?</string>
+    <string name="chat_new_folder_q">Create the folder “%1$s”?</string>
     <plurals name="chat_warning">
         <item quantity="one">This changes %1$d message at once. Check the list before you approve.</item>
         <item quantity="other">This changes %1$d messages at once. Check the list before you approve.</item>
@@ -129,6 +139,34 @@
     </plurals>
     <string name="chat_added_event">Added the event</string>
     <string name="chat_added_task">Added the task</string>
+    <string name="chat_added_filter">Added the filter rule “%1$s”</string>
+    <string name="chat_changed_filter">Changed the filter rule “%1$s”</string>
+    <string name="chat_filter_switched_on">Switched on the filter rule “%1$s”</string>
+    <string name="chat_filter_switched_off">Switched off the filter rule “%1$s”</string>
+    <string name="chat_away_set">Switched on the away message</string>
+    <string name="chat_away_ended">Switched off the away message</string>
+    <string name="chat_label_created">Created the label “%1$s”</string>
+    <string name="chat_folder_created">Created the folder “%1$s”</string>
+    <string name="chat_detail_name">Name</string>
+    <string name="chat_detail_state">Now</string>
+    <string name="chat_detail_match">Match</string>
+    <string name="chat_detail_condition">If</string>
+    <string name="chat_detail_action">Then</string>
+    <string name="chat_detail_stop">Stop processing other rules</string>
+    <string name="chat_detail_period">Active</string>
+    <string name="chat_detail_before">Was</string>
+    <string name="chat_detail_subject">Subject</string>
+    <string name="chat_detail_text">Message</string>
+    <string name="chat_detail_from">From</string>
+    <string name="chat_detail_until">Until</string>
+    <string name="chat_detail_in">In</string>
+    <string name="chat_rule_match_all">All conditions</string>
+    <string name="chat_rule_match_any">Any condition</string>
+    <string name="chat_rule_on">On</string>
+    <string name="chat_rule_off">Off</string>
+    <string name="chat_away_from_now">Now</string>
+    <string name="chat_away_no_end">Until switched off</string>
+    <string name="chat_folder_top_level">Top level</string>
     <string name="chat_undone">Undone</string>
     <string name="chat_declined">Not done</string>
     <string name="chat_apply_failed">That could not be done.</string>

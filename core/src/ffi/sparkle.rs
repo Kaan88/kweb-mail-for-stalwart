@@ -350,6 +350,16 @@ impl Core {
         }
         let (mut applied, mut failed, mut undoable) = (Vec::new(), Vec::new(), Vec::new());
         for id in ids {
+            // A filter, the away message, a new label or folder is done by its own tap only.
+            if self.runs_lock().as_ref().is_some_and(|c| {
+                c.entries.iter().any(|e| e.proposal.id == id && crate::assistant::abilities::is_own(&e.proposal.change))
+            }) || self.chat.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|c| {
+                c.entries.iter().any(|e| e.proposal.id == id && crate::assistant::abilities::is_own(&e.proposal.change))
+            }) {
+                failed
+                    .push(AiBatchFailure { proposal_id: id, message: "this suggestion is done one at a time".into() });
+                continue;
+            }
             match self.apply_entry(&id, false).0 {
                 Ok(done) => {
                     if done.can_undo {

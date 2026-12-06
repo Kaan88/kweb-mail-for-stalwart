@@ -16,15 +16,15 @@ use chrono_tz::Tz;
 use serde_json::{json, Value};
 
 use super::{
-    changes, prompts, request,
+    abilities, changes, prompts, request,
     wire::{ToolCall, ToolSpec},
 };
 use crate::{
     compose::rules,
     jmap::local_unix as unix,
     model::{
-        Address, Agenda, AiActionMode, AiChange, AiLink, AiRisk, AiStep, AiToolKind, Calendar, EventDetail, Label,
-        Mailbox, MessageBody, MessageHeader, Occurrence, SearchResult,
+        Address, Agenda, AiActionMode, AiChange, AiLink, AiRisk, AiStep, AiToolKind, AwayMessage, Calendar,
+        EventDetail, Label, Mailbox, MessageBody, MessageHeader, Occurrence, SearchResult,
     },
     Error, Result,
 };
@@ -47,6 +47,14 @@ pub trait Reader {
     /// Unix seconds, `to` exclusive, `zone` an IANA name.
     fn agenda(&self, from: i64, to: i64, zone: &str) -> Result<Agenda>;
     fn event(&self, id: &str, recurrence_id: Option<&str>) -> Result<EventDetail>;
+    /// The mail filter rules as the server has them now. A reader that has none to give says so.
+    fn filters(&self) -> Result<abilities::FilterRules> {
+        Err(abilities::no_filters())
+    }
+    /// The away message as the server has it now.
+    fn away(&self) -> Result<AwayMessage> {
+        Err(Error::invalid("the server does not support an away message"))
+    }
 }
 
 /// What a run knows beside the mail: the phone's IANA zone, the time (Unix seconds) and whether
@@ -97,7 +105,7 @@ const SUGGESTED: &str = "Suggested to the user as a card; nothing was changed. I
 const LEFT_OUT: &str = "[Part of this message was left out to fit.]";
 
 /// The closed list: every tool there is, by the name the model uses.
-const TOOLS: [(&str, AiToolKind); 17] = [
+const TOOLS: [(&str, AiToolKind); 26] = [
     ("search_mail", AiToolKind::SearchMail),
     ("list_messages", AiToolKind::ListMessages),
     ("read_message", AiToolKind::ReadMessage),
@@ -115,6 +123,15 @@ const TOOLS: [(&str, AiToolKind); 17] = [
     ("add_event", AiToolKind::AddEvent),
     ("list_tasks", AiToolKind::ListTasks),
     ("add_task", AiToolKind::AddTask),
+    ("list_filters", AiToolKind::ListFilters),
+    ("read_away_message", AiToolKind::ReadAway),
+    ("add_filter", AiToolKind::AddFilter),
+    ("change_filter", AiToolKind::ChangeFilter),
+    ("switch_filter", AiToolKind::ToggleFilter),
+    ("set_away_message", AiToolKind::SetAway),
+    ("end_away_message", AiToolKind::EndAway),
+    ("create_label", AiToolKind::CreateLabel),
+    ("create_folder", AiToolKind::CreateFolder),
 ];
 
 /// The tools offered: read and ui always, change tools only with AskFirst.
@@ -150,14 +167,23 @@ pub fn risk_of(kind: AiToolKind) -> AiRisk {
         | AiToolKind::ListLabels
         | AiToolKind::ListEvents
         | AiToolKind::ListTasks
-        | AiToolKind::ReadEvent => AiRisk::Read,
+        | AiToolKind::ReadEvent
+        | AiToolKind::ListFilters
+        | AiToolKind::ReadAway => AiRisk::Read,
         AiToolKind::OpenMessage | AiToolKind::DraftReply => AiRisk::Ui,
         AiToolKind::Archive
         | AiToolKind::Move
         | AiToolKind::Mark
         | AiToolKind::Tag
         | AiToolKind::AddEvent
-        | AiToolKind::AddTask => AiRisk::Change,
+        | AiToolKind::AddTask
+        | AiToolKind::AddFilter
+        | AiToolKind::ChangeFilter
+        | AiToolKind::ToggleFilter
+        | AiToolKind::SetAway
+        | AiToolKind::EndAway
+        | AiToolKind::CreateLabel
+        | AiToolKind::CreateFolder => AiRisk::Change,
     }
 }
 
@@ -204,7 +230,7 @@ fn description(kind: AiToolKind) -> &'static str {
              user approves it."
         }
         AiToolKind::Tag => {
-            "Suggests putting one of the user's labels on messages or taking it off. Labels cannot be created. \
+            "Suggests putting one of the user's labels on messages or taking it off. A new label is suggested with create_label. \
              The user sees a card and decides; nothing is changed until the user approves it."
         }
         AiToolKind::AddTask => {
@@ -214,6 +240,42 @@ fn description(kind: AiToolKind) -> &'static str {
         AiToolKind::AddEvent => {
             "Suggests a new calendar entry or task. Nobody is invited and it does not repeat. The user sees a \
              card and decides; nothing is added until the user approves it."
+        }
+        AiToolKind::ListFilters => {
+            "Lists the user's mail filter rules (applied to new mail on the server) with their ids, names, \
+             whether each is on, and their conditions and actions, and says whether the assistant can change \
+             them now."
+        }
+        AiToolKind::ReadAway => "Gives the away message (automatic reply): on or off, dates, subject and text.",
+        AiToolKind::AddFilter => {
+            "Suggests a new mail filter rule, added after the others. Conditions test from, to, cc, subject, \
+             header, body, size or attachment (or 'all' for every mail); actions are only move, copy (to a \
+             folder by its id from list_folders), mark_read, star, add_label (a label name without spaces), \
+             keep and stop. A rule cannot forward, redirect, reject, discard or delete mail. The user sees \
+             the whole rule on a card and decides; nothing changes until the user approves it."
+        }
+        AiToolKind::ChangeFilter => {
+            "Suggests replacing one filter rule (by its id from list_filters) with the rule given whole, \
+             with the same arguments as add_filter. Rules that forward, reject, discard or delete cannot be \
+             changed. The user sees a card and decides."
+        }
+        AiToolKind::ToggleFilter => {
+            "Suggests switching one filter rule (by its id from list_filters) on or off. The user sees a card \
+             and decides."
+        }
+        AiToolKind::SetAway => {
+            "Suggests switching the away message on: an automatic reply to people who write, with a \
+             subject, a text and optional local dates. The user sees the whole of it on a card and decides; \
+             nothing changes until the user approves it."
+        }
+        AiToolKind::EndAway => "Suggests switching the away message off. The user sees a card and decides.",
+        AiToolKind::CreateLabel => {
+            "Suggests a new label with this name. The user sees a card and decides. After it was made, \
+             tag_messages can use it in a later suggestion."
+        }
+        AiToolKind::CreateFolder => {
+            "Suggests a new mail folder, at the top level or inside a folder from list_folders. The user sees \
+             a card and decides. Nothing is moved into it."
         }
     }
 }
@@ -249,7 +311,36 @@ fn schema(kind: AiToolKind) -> Value {
         AiToolKind::ReadThread => {
             (json!({ "thread_id": text("The thread id, as a search or a list gave it.") }), &["thread_id"])
         }
-        AiToolKind::ListFolders | AiToolKind::ListLabels => (json!({}), &[]),
+        AiToolKind::ListFolders
+        | AiToolKind::ListLabels
+        | AiToolKind::ListFilters
+        | AiToolKind::ReadAway
+        | AiToolKind::EndAway => (json!({}), &[]),
+        AiToolKind::AddFilter | AiToolKind::ChangeFilter => return filter_schema(kind),
+        AiToolKind::ToggleFilter => (
+            json!({
+                "rule_id": text("The id of the rule, from list_filters."),
+                "on": flag("true: switch it on. false: switch it off."),
+            }),
+            &["rule_id", "on"],
+        ),
+        AiToolKind::SetAway => (
+            json!({
+                "subject": text("The subject of the reply. Leave out for the server's own."),
+                "text": text("The text of the reply, plain text."),
+                "from": text("From when it answers: a local date such as 2026-12-20 or a date and time. From now if left out."),
+                "until": text("Until when (a bare date: to the end of that day). Until switched off if left out."),
+            }),
+            &["text"],
+        ),
+        AiToolKind::CreateLabel => (json!({ "name": text("The name of the new label.") }), &["name"]),
+        AiToolKind::CreateFolder => (
+            json!({
+                "name": text("The name of the new folder."),
+                "parent_id": text("The id of the folder to put it in, from list_folders. The top level if left out."),
+            }),
+            &["name"],
+        ),
         AiToolKind::ListEvents => (
             json!({
                 "from": text("The first day, a local date such as 2026-11-12."),
@@ -328,6 +419,49 @@ fn schema(kind: AiToolKind) -> Value {
     schema
 }
 
+/// The arguments of add_filter and change_filter.
+fn filter_schema(kind: AiToolKind) -> Value {
+    let text = |what: &str| json!({ "type": "string", "description": what });
+    let mut properties = json!({
+        "name": text("The rule's name, shown in the list of rules."),
+        "match": { "type": "string", "enum": ["all", "any"], "description": "all: every condition must hold (the default). any: one is enough." },
+        "conditions": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "field": { "type": "string", "enum": ["from", "to", "cc", "subject", "header", "body", "size", "attachment", "all"] },
+                    "comparator": text("from, to, cc: contains, not_contains, is, not_is, starts_with, ends_with, matches, regex, address_is, domain_is. subject, header, body: the same without address_is and domain_is. size: greater_than, less_than (a number with K, M or G). attachment: has_any, has_type."),
+                    "value": text("What to test for."),
+                    "header_name": text("The header's name, for field 'header'."),
+                },
+                "required": ["field", "comparator", "value"],
+            },
+        },
+        "actions": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "type": { "type": "string", "enum": ["move", "copy", "mark_read", "star", "add_label", "keep", "stop"] },
+                    "folder_id": text("For move and copy: the id of a folder, from list_folders."),
+                    "label": text("For add_label: a label name without spaces."),
+                },
+                "required": ["type"],
+            },
+        },
+        "stop": { "type": "boolean", "description": "Later rules are not applied to mail this rule matched." },
+    });
+    let mut required = vec!["name", "conditions", "actions"];
+    if kind == AiToolKind::ChangeFilter {
+        properties["rule_id"] = text("The id of the rule to change, from list_filters.");
+        required.insert(0, "rule_id");
+    }
+    json!({ "type": "object", "properties": properties, "required": required })
+}
+
 /// What a tool call gave.
 pub enum Outcome {
     /// Framed text for the model.
@@ -362,7 +496,16 @@ fn detail_of(kind: AiToolKind, args: &Value) -> String {
         AiToolKind::ListMessages => text("folder_id"),
         AiToolKind::ReadMessage | AiToolKind::OpenMessage | AiToolKind::DraftReply => text("message_id"),
         AiToolKind::ReadThread => text("thread_id"),
-        AiToolKind::ListFolders | AiToolKind::ListLabels => String::new(),
+        AiToolKind::ListFolders
+        | AiToolKind::ListLabels
+        | AiToolKind::ListFilters
+        | AiToolKind::ReadAway
+        | AiToolKind::EndAway => String::new(),
+        AiToolKind::AddFilter | AiToolKind::ChangeFilter | AiToolKind::CreateLabel | AiToolKind::CreateFolder => {
+            text("name")
+        }
+        AiToolKind::ToggleFilter => text("rule_id"),
+        AiToolKind::SetAway => text("subject"),
         AiToolKind::ListEvents => match (text("from"), text("to")) {
             (from, to) if to.is_empty() || to == from => from,
             (from, to) => format!("{from} to {to}"),
@@ -411,6 +554,8 @@ fn act(look: &Look<'_>, env: &Env<'_>, kind: AiToolKind, args: &Value) -> Result
         AiToolKind::ListEvents => list_events(look, env, args)?,
         AiToolKind::ListTasks => list_tasks(look, env, args)?,
         AiToolKind::ReadEvent => read_event(look, args)?,
+        AiToolKind::ListFilters => list_filters(look)?,
+        AiToolKind::ReadAway => read_away(look, zone)?,
         AiToolKind::OpenMessage => {
             let message = known_message(look, args)?;
             return Ok(Outcome::Link(AiLink::Message { message }, SHOWN.into()));
@@ -431,7 +576,14 @@ fn act(look: &Look<'_>, env: &Env<'_>, kind: AiToolKind, args: &Value) -> Result
         | AiToolKind::Mark
         | AiToolKind::Tag
         | AiToolKind::AddEvent
-        | AiToolKind::AddTask => {
+        | AiToolKind::AddTask
+        | AiToolKind::AddFilter
+        | AiToolKind::ChangeFilter
+        | AiToolKind::ToggleFilter
+        | AiToolKind::SetAway
+        | AiToolKind::EndAway
+        | AiToolKind::CreateLabel
+        | AiToolKind::CreateFolder => {
             if env.actions != AiActionMode::AskFirst {
                 return Err(Error::invalid(ACTIONS_OFF));
             }
@@ -490,6 +642,12 @@ impl Look<'_> {
     }
     fn event(&self, id: &str, recurrence_id: Option<&str>) -> Result<EventDetail> {
         fixed(self.0.event(id, recurrence_id), "there is no such calendar entry; use an id from list_events")
+    }
+    pub(super) fn filters(&self) -> Result<abilities::FilterRules> {
+        fixed(self.0.filters(), "the filters could not be read")
+    }
+    pub(super) fn away(&self) -> Result<AwayMessage> {
+        fixed(self.0.away(), "the away message could not be read")
     }
 }
 
@@ -777,11 +935,58 @@ fn list_folders(look: &Look<'_>) -> Result<Vec<String>> {
 fn list_labels(look: &Look<'_>) -> Result<Vec<String>> {
     let labels = look.labels()?;
     if labels.is_empty() {
-        return Ok(vec!["The user has no labels. The assistant cannot create one.".into()]);
+        return Ok(vec!["The user has no labels.".into()]);
     }
     let mut lines = vec![format!("{} labels.", labels.len())];
     lines.extend(labels.iter().map(|l| format!("id={} | {}", field(&l.id, ID_CHARS), field(&l.name, LINE_TEXT_CHARS))));
     Ok(lines)
+}
+
+fn list_filters(look: &Look<'_>) -> Result<Vec<String>> {
+    let rules = look.filters()?;
+    let folders = look.folders()?;
+    let mut lines = vec![match rules.blocked {
+        None => format!("{} filter rules, applied in this order.", rules.rules.len()),
+        Some(why) => format!("{} filter rules. The assistant cannot change them now: {why}.", rules.rules.len()),
+    }];
+    let as_json = |items: &[crate::filters::bulwark::json::J]| -> Value {
+        serde_json::from_str(&crate::filters::bulwark::json::J::Arr(items.to_vec()).to_json()).unwrap_or_default()
+    };
+    for rule in &rules.rules {
+        let mut line = format!(
+            "id={} | {} | {}",
+            field(&rule.id, ID_CHARS),
+            field(&rule.name, LINE_TEXT_CHARS),
+            if rule.enabled { "on" } else { "off" }
+        );
+        if !abilities::is_safe(rule, &folders) {
+            line.push_str(" | the assistant cannot change this one");
+        }
+        let detail = json!({
+            "match": if rule.match_all { "all" } else { "any" },
+            "conditions": as_json(&rule.conditions),
+            "actions": as_json(&rule.actions),
+            "stop": rule.stop_processing,
+        });
+        line.push_str(&format!(" | {}", field(&detail.to_string(), 1_500)));
+        lines.push(line);
+    }
+    Ok(lines)
+}
+
+fn read_away(look: &Look<'_>, zone: Tz) -> Result<Vec<String>> {
+    let away = look.away()?;
+    let when = |at: Option<i64>, none: &str| match at {
+        Some(at) => crate::jmap::clock_local_naive(at, zone).format("%Y-%m-%d %H:%M").to_string(),
+        None => none.to_string(),
+    };
+    Ok(vec![
+        format!("The away message is {}.", if away.is_enabled { "on" } else { "off" }),
+        format!("From: {}", when(away.from, "now")),
+        format!("Until: {}", when(away.until, "switched off")),
+        format!("Subject: {}", field(&away.subject, LINE_TEXT_CHARS)),
+        format!("Text: {}", prompts::escape_head(away.text.trim(), DESCRIPTION_CHARS).0),
+    ])
 }
 
 fn list_events(look: &Look<'_>, env: &Env<'_>, args: &Value) -> Result<Vec<String>> {
@@ -1010,6 +1215,13 @@ pub(crate) mod fake {
         Label(Vec<String>, String, bool),
         SaveEvent(EventInput),
         DeleteEvent(String),
+        /// The rules written, as JSON.
+        Filters(String),
+        Away(AwayMessage),
+        NewLabel(String),
+        RemoveLabel(String),
+        NewFolder(String, Option<String>),
+        RemoveFolder(String),
     }
 
     /// How the reader fails, when it is to fail.
@@ -1038,6 +1250,9 @@ pub(crate) mod fake {
         pub calls: RefCell<Vec<Call>>,
         /// The writer does the first action of a submit, then fails.
         pub fail_write: Cell<bool>,
+        /// The filters of the server; None: a server without filters.
+        pub filters: RefCell<Option<abilities::FilterRules>>,
+        pub away: RefCell<AwayMessage>,
     }
 
     pub(crate) fn folder(id: &str, name: &str, role: Option<&str>) -> Mailbox {
@@ -1103,6 +1318,14 @@ pub(crate) mod fake {
                 spans: RefCell::new(Vec::new()),
                 calls: RefCell::new(Vec::new()),
                 fail_write: Cell::new(false),
+                filters: RefCell::new(Some(abilities::FilterRules { rules: Vec::new(), blocked: None })),
+                away: RefCell::new(AwayMessage {
+                    is_enabled: false,
+                    from: None,
+                    until: None,
+                    subject: String::new(),
+                    text: String::new(),
+                }),
             }
         }
 
@@ -1204,6 +1427,14 @@ pub(crate) mod fake {
                 self.entries.borrow().iter().filter(|o| o.starts_at >= from && o.starts_at < to).cloned().collect();
             Ok(Agenda { entries, from_cache: self.from_cache.get() })
         }
+        fn filters(&self) -> Result<abilities::FilterRules> {
+            self.up()?;
+            self.filters.borrow().clone().ok_or_else(abilities::no_filters)
+        }
+        fn away(&self) -> Result<AwayMessage> {
+            self.up()?;
+            Ok(self.away.borrow().clone())
+        }
         fn event(&self, id: &str, _recurrence_id: Option<&str>) -> Result<EventDetail> {
             self.up()?;
             let entries = self.entries.borrow();
@@ -1291,6 +1522,64 @@ pub(crate) mod fake {
             self.calls.borrow_mut().push(Call::DeleteEvent(id.to_string()));
             Ok(())
         }
+        fn edit_filters(
+            &self,
+            edit: &dyn Fn(&abilities::FilterRules) -> Result<Option<Vec<crate::filters::bulwark::Rule>>>,
+        ) -> Result<Option<abilities::FiltersDone>> {
+            let now = self.filters.borrow().clone().ok_or_else(abilities::no_filters)?;
+            let Some(mut rules) = edit(&now)? else { return Ok(None) };
+            if self.fail_write.get() {
+                return Err(Error::temporary("offline"));
+            }
+            // The server's editor gives a new rule its id.
+            for (n, rule) in rules.iter_mut().enumerate() {
+                if rule.id.is_empty() {
+                    rule.id = format!("r{n}");
+                }
+            }
+            let json = crate::filters::bulwark::store::rules_to_json(&rules);
+            self.calls.borrow_mut().push(Call::Filters(json));
+            *self.filters.borrow_mut() = Some(abilities::FilterRules { rules: rules.clone(), blocked: now.blocked });
+            Ok(Some(abilities::FiltersDone { before: now.rules, after: Some(rules) }))
+        }
+        fn set_away(&self, away: &AwayMessage) -> Result<()> {
+            if self.fail_write.get() {
+                return Err(Error::temporary("offline"));
+            }
+            self.calls.borrow_mut().push(Call::Away(away.clone()));
+            *self.away.borrow_mut() = away.clone();
+            Ok(())
+        }
+        fn create_label(&self, name: &str) -> Result<String> {
+            self.calls.borrow_mut().push(Call::NewLabel(name.to_string()));
+            let id = crate::labels::keyword_for(name);
+            self.labels.borrow_mut().push(Label { id: id.clone(), name: name.to_string() });
+            Ok(id)
+        }
+        fn remove_new_label(&self, id: &str) -> Result<()> {
+            if self.keywords.borrow().values().any(|k| k.iter().any(|k| k == id)) {
+                return Err(Error::invalid("mail carries this label now, so it is kept"));
+            }
+            self.calls.borrow_mut().push(Call::RemoveLabel(id.to_string()));
+            self.labels.borrow_mut().retain(|l| l.id != id);
+            Ok(())
+        }
+        fn create_folder(&self, name: &str, parent_id: Option<&str>) -> Result<String> {
+            self.calls.borrow_mut().push(Call::NewFolder(name.to_string(), parent_id.map(str::to_string)));
+            let mut made = folder("new", name, None);
+            made.parent_id = parent_id.map(str::to_string);
+            made.total_emails = 0;
+            self.folders.borrow_mut().push(made);
+            Ok("new".into())
+        }
+        fn remove_new_folder(&self, id: &str) -> Result<()> {
+            if self.mail.borrow().iter().any(|m| m.mailbox_ids.iter().any(|f| f == id)) {
+                return Err(Error::invalid("the folder holds mail"));
+            }
+            self.calls.borrow_mut().push(Call::RemoveFolder(id.to_string()));
+            self.folders.borrow_mut().retain(|f| f.id != id);
+            Ok(())
+        }
     }
 }
 
@@ -1335,7 +1624,7 @@ mod tests {
         }
     }
 
-    const ALL: [AiToolKind; 17] = [
+    const ALL: [AiToolKind; 26] = [
         AiToolKind::SearchMail,
         AiToolKind::ListMessages,
         AiToolKind::ReadMessage,
@@ -1353,13 +1642,22 @@ mod tests {
         AiToolKind::AddEvent,
         AiToolKind::ListTasks,
         AiToolKind::AddTask,
+        AiToolKind::ListFilters,
+        AiToolKind::ReadAway,
+        AiToolKind::AddFilter,
+        AiToolKind::ChangeFilter,
+        AiToolKind::ToggleFilter,
+        AiToolKind::SetAway,
+        AiToolKind::EndAway,
+        AiToolKind::CreateLabel,
+        AiToolKind::CreateFolder,
     ];
 
     #[test]
     fn the_registry_is_closed() {
         let offered = specs(AiActionMode::AskFirst);
         let kinds: Vec<AiToolKind> = offered.iter().map(|s| kind_of(s.name).expect("a tool")).collect();
-        assert_eq!(kinds, ALL, "the names are exactly the seventeen kinds, once each");
+        assert_eq!(kinds, ALL, "the names are exactly the twenty-six kinds, once each");
         for spec in &offered {
             let kind = kind_of(spec.name).unwrap();
             assert_ne!(risk_of(kind), AiRisk::Confirm, "{}", spec.name);
@@ -1391,7 +1689,7 @@ mod tests {
     #[test]
     fn off_offers_and_runs_no_change_tool() {
         let offered = specs(AiActionMode::Off);
-        assert_eq!(offered.len(), 11);
+        assert_eq!(offered.len(), 13);
         assert!(offered.iter().all(|s| matches!(risk_of(kind_of(s.name).unwrap()), AiRisk::Read | AiRisk::Ui)));
         let fake = Fake::with_mail(2);
         let calls = [

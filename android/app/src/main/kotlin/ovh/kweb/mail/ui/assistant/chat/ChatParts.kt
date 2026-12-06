@@ -234,7 +234,11 @@ private fun OpenCard(card: ChatItem.Card, words: ChatWords, onApprove: () -> Uni
         ChatRules.warning(card.proposal, words)?.let {
             Text(it, color = colors.error, style = MaterialTheme.typography.bodyMedium)
         }
-        if (change is AiChange.AddEvent) EventFields(change, words) else MessageList(ChatRules.messages(change))
+        when {
+            change is AiChange.AddEvent -> EventFields(change, words)
+            ChatRules.isSetting(change) -> DetailFields(change, words)
+            else -> MessageList(ChatRules.messages(change))
+        }
         if (applying) LinearProgressIndicator(Modifier.fillMaxWidth())
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             FilledTonalButton(onClick = onDecline, enabled = !applying, shape = CircleShape, modifier = Modifier.weight(1f).height(52.dp)) {
@@ -293,6 +297,43 @@ private fun EventFields(change: AiChange.AddEvent, words: ChatWords) {
                             ChatRules.EventField.DESCRIPTION -> R.string.chat_event_description
                             ChatRules.EventField.REMINDERS -> R.string.chat_event_reminders
                             ChatRules.EventField.REPEATS -> R.string.chat_event_repeats
+                        },
+                    ),
+                    color = colors.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelMedium,
+                )
+                Text(line.value, color = colors.onSurface, style = MaterialTheme.typography.bodyLarge)
+            }
+        }
+    }
+}
+
+/** Every field of a filter, away message, label or folder card, nothing shortened. */
+@Composable
+private fun DetailFields(change: AiChange, words: ChatWords) {
+    val colors = MaterialTheme.colorScheme
+    val locale = rememberLocale()
+    val lines = remember(change, locale, words) { ChatRules.detailLines(change, words, locale, ZoneId.systemDefault()) }
+    if (lines.isEmpty()) return
+    Column(Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        lines.forEach { line ->
+            Column {
+                Text(
+                    stringResource(
+                        when (line.field) {
+                            ChatRules.DetailField.NAME -> R.string.chat_detail_name
+                            ChatRules.DetailField.STATE -> R.string.chat_detail_state
+                            ChatRules.DetailField.MATCH -> R.string.chat_detail_match
+                            ChatRules.DetailField.CONDITION -> R.string.chat_detail_condition
+                            ChatRules.DetailField.ACTION -> R.string.chat_detail_action
+                            ChatRules.DetailField.STOP -> R.string.chat_detail_stop
+                            ChatRules.DetailField.PERIOD -> R.string.chat_detail_period
+                            ChatRules.DetailField.BEFORE -> R.string.chat_detail_before
+                            ChatRules.DetailField.SUBJECT -> R.string.chat_detail_subject
+                            ChatRules.DetailField.TEXT -> R.string.chat_detail_text
+                            ChatRules.DetailField.FROM -> R.string.chat_detail_from
+                            ChatRules.DetailField.UNTIL -> R.string.chat_detail_until
+                            ChatRules.DetailField.IN -> R.string.chat_detail_in
                         },
                     ),
                     color = colors.onSurfaceVariant,

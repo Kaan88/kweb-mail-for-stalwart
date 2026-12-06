@@ -160,7 +160,6 @@ impl Chat {
         }
         let Some(about) = &self.about else { return false };
         match change {
-            AiChange::AddEvent { .. } => false,
             AiChange::Archive { messages }
             | AiChange::Move { messages, .. }
             | AiChange::MarkRead { messages, .. }
@@ -168,6 +167,8 @@ impl Chat {
             | AiChange::Tag { messages, .. } => {
                 !messages.is_empty() && messages.iter().all(|m| m.thread_id == about.thread_id)
             }
+            // A new entry, and the kinds that are never automatic anyway (`changes::automatic`).
+            _ => false,
         }
     }
 }

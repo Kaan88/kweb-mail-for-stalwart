@@ -14,7 +14,7 @@ use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime};
 use serde_json::Value;
 
 use super::{
-    prompts,
+    abilities, prompts,
     tools::{
         bool_arg, check_id, id_arg, int_arg, optional_id, text_arg, zone_of, Env, Look, Reader, ACTIONS_OFF,
         MESSAGES_PER_CHANGE, NO_FOLDER, NO_MESSAGE,
@@ -23,8 +23,8 @@ use super::{
 use crate::{
     compose::rules,
     model::{
-        Action, Address, AiActionMode, AiApplied, AiChange, AiMessageRef, AiRisk, AiToolKind, Calendar, EventInput,
-        Mailbox, MessageHeader,
+        Action, Address, AiActionMode, AiApplied, AiChange, AiMessageRef, AiRisk, AiToolKind, AwayMessage, Calendar,
+        EventInput, Mailbox, MessageHeader,
     },
     Error, Result,
 };
@@ -37,14 +37,49 @@ pub trait Writer {
     /// Saves a new event and returns its id.
     fn save_event(&self, input: &EventInput) -> Result<String>;
     fn delete_event(&self, id: &str) -> Result<()>;
+    /// Reads the filter rules and writes what `edit` makes of them, in one run (the write fails when
+    /// they changed in between). `edit` giving None writes nothing (and gives None).
+    fn edit_filters(
+        &self,
+        edit: &dyn Fn(&abilities::FilterRules) -> Result<Option<Vec<crate::filters::bulwark::Rule>>>,
+    ) -> Result<Option<abilities::FiltersDone>>;
+    /// Writes the away message as given.
+    fn set_away(&self, away: &AwayMessage) -> Result<()>;
+    /// Makes a label and returns its id.
+    fn create_label(&self, name: &str) -> Result<String>;
+    /// Removes a label the assistant made; refused while mail carries it.
+    fn remove_new_label(&self, id: &str) -> Result<()>;
+    /// Makes a folder and returns its id.
+    fn create_folder(&self, name: &str, parent_id: Option<&str>) -> Result<String>;
+    /// Deletes a folder the assistant made; refused while it holds mail or folders.
+    fn remove_new_folder(&self, id: &str) -> Result<()>;
 }
 
 /// How an applied change is taken back.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Undo {
     Actions(Vec<Action>),
-    Label { ids: Vec<String>, label_id: String, on: bool },
-    Event { id: String },
+    Label {
+        ids: Vec<String>,
+        label_id: String,
+        on: bool,
+    },
+    Event {
+        id: String,
+    },
+    /// The filter rules as JSON lists: put back `before` while they are still `after`.
+    Filters {
+        before: String,
+        after: String,
+    },
+    /// The away message as it was.
+    Away(AwayMessage),
+    NewLabel {
+        id: String,
+    },
+    NewFolder {
+        id: String,
+    },
 }
 
 /// More messages than this in one change and its card warns ([`AiRisk::Confirm`]).
@@ -67,7 +102,7 @@ const NEVER_DRAFTS: &str = "the assistant never moves mail into Drafts";
 const LEFT_ALONE: &str = "mail in Trash, Junk or Drafts is left where it is";
 const NOT_ONE_FOLDER: &str = "a message that is in more than one folder cannot be moved by the assistant";
 const ONE_MARK: &str = "give exactly one of 'read' and 'starred'";
-const NO_LABEL: &str = "there is no such label; use an id from list_labels (the assistant cannot create a label)";
+const NO_LABEL: &str = "there is no such label; use an id from list_labels, or suggest a new one with create_label";
 const NO_CALENDAR: &str = "there is no such calendar; use an id from list_events";
 const READ_ONLY: &str = "that calendar cannot be added to";
 const NO_WRITABLE: &str = "the user has no calendar that can be added to";
@@ -103,6 +138,13 @@ pub fn propose(reader: &dyn Reader, env: &Env<'_>, kind: AiToolKind, args: &serd
         AiToolKind::Archive | AiToolKind::Move | AiToolKind::Mark | AiToolKind::Tag => {}
         AiToolKind::AddEvent => return new_event(&look, env, args),
         AiToolKind::AddTask => return new_task(&look, env, args),
+        AiToolKind::AddFilter
+        | AiToolKind::ChangeFilter
+        | AiToolKind::ToggleFilter
+        | AiToolKind::SetAway
+        | AiToolKind::EndAway
+        | AiToolKind::CreateLabel
+        | AiToolKind::CreateFolder => return abilities::propose(&look, env, kind, args),
         _ => return refuse(NOT_A_CHANGE),
     }
     let ids = ids_arg(args)?;
@@ -345,7 +387,7 @@ fn messages_of(change: &AiChange) -> &[AiMessageRef] {
         | AiChange::MarkRead { messages, .. }
         | AiChange::Star { messages, .. }
         | AiChange::Tag { messages, .. } => messages,
-        AiChange::AddEvent { .. } => &[],
+        _ => &[],
     }
 }
 
@@ -369,6 +411,9 @@ pub fn risk(change: &AiChange) -> AiRisk {
 /// repeat, and its Undo deletes it again. Changing or deleting an existing entry, an entry with
 /// guests and anything in a shared calendar are not changes of the chat at all, so they cannot be
 /// automatic; a new kind asks until it is named here.
+///
+/// A filter rule, the away message, a new label and a new folder (`abilities`) are never named
+/// (owner, 2026-12-06): they change what happens to mail still to come, or what others receive.
 pub fn automatic(change: &AiChange, risk: AiRisk) -> bool {
     risk == AiRisk::Change
         && matches!(
@@ -392,7 +437,7 @@ fn action_for(change: &AiChange, id: &str) -> Option<Action> {
         AiChange::MarkRead { read: false, .. } => Action::MarkUnread { message_id },
         AiChange::Star { on: true, .. } => Action::Flag { message_id },
         AiChange::Star { on: false, .. } => Action::Unflag { message_id },
-        AiChange::Tag { .. } | AiChange::AddEvent { .. } => return None,
+        _ => return None,
     })
 }
 
@@ -430,6 +475,9 @@ pub fn apply(reader: &dyn Reader, writer: &dyn Writer, change: &AiChange) -> App
         result: Ok(AiApplied { can_undo: undo.is_some(), event_id }),
         undo,
     };
+    if abilities::is_own(change) {
+        return abilities::apply(&Look(reader), writer, change);
+    }
     // The inverse is complete before anything is done.
     match plan(&Look(reader), change) {
         Err(e) => Applied { result: Err(e), undo: None },
@@ -505,7 +553,7 @@ fn plan(look: &Look<'_>, change: &AiChange) -> Result<Plan> {
                 Plan::Label { ids, label_id: label_id.clone(), on: *on }
             });
         }
-        AiChange::AddEvent { .. } => Vec::new(),
+        _ => Vec::new(),
     };
     let (mut actions, mut back) = (Vec::new(), Vec::new());
     for header in changing {
@@ -539,6 +587,10 @@ pub fn undo(writer: &dyn Writer, undo: &Undo) -> Result<()> {
         }
         Undo::Label { ids, label_id, on } => writer.set_label(ids, label_id, *on),
         Undo::Event { id } => writer.delete_event(id),
+        Undo::Filters { before, after } => abilities::undo_filters(writer, before, after),
+        Undo::Away(before) => writer.set_away(before),
+        Undo::NewLabel { id } => writer.remove_new_label(id),
+        Undo::NewFolder { id } => writer.remove_new_folder(id),
     }
 }
 

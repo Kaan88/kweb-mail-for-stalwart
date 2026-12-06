@@ -666,6 +666,15 @@ fn tool_name(kind: AiToolKind) -> &'static str {
         AiToolKind::AddEvent => "suggest a calendar entry",
         AiToolKind::ListTasks => "list open tasks",
         AiToolKind::AddTask => "suggest a task",
+        AiToolKind::ListFilters => "list filter rules",
+        AiToolKind::ReadAway => "read the away message",
+        AiToolKind::AddFilter => "suggest a filter rule",
+        AiToolKind::ChangeFilter => "suggest changing a filter rule",
+        AiToolKind::ToggleFilter => "suggest switching a filter rule",
+        AiToolKind::SetAway => "suggest an away message",
+        AiToolKind::EndAway => "suggest ending the away message",
+        AiToolKind::CreateLabel => "suggest a new label",
+        AiToolKind::CreateFolder => "suggest a new folder",
     }
 }
 
@@ -758,6 +767,38 @@ pub fn proposal_text(n: usize, proposal: &AiProposal) -> String {
             let kind = if input.is_task { "a task" } else { "an event" };
             (format!("add {kind} to the calendar {}", named(calendar_name, &input.calendar_id)), None)
         }
+        AiChange::AddFilter { rule_json } => (format!("add the filter rule {}", line(rule_json)), None),
+        AiChange::ChangeFilter { rule_id, before_json, rule_json } => (
+            format!(
+                "change the filter rule [{}]\n  from {}\n  to {}",
+                line(rule_id),
+                line(before_json),
+                line(rule_json)
+            ),
+            None,
+        ),
+        AiChange::ToggleFilter { rule_json, on, .. } => {
+            (format!("switch {} the filter rule {}", if *on { "on" } else { "off" }, line(rule_json)), None)
+        }
+        AiChange::SetAway { away } => {
+            let at = |t: Option<i64>| t.map_or("-".to_string(), |t| t.to_string());
+            (
+                format!(
+                    "switch the away message on, from {} until {}, subject \"{}\", text \"{}\"",
+                    at(away.from),
+                    at(away.until),
+                    line(&away.subject),
+                    line(&away.text)
+                ),
+                None,
+            )
+        }
+        AiChange::EndAway => ("switch the away message off".to_string(), None),
+        AiChange::CreateLabel { name } => (format!("create the label \"{}\"", line(name)), None),
+        AiChange::CreateFolder { name, parent_id, parent_name } => match parent_id {
+            Some(id) => (format!("create the folder \"{}\" in {}", line(name), named(parent_name, id)), None),
+            None => (format!("create the folder \"{}\" at the top level", line(name)), None),
+        },
     };
     let mut out = format!("Suggestion {n}: {title}");
     if proposal.risk == AiRisk::Confirm {

@@ -775,6 +775,24 @@ pub enum AiToolKind {
     ListTasks,
     /// Suggests a new task (a title and an optional due time); a card, done only on the user's tap.
     AddTask,
+    /// The mail filter rules, read only.
+    ListFilters,
+    /// The away message, read only.
+    ReadAway,
+    /// Suggests a new filter rule; a card, done only on the user's tap.
+    AddFilter,
+    /// Suggests changing one filter rule.
+    ChangeFilter,
+    /// Suggests switching one filter rule on or off.
+    ToggleFilter,
+    /// Suggests switching the away message on with a text.
+    SetAway,
+    /// Suggests switching the away message off.
+    EndAway,
+    /// Suggests a new label.
+    CreateLabel,
+    /// Suggests a new folder.
+    CreateFolder,
 }
 
 /// A tool the model is using now. `detail` is plain text of at most 80 characters (the query, a subject,
@@ -826,6 +844,43 @@ pub enum AiChange {
     AddEvent {
         input: EventInput,
         calendar_name: String,
+    },
+    /// A new mail filter rule, last in the list. `rule_json` is the whole rule in the filter
+    /// editor's (Bulwark's) JSON, without an id; it never forwards, rejects, discards or deletes.
+    /// Never automatic.
+    AddFilter {
+        rule_json: String,
+    },
+    /// Rule `rule_id` replaced by `rule_json` (same id); `before_json` is the rule as it was when
+    /// suggested, and it must still be so when applied. Never automatic.
+    ChangeFilter {
+        rule_id: String,
+        before_json: String,
+        rule_json: String,
+    },
+    /// Rule `rule_id` (shown whole as `rule_json`) switched on or off. Never automatic.
+    ToggleFilter {
+        rule_id: String,
+        rule_json: String,
+        on: bool,
+    },
+    /// The away message switched on with this subject, text and dates (`away.is_enabled` is true).
+    /// Never automatic.
+    SetAway {
+        away: AwayMessage,
+    },
+    /// The away message switched off. Never automatic.
+    EndAway,
+    /// A new label with this name. Never automatic.
+    CreateLabel {
+        name: String,
+    },
+    /// A new folder `name` in `parent_id` (None: the top level). Never automatic.
+    CreateFolder {
+        name: String,
+        parent_id: Option<String>,
+        /// Empty at the top level.
+        parent_name: String,
     },
 }
 

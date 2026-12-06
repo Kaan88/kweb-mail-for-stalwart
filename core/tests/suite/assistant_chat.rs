@@ -1147,3 +1147,98 @@ fn a_refused_tool_description_is_not_taken_for_a_model_without_tools() {
     assert!(turn.tools_off);
     assert!(rig.core.ai_settings().unwrap().tools_unsupported);
 }
+
+// ---- filters, the away message, new labels and folders (owner, 2026-12-06) -----------------
+
+fn inbox_id(rig: &Rig) -> String {
+    rig.server.mailbox_list().into_iter().find(|m| m.3.as_deref() == Some("inbox")).expect("an Inbox").0
+}
+
+fn filter_args(actions: Value) -> Value {
+    json!({
+        "name": "Newsletters",
+        "conditions": [{ "field": "from", "comparator": "contains", "value": "news@example.test" }],
+        "actions": actions,
+    })
+}
+
+#[test]
+fn a_filter_rule_is_written_on_approval_only_and_taken_back() {
+    let rig = ready();
+    rig.sync();
+    let actions = json!([{ "type": "mark_read" }, { "type": "move", "folder_id": inbox_id(&rig) }]);
+    let turn = one_tool(&rig, "add_filter", filter_args(actions));
+    assert_eq!(turn.proposals.len(), 1, "{}", result_of(&rig, "c1"));
+    let proposal = &turn.proposals[0];
+    let AiChange::AddFilter { rule_json } = &proposal.change else { panic!("{:?}", proposal.change) };
+    assert!(rule_json.contains("\"name\":\"Newsletters\"") && rule_json.contains("mark_read"), "{rule_json}");
+    assert!(rig.server.sieve_scripts().iter().all(|(name, _)| name == "vacation"), "suggested is not written");
+
+    assert_eq!(rig.core.ai_apply(proposal.id.clone()).unwrap(), AiApplied { can_undo: true, event_id: None });
+    let state = rig.core.filters_state().unwrap();
+    assert!(state.rules_json.contains("Newsletters"), "{}", state.rules_json);
+    let script = rig.server.sieve_text(&state.script_name).unwrap();
+    assert!(script.contains("news@example.test"), "{script}");
+
+    rig.core.ai_undo(proposal.id.clone()).unwrap();
+    assert!(!rig.core.filters_state().unwrap().rules_json.contains("Newsletters"));
+}
+
+#[test]
+fn a_filter_that_forwards_or_deletes_is_never_a_card_and_none_of_the_new_kinds_is_automatic() {
+    let rig = ready();
+    for kind in ["forward", "reject", "discard"] {
+        let turn = one_tool(&rig, "add_filter", filter_args(json!([{ "type": kind, "value": "x@example.test" }])));
+        assert!(turn.proposals.is_empty(), "{kind}");
+        assert!(result_of(&rig, "c1").contains("cannot make a filter rule that forwards"), "{kind}");
+    }
+    auto_on(&rig);
+    rig.ai.queue(vec![
+        asks(&[
+            ("c1", "add_filter", filter_args(json!([{ "type": "star" }]))),
+            ("c2", "set_away_message", json!({ "subject": "Away", "text": "Back on Monday." })),
+            ("c3", "create_label", json!({ "name": "Receipts" })),
+            ("c4", "create_folder", json!({ "name": "Taxes" })),
+        ]),
+        answers("Suggested."),
+    ]);
+    let turn = say(&rig, "set things up").unwrap();
+    assert_eq!(turn.proposals.len(), 4);
+    assert!(turn.automatic.is_empty(), "{:?}", turn.automatic);
+    assert!(rig.server.sieve_scripts().iter().all(|(name, _)| name == "vacation"));
+    assert_ne!(rig.server.vacation()["isEnabled"], true);
+    assert!(!rig.core.labels().unwrap().iter().any(|l| l.name == "Receipts"));
+    assert!(!rig.server.mailbox_list().iter().any(|m| m.1 == "Taxes"));
+}
+
+#[test]
+fn the_away_message_a_label_and_a_folder_are_made_on_approval_and_taken_back() {
+    let rig = ready();
+    rig.sync();
+    let args = json!({ "subject": "Away", "text": "Back on Monday.", "until": "2030-01-10" });
+    let turn = one_tool(&rig, "set_away_message", args);
+    let away = turn.proposals[0].id.clone();
+    assert!(
+        matches!(&turn.proposals[0].change, AiChange::SetAway { away } if away.is_enabled && away.text == "Back on Monday.")
+    );
+    assert_ne!(rig.server.vacation()["isEnabled"], true);
+    rig.core.ai_apply(away.clone()).unwrap();
+    assert_eq!(rig.server.vacation()["isEnabled"], true);
+    assert_eq!(rig.core.away_message().unwrap().text, "Back on Monday.");
+    rig.core.ai_undo(away).unwrap();
+    assert_ne!(rig.server.vacation()["isEnabled"], true);
+
+    let turn = one_tool(&rig, "create_label", json!({ "name": "Receipts" }));
+    let label = turn.proposals[0].id.clone();
+    rig.core.ai_apply(label.clone()).unwrap();
+    assert!(rig.core.labels().unwrap().iter().any(|l| l.name == "Receipts"));
+    rig.core.ai_undo(label).unwrap();
+    assert!(!rig.core.labels().unwrap().iter().any(|l| l.name == "Receipts"));
+
+    let turn = one_tool(&rig, "create_folder", json!({ "name": "Taxes" }));
+    let folder = turn.proposals[0].id.clone();
+    rig.core.ai_apply(folder.clone()).unwrap();
+    assert!(rig.server.mailbox_list().iter().any(|m| m.1 == "Taxes"));
+    rig.core.ai_undo(folder).unwrap();
+    assert!(!rig.server.mailbox_list().iter().any(|m| m.1 == "Taxes"));
+}

@@ -9,6 +9,9 @@ import ovh.kweb.mail.R
 import ovh.kweb.mail.ui.UiMessage
 import ovh.kweb.mail.ui.assistant.AssistantMessages
 import ovh.kweb.mail.ui.assistant.AssistantRules.ChatGate
+import ovh.kweb.mail.ui.filters.Json
+import ovh.kweb.mail.ui.filters.RuleDraft
+import ovh.kweb.mail.ui.filters.RuleModel
 import uniffi.kweb_core.AiAbout
 import uniffi.kweb_core.AiApplied
 import uniffi.kweb_core.AiAutoResult
@@ -334,8 +337,9 @@ object ChatRules {
      */
     fun applyFailed(change: AiChange, error: Throwable): CardState {
         val refused = error is CoreException.Invalid
-        val event = change is AiChange.AddEvent
-        return CardState.Failed(message(error, R.string.chat_apply_failed), canUndo = !refused && !event, canRetry = !refused && event)
+        // An event, a filter, the away message, a label or a folder is one write: when it failed nothing was done.
+        val single = change is AiChange.AddEvent || isSetting(change)
+        return CardState.Failed(message(error, R.string.chat_apply_failed), canUndo = !refused && !single, canRetry = !refused && single)
     }
 
     /** "Undo": only where something was done that can be taken back. */
@@ -360,7 +364,10 @@ object ChatRules {
 
     // ---- what a card says ----
 
-    enum class ChangeKind { ARCHIVE, MOVE, MARK_READ, MARK_UNREAD, STAR, UNSTAR, TAG, UNTAG, ADD_EVENT, ADD_TASK }
+    enum class ChangeKind {
+        ARCHIVE, MOVE, MARK_READ, MARK_UNREAD, STAR, UNSTAR, TAG, UNTAG, ADD_EVENT, ADD_TASK,
+        ADD_FILTER, CHANGE_FILTER, FILTER_ON, FILTER_OFF, SET_AWAY, END_AWAY, NEW_LABEL, NEW_FOLDER,
+    }
 
     fun kind(change: AiChange): ChangeKind = when (change) {
         is AiChange.Archive -> ChangeKind.ARCHIVE
@@ -369,6 +376,20 @@ object ChatRules {
         is AiChange.Star -> if (change.on) ChangeKind.STAR else ChangeKind.UNSTAR
         is AiChange.Tag -> if (change.on) ChangeKind.TAG else ChangeKind.UNTAG
         is AiChange.AddEvent -> if (change.input.isTask) ChangeKind.ADD_TASK else ChangeKind.ADD_EVENT
+        is AiChange.AddFilter -> ChangeKind.ADD_FILTER
+        is AiChange.ChangeFilter -> ChangeKind.CHANGE_FILTER
+        is AiChange.ToggleFilter -> if (change.on) ChangeKind.FILTER_ON else ChangeKind.FILTER_OFF
+        is AiChange.SetAway -> ChangeKind.SET_AWAY
+        is AiChange.EndAway -> ChangeKind.END_AWAY
+        is AiChange.CreateLabel -> ChangeKind.NEW_LABEL
+        is AiChange.CreateFolder -> ChangeKind.NEW_FOLDER
+    }
+
+    /** A change of the filters, the away message, or a new label or folder: shown as fields, never automatic. */
+    fun isSetting(change: AiChange): Boolean = when (change) {
+        is AiChange.AddFilter, is AiChange.ChangeFilter, is AiChange.ToggleFilter, is AiChange.SetAway, is AiChange.EndAway,
+        is AiChange.CreateLabel, is AiChange.CreateFolder -> true
+        else -> false
     }
 
     /** Every message the change touches, in the core's order; none for an event. */
@@ -378,15 +399,75 @@ object ChatRules {
         is AiChange.MarkRead -> change.messages
         is AiChange.Star -> change.messages
         is AiChange.Tag -> change.messages
-        is AiChange.AddEvent -> emptyList()
+        else -> emptyList()
     }
 
     /** The folder or label the change names, empty when it names none. */
     private fun target(change: AiChange): String = when (change) {
         is AiChange.Move -> change.mailboxName
         is AiChange.Tag -> change.labelName
+        is AiChange.AddFilter -> rule(change.ruleJson)?.name.orEmpty()
+        is AiChange.ChangeFilter -> rule(change.ruleJson)?.name.orEmpty()
+        is AiChange.ToggleFilter -> rule(change.ruleJson)?.name.orEmpty()
+        is AiChange.CreateLabel -> change.name
+        is AiChange.CreateFolder -> change.name
         else -> ""
     }
+
+    /** A rule of a card, read the way the filter editor reads it; null when it cannot be read. */
+    fun rule(json: String): RuleDraft? = Json.obj(Json.parse(json))?.let { RuleModel.fromMap(it) }
+
+    // ---- the fields of a filter, away or new label or folder card ----
+
+    enum class DetailField { NAME, STATE, MATCH, CONDITION, ACTION, STOP, PERIOD, BEFORE, SUBJECT, TEXT, FROM, UNTIL, IN }
+
+    data class DetailLine(val field: DetailField, val value: String)
+
+    /**
+     * Every field of what a setting card would do, nothing shortened: a rule as the filter editor shows it (each
+     * condition and each action on its own line), the away message's subject, text and dates, a new label's or
+     * folder's name and place. A changed rule shows the new rule whole, then the old one in one line.
+     */
+    fun detailLines(change: AiChange, words: ChatWords, locale: Locale, zone: java.time.ZoneId): List<DetailLine> = buildList {
+        when (change) {
+            is AiChange.AddFilter -> rule(change.ruleJson)?.let { addAll(ruleLines(it, words, withState = false)) }
+            is AiChange.ChangeFilter -> {
+                rule(change.ruleJson)?.let { addAll(ruleLines(it, words, withState = false)) }
+                rule(change.beforeJson)?.let { add(DetailLine(DetailField.BEFORE, RuleModel.summary(it, words.filterWords()))) }
+            }
+            is AiChange.ToggleFilter -> rule(change.ruleJson)?.let { addAll(ruleLines(it, words, withState = true)) }
+            is AiChange.SetAway -> {
+                val away = change.away
+                if (away.subject.isNotBlank()) add(DetailLine(DetailField.SUBJECT, away.subject))
+                add(DetailLine(DetailField.TEXT, away.text))
+                add(DetailLine(DetailField.FROM, away.from?.let { moment(it, locale, zone) } ?: words.awayStart()))
+                add(DetailLine(DetailField.UNTIL, away.until?.let { moment(it, locale, zone) } ?: words.awayEnd()))
+            }
+            is AiChange.EndAway -> {}
+            is AiChange.CreateLabel -> add(DetailLine(DetailField.NAME, change.name))
+            is AiChange.CreateFolder -> {
+                add(DetailLine(DetailField.NAME, change.name))
+                add(DetailLine(DetailField.IN, change.parentName.ifBlank { words.topLevel() }))
+            }
+            else -> {}
+        }
+    }
+
+    private fun ruleLines(rule: RuleDraft, words: ChatWords, withState: Boolean): List<DetailLine> = buildList {
+        val fw = words.filterWords()
+        add(DetailLine(DetailField.NAME, rule.name))
+        if (withState) add(DetailLine(DetailField.STATE, words.ruleState(rule.enabled)))
+        if (rule.conditions.size > 1) add(DetailLine(DetailField.MATCH, words.ruleMatch(rule.matchAll)))
+        rule.conditions.forEach { add(DetailLine(DetailField.CONDITION, RuleModel.conditionText(it, fw))) }
+        rule.actions.forEach { add(DetailLine(DetailField.ACTION, RuleModel.actionText(it, fw))) }
+        if (rule.stop) add(DetailLine(DetailField.STOP, words.repeats()))
+        if (rule.periodOn) add(DetailLine(DetailField.PERIOD, listOf(rule.from, rule.until).filter { it.isNotBlank() }.joinToString(" – ")))
+    }
+
+    private fun moment(at: Long, locale: Locale, zone: java.time.ZoneId): String =
+        DateTimeFormatter.ofLocalizedDateTime(FormatStyle.FULL, FormatStyle.SHORT).withLocale(locale)
+            .format(java.time.Instant.ofEpochSecond(at).atZone(zone))
+
 
     /** "Archive 3 messages?", "Move 2 messages to Bills?", "Add this event?". */
     fun title(change: AiChange, words: ChatWords): String = words.title(kind(change), messages(change).size, target(change))
@@ -455,7 +536,7 @@ object ChatRules {
 
     // ---- steps ----
 
-    enum class StepKind { SEARCH, LIST, READ_MESSAGE, READ_THREAD, FOLDERS, LABELS, EVENTS, EVENT, OPEN, DRAFT, SUGGEST, OTHER }
+    enum class StepKind { SEARCH, LIST, READ_MESSAGE, READ_THREAD, FOLDERS, LABELS, EVENTS, EVENT, OPEN, DRAFT, SUGGEST, FILTERS, AWAY, OTHER }
 
     /** What kind of line a tool gets. A tool this screen has no words for (one the core gains later) is "Working". */
     @Suppress("REDUNDANT_ELSE_IN_WHEN")
@@ -470,7 +551,11 @@ object ChatRules {
         AiToolKind.READ_EVENT -> StepKind.EVENT
         AiToolKind.OPEN_MESSAGE -> StepKind.OPEN
         AiToolKind.DRAFT_REPLY -> StepKind.DRAFT
-        AiToolKind.ARCHIVE, AiToolKind.MOVE, AiToolKind.MARK, AiToolKind.TAG, AiToolKind.ADD_EVENT, AiToolKind.ADD_TASK -> StepKind.SUGGEST
+        AiToolKind.ARCHIVE, AiToolKind.MOVE, AiToolKind.MARK, AiToolKind.TAG, AiToolKind.ADD_EVENT, AiToolKind.ADD_TASK,
+        AiToolKind.ADD_FILTER, AiToolKind.CHANGE_FILTER, AiToolKind.TOGGLE_FILTER, AiToolKind.SET_AWAY, AiToolKind.END_AWAY,
+        AiToolKind.CREATE_LABEL, AiToolKind.CREATE_FOLDER -> StepKind.SUGGEST
+        AiToolKind.LIST_FILTERS -> StepKind.FILTERS
+        AiToolKind.READ_AWAY -> StepKind.AWAY
         else -> StepKind.OTHER
     }
 
