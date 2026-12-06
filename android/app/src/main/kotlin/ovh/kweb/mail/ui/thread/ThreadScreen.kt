@@ -15,8 +15,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.interaction.DragInteraction
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.withFrameMillis
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Delete
@@ -44,9 +47,9 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -54,8 +57,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
@@ -536,34 +537,37 @@ fun ThreadScreen(
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
         Box(Modifier.padding(padding).fillMaxSize()) {
-        // On the first open the first message that was unread then stands at the top. Once per screen: a thread
-        // returned to (back stack, pager) has its own scroll position, which is kept as it was.
-        val scrollState = rememberScrollState()
+        // One lazy list, keyed by message id, with the list's own fling: only the cards on screen (and their WebViews)
+        // exist, and a card that stays at the top stays there while others change size. On the first open the list
+        // lands on ThreadRules.scrollTarget (the first unread message, else the last) once the page is on screen;
+        // it follows the content while it loads and stops for good at the first touch. A thread returned to (back
+        // stack, pager) keeps its own position.
+        val listState = rememberLazyListState()
         var scrollDone by rememberSaveable { mutableStateOf(false) }
-        var targetY by remember { mutableStateOf<Int?>(null) }
-        var lastSet by remember { mutableStateOf<Int?>(null) }
-        // The retries follow the content while it loads, then stop: a card opened later, or a short thread whose
-        // target can never reach the top, must not pull the screen back (kept across rotation).
-        var scrollStarted by rememberSaveable { mutableLongStateOf(0L) }
-        val maxScroll = scrollState.maxValue
-        LaunchedEffect(targetY, maxScroll) {
-            val y = targetY ?: return@LaunchedEffect
-            if (scrollDone) return@LaunchedEffect
-            val now = android.os.SystemClock.elapsedRealtime()
-            if (scrollStarted == 0L) scrollStarted = now
-            if (now - scrollStarted > ThreadRules.SCROLL_FOLLOW_MS) {
-                scrollDone = true
-                return@LaunchedEffect
+        val landIndex = state.scrollToId?.let { id -> state.messages.indexOfFirst { it.id == id } }?.takeIf { it >= 0 }?.plus(1)
+        LaunchedEffect(landIndex, active) {
+            if (scrollDone || landIndex == null || !active) return@LaunchedEffect
+            var touched = false
+            val watch = launch {
+                listState.interactionSource.interactions.collect { if (it is DragInteraction.Start) touched = true }
             }
-            val to = ThreadRules.scrollStep(y, scrollState.value, lastSet)
-            if (to == null) {
-                scrollDone = true
-            } else {
-                scrollState.scrollTo(to)
-                lastSet = scrollState.value
+            val started = android.os.SystemClock.elapsedRealtime()
+            listState.scrollToItem(landIndex)
+            while (true) {
+                withFrameMillis { }
+                val elapsed = android.os.SystemClock.elapsedRealtime() - started
+                if (touched || elapsed > ThreadRules.SCROLL_FOLLOW_MS) break
+                if (ThreadRules.landAgain(landIndex, listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset, listState.canScrollForward, elapsed, touched)) {
+                    listState.scrollToItem(landIndex)
+                }
             }
+            watch.cancel()
+            scrollDone = true
         }
-        Column(Modifier.fillMaxSize().verticalScroll(scrollState)) {
+        val caches = remember { ThreadCaches() }
+        CompositionLocalProvider(LocalThreadCaches provides caches) {
+        LazyColumn(Modifier.fillMaxSize(), state = listState) {
+            item(key = "subject", contentType = "subject") {
             Text(
                 state.subject.ifEmpty { stringResource(R.string.list_no_subject) },
                 modifier = Modifier
@@ -573,19 +577,14 @@ fun ThreadScreen(
                 fontWeight = FontWeight.Medium,
             )
             ovh.kweb.mail.ui.attention.SparkleBoxes(sparkIds, sparkActions, sparkle, Modifier.padding(start = 12.dp, end = 12.dp, bottom = 10.dp))
+            }
             when {
-                state.messages.isEmpty() && state.offline -> CenteredNote(stringResource(R.string.thread_unavailable))
-                state.messages.isEmpty() -> Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator()
+                state.messages.isEmpty() && state.offline -> item(key = "note") { CenteredNote(stringResource(R.string.thread_unavailable)) }
+                state.messages.isEmpty() -> item(key = "loading") {
+                    Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                 }
-                else -> state.messages.forEachIndexed { index, header ->
-                    Box(
-                        if (header.id == state.scrollToId && !scrollDone) {
-                            Modifier.onGloballyPositioned { if (lastSet == null) targetY = it.positionInParent().y.toInt() }
-                        } else {
-                            Modifier
-                        },
-                    ) {
+                else -> itemsIndexed(state.messages, key = { _, m -> m.id }, contentType = { _, m -> if (m.id in state.expanded) "open" else "closed" }) { index, header ->
+                    Box {
                     MessageCard(
                         header = header,
                         shape = Groups.shape(index, state.messages.size),
@@ -666,7 +665,8 @@ fun ThreadScreen(
                 }
             }
             // Room under the last card for the floating bar.
-            Spacer(Modifier.height(96.dp))
+            item(key = "end") { Spacer(Modifier.height(96.dp)) }
+        }
         }
         ReplyBar(
             enabled = replyTarget != null,

@@ -14,6 +14,7 @@ import androidx.compose.foundation.gestures.rememberScrollableState
 import androidx.compose.foundation.gestures.scrollable
 
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -32,6 +33,8 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Velocity
@@ -107,6 +110,12 @@ fun MailWebView(
         return
     }
 
+    // A page made again (the lazy list brought its card back) starts at the height it was shown at, not at nothing.
+    val caches = LocalThreadCaches.current
+    val heightKey = listOf(html, allowRemote, flat, windowWidth, textZoom)
+    val knownHeight = remember(caches, heightKey) { caches?.height(heightKey) }
+    val density = LocalDensity.current
+
     key(generation) {
         // A page wider than the view (or zoomed) is moved here, in Compose, and not by the WebView's own touch handling: what
         // the page cannot move any further goes on to the parent as leftover, which is how the pager of the thread screen
@@ -133,6 +142,8 @@ fun MailWebView(
         AndroidView(
             modifier = modifier
                 .fillMaxWidth()
+                .then(if (!ready && knownHeight != null) Modifier.heightIn(min = with(density) { knownHeight.toDp() }) else Modifier)
+                .onSizeChanged { if (ready) caches?.putHeight(heightKey, it.height) }
                 .graphicsLayer { alpha = if (ready) 1f else 0f }
                 .nestedScroll(edge)
                 .scrollable(pan, Orientation.Horizontal, enabled = wide)
@@ -400,7 +411,11 @@ private class PanWebView(context: Context) : WebView(context) {
             // Not during the draw pass: the state change lays out again.
             post { onWide(wide) }
         }
-        val tall = maxScrollY() > 0
+        // Only a zoomed page moves inside its view. Unzoomed the view is as tall as the page, but rounding between the
+        // page's scale and the view's pixels can leave a pixel or two of range, and a vertical scrollable over the page
+        // then took every drag on it with its own fling, handing only the rest to the list: the list flung differently
+        // over a mail than over its header (owner, 2026-12-05).
+        val tall = zoomed() && maxScrollY() > 0
         if (tall != wasTall) {
             wasTall = tall
             post { onTall(tall) }

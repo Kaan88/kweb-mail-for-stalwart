@@ -518,7 +518,12 @@ private fun LoadedBody(
         // Quoted text is wrapped in <details> (no script needed); the mail's own text is kept as it is.
         val quoteLabel = stringResource(R.string.thread_quote_label)
         // Web addresses written as text become links (WebLinks).
-        val folded = remember(html, quoteLabel, foldAll, forward) { QuoteFolding.foldHtml(WebLinks.html(html), quoteLabel, foldAll, forward) }
+        // Worked out once per thread screen: the lazy list makes a card again when it comes back on screen.
+        val caches = LocalThreadCaches.current
+        val folded = remember(html, quoteLabel, foldAll, forward, caches) {
+            val make = { QuoteFolding.foldHtml(WebLinks.html(html), quoteLabel, foldAll, forward) }
+            caches?.folded(listOf(html, quoteLabel, foldAll, forward), make) ?: make()
+        }
         MailWebView(
             html = folded,
             allowRemote = remoteAllowed,
