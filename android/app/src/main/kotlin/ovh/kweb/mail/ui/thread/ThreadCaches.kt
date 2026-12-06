@@ -13,6 +13,14 @@ class ThreadCaches {
 
     fun folded(key: List<Any?>, make: () -> String): String = folded.getOrPut(key, make)
 
+    private val fits = HashMap<List<Any?>, FitRules.Fit?>()
+
+    fun fit(key: List<Any?>): FitRules.Fit? = fits[key]
+
+    fun putFit(key: List<Any?>, fit: FitRules.Fit?) {
+        fits[key] = fit
+    }
+
     fun height(key: List<Any?>): Int? = heights[key]
 
     fun putHeight(key: List<Any?>, px: Int) {

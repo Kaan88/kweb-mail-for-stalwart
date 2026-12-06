@@ -552,17 +552,24 @@ fun ThreadScreen(
                 listState.interactionSource.interactions.collect { if (it is DragInteraction.Start) touched = true }
             }
             val started = android.os.SystemClock.elapsedRealtime()
+            try {
             listState.scrollToItem(landIndex)
             while (true) {
                 withFrameMillis { }
                 val elapsed = android.os.SystemClock.elapsedRealtime() - started
+                // A scroll the app did not start (mouse wheel, keyboard, TalkBack) counts as a touch.
+                if (listState.isScrollInProgress) touched = true
                 if (touched || elapsed > ThreadRules.SCROLL_FOLLOW_MS) break
                 if (ThreadRules.landAgain(landIndex, listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset, listState.canScrollForward, elapsed, touched)) {
                     listState.scrollToItem(landIndex)
                 }
             }
-            watch.cancel()
             scrollDone = true
+            } finally {
+                watch.cancel()
+                // Left early (the page went off screen): once touched, never again.
+                if (touched) scrollDone = true
+            }
         }
         val caches = remember { ThreadCaches() }
         CompositionLocalProvider(LocalThreadCaches provides caches) {
@@ -583,7 +590,7 @@ fun ThreadScreen(
                 state.messages.isEmpty() -> item(key = "loading") {
                     Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                 }
-                else -> itemsIndexed(state.messages, key = { _, m -> m.id }, contentType = { _, m -> if (m.id in state.expanded) "open" else "closed" }) { index, header ->
+                else -> itemsIndexed(state.messages, key = { _, m -> "m:" + m.id }, contentType = { _, _ -> "message" }) { index, header ->
                     Box {
                     MessageCard(
                         header = header,
