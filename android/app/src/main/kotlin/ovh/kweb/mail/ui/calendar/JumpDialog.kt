@@ -9,7 +9,11 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
@@ -25,6 +29,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -32,7 +38,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -52,14 +61,20 @@ internal fun JumpDialog(
     locale: Locale,
     known: Set<LocalDate>,
     load: suspend (YearMonth) -> Set<LocalDate>?,
+    onToday: () -> Unit,
     onPick: (LocalDate) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    var month by remember { mutableStateOf(YearMonth.from(selected)) }
+    var month by rememberSaveable(stateSaver = monthSaver) { mutableStateOf(YearMonth.from(selected)) }
+    val answers = remember { mutableMapOf<YearMonth, Set<LocalDate>>() }
     val first = remember(locale) { WeekRules.firstDayOfWeek(locale) }
-    val loaded by produceState<Set<LocalDate>?>(null, month) {
-        value = null
-        value = load(month)
+    // A month already answered is not asked again; a new one waits a moment so that tapping through months asks once.
+    val loaded by produceState<Set<LocalDate>?>(answers[month], month) {
+        value = answers[month]
+        if (value == null) {
+            delay(LOAD_DELAY_MS)
+            value = load(month)?.also { answers[month] = it }
+        }
     }
     val dots = loaded ?: known
     val colors = MaterialTheme.colorScheme
@@ -67,14 +82,17 @@ internal fun JumpDialog(
         onDismissRequest = onDismiss,
         title = null,
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = { month = month.minusMonths(1) }) {
                         Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, stringResource(R.string.cal_jump_previous))
                     }
                     Text(
                         WeekRules.title(month.atDay(1), locale),
-                        modifier = Modifier.weight(1f).semantics { heading() },
+                        modifier = Modifier.weight(1f).semantics {
+                            heading()
+                            liveRegion = LiveRegionMode.Polite
+                        },
                         style = MaterialTheme.typography.titleMedium,
                         textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                     )
@@ -99,7 +117,7 @@ internal fun JumpDialog(
                         Row(Modifier.fillMaxWidth()) {
                             for (day in week) {
                                 if (day == null) {
-                                    Box(Modifier.weight(1f).size(44.dp))
+                                    Box(Modifier.weight(1f).heightIn(min = 48.dp))
                                 } else {
                                     JumpCell(day, day == selected, day == today, day in dots, locale, { onPick(day) }, Modifier.weight(1f))
                                 }
@@ -110,7 +128,7 @@ internal fun JumpDialog(
             }
         },
         confirmButton = {
-            TextButton(onClick = { onPick(today) }) { Text(stringResource(R.string.cal_today)) }
+            TextButton(onClick = onToday) { Text(stringResource(R.string.cal_today)) }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text(stringResource(R.string.cal_jump_close)) }
@@ -121,13 +139,15 @@ internal fun JumpDialog(
 @Composable
 private fun JumpCell(day: LocalDate, isSelected: Boolean, isToday: Boolean, hasEntries: Boolean, locale: Locale, onClick: () -> Unit, modifier: Modifier) {
     val colors = MaterialTheme.colorScheme
-    val name = remember(day, locale) { "${WeekRules.fullName(day.dayOfWeek, locale)} ${day.dayOfMonth} ${day.month.getDisplayName(java.time.format.TextStyle.FULL, locale)}" }
-    val description = if (hasEntries) stringResource(R.string.cal_day_has_entries, name) else name
+    val description = dayDescription(day, isSelected, isToday, hasEntries, locale)
     Column(
         modifier
-            .size(44.dp)
+            .heightIn(min = 48.dp)
             .clickable(role = Role.Button, onClick = onClick)
-            .semantics(mergeDescendants = true) { contentDescription = description },
+            .semantics(mergeDescendants = true) {
+                contentDescription = description
+                selected = isSelected
+            },
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
@@ -149,3 +169,7 @@ private fun JumpCell(day: LocalDate, isSelected: Boolean, isToday: Boolean, hasE
         EntryDot(hasEntries)
     }
 }
+
+private const val LOAD_DELAY_MS = 250L
+
+private val monthSaver = Saver<YearMonth, String>(save = { it.toString() }, restore = { YearMonth.parse(it) })

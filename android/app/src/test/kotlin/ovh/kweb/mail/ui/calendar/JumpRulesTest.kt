@@ -47,7 +47,8 @@ class JumpRulesTest {
         assertTrue(monday.all { it.size == 7 })
         val sunday = JumpRules.grid(YearMonth.of(2026, 11), DayOfWeek.SUNDAY)
         assertEquals(LocalDate.of(2026, 11, 1), sunday.first().first())
-        assertEquals(5, sunday.size)
+        assertEquals(6, sunday.size)
+        assertEquals(6, JumpRules.grid(YearMonth.of(2026, 2), DayOfWeek.MONDAY).size)
     }
 
     @Test fun theMonthWindowEndsOnTheFirstOfTheNextMonth() {
@@ -72,5 +73,15 @@ class JumpRulesTest {
         assertEquals(0, AgendaRules.indexOfDay(rows, d))
         assertEquals(2, AgendaRules.indexOfDay(rows, d.plusDays(2)))
         assertNull(AgendaRules.indexOfDay(rows, d.plusDays(6)))
+    }
+
+    @Test fun theDotsComeFromTheAgendasDayHeadings() {
+        val d = LocalDate.of(2026, 11, 12)
+        val rows = AgendaRules.rows(AgendaRules.group(listOf(entry(d), entry(d.plusDays(3), days = 1)), zone), zone)
+        assertEquals(setOf(d, d.plusDays(3), d.plusDays(4)), JumpRules.datesOfRows(rows))
+    }
+
+    @Test fun theSpokenDateHasTheYear() {
+        assertTrue(JumpRules.fullDate(LocalDate.of(2026, 11, 12), java.util.Locale.US).contains("2026"))
     }
 }

@@ -12,7 +12,8 @@
     <string name="cal_jump_previous">Previous month</string>
     <string name="cal_jump_next">Next month</string>
     <string name="cal_jump_close">Close</string>
-    <string name="cal_day_has_entries">%1$s, has entries</string>
+    <string name="cal_day_has_entries">has entries</string>
+    <string name="cal_day_selected">selected</string>
     <string name="cal_previous_week">Previous week</string>
     <string name="cal_next_week">Next week</string>
     <string name="cal_offline">Offline: showing what this phone has</string>

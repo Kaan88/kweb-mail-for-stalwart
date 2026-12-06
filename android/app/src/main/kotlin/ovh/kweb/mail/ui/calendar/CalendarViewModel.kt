@@ -231,7 +231,8 @@ class CalendarViewModel(app: Application, private val session: AccountSession) :
         return try {
             val (from, to) = AgendaWindow.seconds(window, zone)
             val agenda = withContext(Dispatchers.IO) { session.core.agenda(from, to, zone.id) }
-            JumpRules.datesWithEntries(agenda.entries, zone, window.from, window.to)
+            // Offline the answer is only what the phone has: say nothing, the dots the agenda holds stay.
+            if (agenda.fromCache) null else JumpRules.datesWithEntries(agenda.entries, zone, window.from, window.to)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {

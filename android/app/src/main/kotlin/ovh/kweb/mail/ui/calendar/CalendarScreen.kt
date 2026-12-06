@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -54,6 +55,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -154,9 +156,8 @@ fun CalendarScreen(
         )
     }
     var jumpOpen by rememberSaveable { mutableStateOf(false) }
-    val datesWithEntries = remember(state.entries, state.zone, state.window) {
-        JumpRules.datesWithEntries(state.entries, state.zone, state.window.from, state.window.to)
-    }
+    LaunchedEffect(tasksMode) { if (tasksMode) jumpOpen = false }
+    val datesWithEntries = remember(state.rows) { JumpRules.datesOfRows(state.rows) }
     if (jumpOpen && !tasksMode) {
         JumpDialog(
             selected = state.selected,
@@ -164,6 +165,10 @@ fun CalendarScreen(
             locale = locale,
             known = datesWithEntries,
             load = vm::datesWithEntries,
+            onToday = {
+                jumpOpen = false
+                vm.goToToday()
+            },
             onPick = {
                 jumpOpen = false
                 vm.select(it)
@@ -339,16 +344,23 @@ private fun TitleRow(title: String, todaySelected: Boolean, onToday: () -> Unit,
         Modifier.fillMaxWidth().padding(start = 24.dp, end = 4.dp, top = 8.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            title,
-            modifier = Modifier
+        Row(
+            Modifier
                 .weight(1f)
-                .then(if (showToday) Modifier.clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClickLabel = stringResource(R.string.cal_jump_open), onClick = onTitle) else Modifier)
-                .semantics { heading() },
-            style = if (sparks > 0) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall,
-            maxLines = 1,
-            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-        )
+                .then(if (showToday) Modifier.clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClickLabel = stringResource(R.string.cal_jump_open), onClick = onTitle) else Modifier),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                title,
+                modifier = Modifier.weight(1f, fill = false).semantics { heading() },
+                style = if (sparks > 0) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            )
+            if (showToday) {
+                Icon(Icons.Filled.ArrowDropDown, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
         SparkleButton(sparks, onSpark, modifier = Modifier.padding(end = 10.dp))
         if (showToday) {
             FilterChip(
@@ -406,10 +418,12 @@ private fun WeekStrip(selected: LocalDate, today: LocalDate, locale: Locale, wit
 @Composable
 private fun DayCell(day: LocalDate, isSelected: Boolean, isToday: Boolean, hasEntries: Boolean, locale: Locale, onClick: () -> Unit, modifier: Modifier) {
     val colors = MaterialTheme.colorScheme
-    val name = remember(day, locale) { "${WeekRules.fullName(day.dayOfWeek, locale)} ${day.dayOfMonth}" }
-    val description = if (hasEntries) stringResource(R.string.cal_day_has_entries, name) else name
+    val description = dayDescription(day, isSelected, isToday, hasEntries, locale)
     Column(
-        modifier.clickable(role = Role.Button, onClick = onClick).semantics(mergeDescendants = true) { contentDescription = description },
+        modifier.clickable(role = Role.Button, onClick = onClick).semantics(mergeDescendants = true) {
+            contentDescription = description
+            selected = isSelected
+        },
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -431,6 +445,19 @@ private fun DayCell(day: LocalDate, isSelected: Boolean, isToday: Boolean, hasEn
         }
         EntryDot(hasEntries)
     }
+}
+
+/** What a screen reader says for a day: the full date with its year, then "today", "selected" and "has entries" where they apply. */
+@Composable
+internal fun dayDescription(day: LocalDate, isSelected: Boolean, isToday: Boolean, hasEntries: Boolean, locale: Locale): String {
+    val date = remember(day, locale) { JumpRules.fullDate(day, locale) }
+    val parts = listOfNotNull(
+        date,
+        if (isToday) stringResource(R.string.cal_today) else null,
+        if (isSelected) stringResource(R.string.cal_day_selected) else null,
+        if (hasEntries) stringResource(R.string.cal_day_has_entries) else null,
+    )
+    return parts.joinToString(", ")
 }
 
 /** The small dot under a day that has entries; the space stays when it has none, so the strip does not jump. */
