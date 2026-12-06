@@ -9,6 +9,9 @@ import uniffi.kweb_core.TextFormat
  * a signature), the same places the format toolbar works in ([FormatRules.ownRanges], [FormatRules.canFormatAt]).
  */
 object TemplateRules {
+    /** The core's limit for one template's text. */
+    const val MAX_TEMPLATE_TEXT = 20_000
+
     /** The body, formats and cursor after an insertion. */
     data class Inserted(val body: String, val formats: List<TextFormat>, val cursor: Int)
 
@@ -42,10 +45,13 @@ object TemplateRules {
         for (kind in listOf(FormatKind.Bold, FormatKind.Italic, FormatKind.Underline)) {
             plain = FormatRules.removeKind(plain, kind, from, from + clean.length)
         }
-        // A link that ended where the text goes is not carried over it.
+        // A link next to or around the new text is cut back so that the text carries none.
         val stop = from + clean.length
-        plain = plain.map { f ->
-            if (f.kind is FormatKind.Link && f.start.toInt() < from && f.end.toInt() == stop) f.copy(end = from.toUInt()) else f
+        plain = plain.mapNotNull { f ->
+            if (f.kind !is FormatKind.Link || f.end.toInt() <= from || f.start.toInt() >= stop) f
+            else if (f.start.toInt() < from) f.copy(end = from.toUInt())
+            else if (f.end.toInt() > stop) f.copy(start = stop.toUInt())
+            else null
         }
         return Inserted(out, FormatRules.normalize(plain), from + clean.length)
     }
@@ -58,7 +64,7 @@ object TemplateRules {
         val from = minOf(start, end).coerceIn(0, body.length)
         val to = maxOf(start, end).coerceIn(0, body.length)
         if (from == to || !canInsert(body, from, to)) return null
-        return body.substring(from, to).takeIf { it.isNotBlank() }
+        return body.substring(from, to).takeIf { it.isNotBlank() && it.length <= MAX_TEMPLATE_TEXT }
     }
 
     /** A name to offer for [text]: its first line, cut at [SUGGESTED_NAME] characters. */

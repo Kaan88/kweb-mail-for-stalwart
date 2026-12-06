@@ -16,5 +16,6 @@
     <string name="templates_none">No templates yet. Select some text in your message and save it as a template, or add one in Settings.</string>
     <string name="templates_own_text_only">A template can only go into your own text, not into a quote or a signature.</string>
     <string name="templates_save_selection">Save selection as template</string>
+    <string name="templates_loading">The templates are still loading. Try again in a moment.</string>
     <string name="templates_saved">Template saved</string>
 </resources>

@@ -16,6 +16,22 @@ class TemplateRulesTest {
     private val reply = "Hello\n\nOn Mon, Ann wrote:\n> quoted line\n> more"
 
     @Test
+    fun the_inserted_text_carries_no_link_that_starts_or_ends_at_it() {
+        fun link(a: Int, b: Int) = TextFormat(a.toUInt(), b.toUInt(), FormatKind.Link("https://x.example"))
+        val after = TemplateRules.insert("abc", listOf(link(0, 3)), 3, 3, "def")!!
+        assertEquals(listOf(link(0, 3)), after.formats)
+        val before = TemplateRules.insert("abc", listOf(link(0, 3)), 0, 0, "def")!!
+        assertEquals(listOf(link(3, 6)), before.formats)
+    }
+
+    @Test
+    fun a_selection_over_the_core_limit_is_not_offered_for_saving() {
+        val long = "a".repeat(TemplateRules.MAX_TEMPLATE_TEXT + 1)
+        assertNull(TemplateRules.selectionToSave(long, 0, long.length))
+        assertNotNull(TemplateRules.selectionToSave(long, 0, TemplateRules.MAX_TEMPLATE_TEXT))
+    }
+
+    @Test
     fun inserts_at_the_cursor_and_moves_the_cursor_after_it() {
         val done = TemplateRules.insert("Hi ", emptyList(), 3, 3, "Thanks!")!!
         assertEquals("Hi Thanks!", done.body)

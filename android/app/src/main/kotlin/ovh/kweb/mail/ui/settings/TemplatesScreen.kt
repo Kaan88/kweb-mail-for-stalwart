@@ -32,6 +32,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -96,7 +98,12 @@ class TemplatesViewModel(app: Application, private val session: AccountSession) 
 
     /** Keeps [template] (new when its id is empty) at its place, or at the end when it is new. [done] gets whether it was kept. */
     fun save(template: ComposeTemplate, done: (Boolean) -> Unit) {
-        val now = listFlow.value ?: return
+        val now = listFlow.value
+        if (now == null) {
+            errorFlow.value = getApplication<Application>().getString(R.string.templates_loading)
+            done(false)
+            return
+        }
         val next = if (template.id.isEmpty()) now + template else now.map { if (it.id == template.id) template else it }
         viewModelScope.launch { done(write(next)) }
     }
@@ -112,6 +119,11 @@ class TemplatesViewModel(app: Application, private val session: AccountSession) 
     }
 }
 
+private val TemplateSaver = listSaver<ComposeTemplate?, String>(
+    save = { t -> if (t == null) emptyList() else listOf(t.id, t.name, t.text) },
+    restore = { l -> if (l.size == 3) ComposeTemplate(l[0], l[1], l[2]) else null },
+)
+
 /** "Templates": the list with its order, and a form to add or change one. They stay on this phone. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -119,7 +131,7 @@ fun TemplatesScreen(onBack: () -> Unit, vm: TemplatesViewModel = viewModel()) {
     val templates by vm.templates.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
     // The entry being edited ("" id: a new one), or null.
-    var editing by remember { mutableStateOf<ComposeTemplate?>(null) }
+    var editing by rememberSaveable(stateSaver = TemplateSaver) { mutableStateOf<ComposeTemplate?>(null) }
     Scaffold(
         topBar = {
             TopAppBar(
