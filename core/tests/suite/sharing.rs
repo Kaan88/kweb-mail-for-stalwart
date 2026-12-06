@@ -470,6 +470,16 @@ fn an_event_is_made_changed_and_deleted_in_a_shared_calendar_and_nowhere_else() 
 }
 
 #[test]
+fn a_change_to_a_shared_event_never_asks_the_server_to_tell_anybody() {
+    let rig = Rig::shared();
+    let mut detail = rig.core.shared_event(OWNER.into(), "ev1".into(), None).unwrap();
+    detail.input.title = "Standup, retold".into();
+    rig.core.shared_save_event(OWNER.into(), Some("ev1".into()), detail.input).unwrap();
+    assert_eq!(rig.server.sharing(|s| s.calendar(OWNER).event("ev1")).unwrap()["title"], "Standup, retold");
+    assert!(rig.server.sharing(|s| s.calendar(OWNER).scheduled.clone()).is_empty());
+}
+
+#[test]
 fn a_change_to_a_shared_event_leaves_what_the_app_does_not_own() {
     let rig = Rig::shared();
     let mut detail = rig.core.shared_event(OWNER.into(), "ev1".into(), None).unwrap();

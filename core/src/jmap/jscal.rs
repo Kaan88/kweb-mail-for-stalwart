@@ -322,8 +322,15 @@ fn my_status_in(event: &Value, patch: Option<&Value>, me: &[String]) -> Option<S
 
 /// The id of the participant that is the user.
 fn my_participant_id(event: &Value, me: &[String]) -> Option<String> {
-    let mut found = event["participants"].as_object().into_iter().flatten();
-    found.find(|(_, p)| address_of(p).is_some_and(|a| me.contains(&a.to_lowercase()))).map(|(id, _)| id.clone())
+    // The user listed twice: the entry that owns the event wins, whatever the order of the keys.
+    let mut mine = event["participants"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .filter(|(_, p)| address_of(p).is_some_and(|a| me.contains(&a.to_lowercase())))
+        .collect::<Vec<_>>();
+    mine.sort_by_key(|(id, p)| (p["roles"]["owner"] != true, (*id).clone()));
+    mine.first().map(|(id, _)| (*id).clone())
 }
 
 /// How the user stands to an event as far as deleting it goes.
@@ -353,8 +360,18 @@ pub fn update_guests(event: &Value, me: &[String]) -> Vec<(String, String)> {
         return Vec::new();
     }
     let mut out: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
-    for participant in event["participants"].as_object().into_iter().flat_map(Map::values) {
-        let Some(address) = address_of(participant).map(str::to_lowercase).filter(|a| !me.contains(a)) else {
+    // Guests named only in an occurrence's override are told too (the series changes reach them).
+    let overridden = event["recurrenceOverrides"].as_object().into_iter().flat_map(Map::values).flat_map(|o| {
+        let whole = o["participants"].as_object().into_iter().flat_map(Map::values);
+        let single =
+            o.as_object().into_iter().flatten().filter(|(k, v)| k.starts_with("participants/") && v.is_object());
+        whole.chain(single.map(|(_, v)| v))
+    });
+    let named = event["participants"].as_object().into_iter().flat_map(Map::values).chain(overridden);
+    for participant in named {
+        let Some(address) =
+            address_of(participant).map(|a| a.trim().to_lowercase()).filter(|a| !a.is_empty() && !me.contains(a))
+        else {
             continue;
         };
         let name = text(participant, "name").unwrap_or_default().to_string();
@@ -369,25 +386,14 @@ pub fn update_guests(event: &Value, me: &[String]) -> Vec<(String, String)> {
 /// Whether the change from `old` to `new` is one the guests see: title, time, length, zone, place, description or
 /// repeat. A change of the reminders or of the calendar only is not.
 pub fn guest_visible_change(old: &EventInput, new: &EventInput) -> bool {
-    (
-        &old.title,
-        &old.location,
-        &old.description,
-        &old.start,
-        &old.time_zone,
-        old.duration_secs,
-        old.all_day,
-        &old.repeat,
-    ) != (
-        &new.title,
-        &new.location,
-        &new.description,
-        &new.start,
-        &new.time_zone,
-        new.duration_secs,
-        new.all_day,
-        &new.repeat,
-    )
+    // The title is compared trimmed, as `update_patch` writes it.
+    let key = |i: &EventInput| EventInput {
+        title: i.title.trim().to_string(),
+        calendar_id: String::new(),
+        alert_minutes: Vec::new(),
+        ..i.clone()
+    };
+    key(old) != key(new)
 }
 
 /// What the app can show and edit of an event, with whether the rest is left alone.

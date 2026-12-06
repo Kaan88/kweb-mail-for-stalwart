@@ -735,7 +735,7 @@ fn a_server_that_cannot_say_who_the_user_is_stops_the_question_and_never_tells()
 }
 
 #[test]
-fn an_unchanged_legacy_series_is_saved_without_telling_and_a_shared_save_tells_nobody() {
+fn an_unchanged_legacy_series_is_saved_without_telling() {
     let rig = Rig::new();
     let mut old = organised();
     old["recurrenceRules"] = json!([{"@type": "RecurrenceRule", "frequency": "daily"}]);
@@ -745,6 +745,31 @@ fn an_unchanged_legacy_series_is_saved_without_telling_and_a_shared_save_tells_n
     assert!(rig.core.event_update_guests(id.clone(), same.clone()).unwrap().is_empty());
     rig.core.save_event_telling(id, same, vec![]).unwrap();
     assert!(rig.server.scheduled_events().is_empty());
+}
+
+#[test]
+fn guests_are_told_with_padded_addresses_overrides_and_the_user_listed_in_either_order() {
+    let rig = Rig::new();
+    let mut event = organised();
+    event["participants"]["o"]["sendTo"] = json!({"imip": "  mailto:Boss@Example.test "});
+    // A guest who is only in an occurrence's override.
+    event["recurrenceOverrides"] = json!({"2026-11-27T10:00:00": {"participants": {"z": {"@type": "Participant",
+        "name": "Zed", "sendTo": {"imip": "mailto:zed@example.test"}}}}});
+    // The user twice, the non-owner entry first by key.
+    event["participants"]["a"] = json!({"@type": "Participant", "name": "Alice", "roles": {"attendee": true},
+        "sendTo": {"imip": format!("mailto:{USERNAME}")}});
+    let id = rig.server.add_event(event);
+    let mut edited = rig.core.event(id.clone(), None).unwrap().input;
+    edited.title = "  Retitled  ".into();
+    let guests = rig.core.event_update_guests(id.clone(), edited.clone()).unwrap();
+    assert_eq!(addresses(&guests), vec!["boss@example.test", "zed@example.test"]);
+    rig.core.save_event_telling(id.clone(), edited, addresses(&guests)).unwrap();
+    assert_eq!(rig.server.scheduled_events(), vec![id.clone()]);
+    // The same title with spaces around it is no change the guests see.
+    let mut same = rig.core.event(id.clone(), None).unwrap().input;
+    same.title = format!(" {} ", same.title);
+    let old = rig.core.event(id.clone(), None).unwrap().input;
+    assert!(rig.core.event_update_guests(id, same).unwrap().is_empty(), "{old:?}");
 }
 
 #[test]
