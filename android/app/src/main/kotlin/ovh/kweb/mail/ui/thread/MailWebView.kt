@@ -14,10 +14,12 @@ import androidx.compose.foundation.gestures.rememberScrollableState
 import androidx.compose.foundation.gestures.scrollable
 
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -32,6 +34,8 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Velocity
@@ -94,7 +98,11 @@ fun MailWebView(
     // The second layout of a mail that came out wider than the window ([FitRules]); null for the first. Measured again
     // when the window's width or the user's text size changes (a rotation, a folding phone, split screen).
     val windowWidth = LocalWindowInfo.current.containerSize.width
-    var fit by remember(html, allowRemote, flat, windowWidth, textZoom) { mutableStateOf<FitRules.Fit?>(null) }
+    // Kept per thread screen: a card the lazy list makes again loads once, at the layout it ended at.
+    val fitCaches = LocalThreadCaches.current
+    val fitKey = listOf(html, allowRemote, flat, windowWidth, textZoom)
+    var fit by remember(html, allowRemote, flat, windowWidth, textZoom) { mutableStateOf(fitCaches?.fit(fitKey)) }
+    SideEffect { if (fit != null) fitCaches?.putFit(fitKey, fit) }
     // The first layout of a page is not shown until it was measured: a page laid out again would flash small first.
     var ready by remember(html, allowRemote, flat, windowWidth, textZoom) { mutableStateOf(false) }
     if (dead) {
@@ -106,6 +114,19 @@ fun MailWebView(
         )
         return
     }
+
+    // A page made again (the lazy list brought its card back) starts at the height it was shown at, not at nothing.
+    val caches = LocalThreadCaches.current
+    val heightKey = listOf(html, allowRemote, flat, windowWidth, textZoom)
+    val knownHeight = remember(caches, heightKey) { caches?.height(heightKey) }
+    // The size the view has now, shown or not; written to the cache once the page is shown. Only the first shown height
+    // of a layout is kept: a quote the user opened is closed again when the page is made anew, so a later, taller height
+    // would leave the page short of its frame and the list would jump.
+    var lastHeight by remember(heightKey) { mutableIntStateOf(0) }
+    LaunchedEffect(ready, lastHeight) {
+        if (ready && lastHeight > 0 && caches?.height(heightKey) == null) caches?.putHeight(heightKey, lastHeight)
+    }
+    val density = LocalDensity.current
 
     key(generation) {
         // A page wider than the view (or zoomed) is moved here, in Compose, and not by the WebView's own touch handling: what
@@ -133,6 +154,8 @@ fun MailWebView(
         AndroidView(
             modifier = modifier
                 .fillMaxWidth()
+                .then(if (!ready && knownHeight != null) Modifier.heightIn(min = with(density) { knownHeight.toDp() }) else Modifier)
+                .onSizeChanged { lastHeight = it.height }
                 .graphicsLayer { alpha = if (ready) 1f else 0f }
                 .nestedScroll(edge)
                 .scrollable(pan, Orientation.Horizontal, enabled = wide)
@@ -400,7 +423,11 @@ private class PanWebView(context: Context) : WebView(context) {
             // Not during the draw pass: the state change lays out again.
             post { onWide(wide) }
         }
-        val tall = maxScrollY() > 0
+        // Only a zoomed page moves inside its view. Unzoomed the view is as tall as the page, but rounding between the
+        // page's scale and the view's pixels can leave a pixel or two of range, and a vertical scrollable over the page
+        // then took every drag on it with its own fling, handing only the rest to the list: the list flung differently
+        // over a mail than over its header (owner, 2026-12-05).
+        val tall = zoomed() && maxScrollY() > 0
         if (tall != wasTall) {
             wasTall = tall
             post { onTall(tall) }

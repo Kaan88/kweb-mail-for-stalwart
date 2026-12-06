@@ -34,22 +34,40 @@ class ThreadRulesTest {
     @Test fun aNamedMessageIsScrolledToInsteadOfTheFirstUnread() =
         assertEquals("d", ThreadRules.scrollTarget(listOf(msg("a"), msg("b", true), msg("c"), msg("d")), "d"))
 
-    @Test fun nothingScrollsWithoutUnreadMailOrForTheFirstMessageOrAThreadOfOne() {
-        assertNull(ThreadRules.scrollTarget(listOf(msg("a"), msg("b")), null))
-        assertNull(ThreadRules.scrollTarget(listOf(msg("a", true), msg("b", true)), null))
-        assertNull(ThreadRules.scrollTarget(listOf(msg("a", true)), null))
+    @Test fun withoutUnreadMailTheLastMessageIsLandedOn() =
+        assertEquals("c", ThreadRules.scrollTarget(listOf(msg("a"), msg("b"), msg("c")), null))
+
+    @Test fun theTargetMayBeTheFirstMessageAndIsNullOnlyForNoMessage() {
+        assertEquals("a", ThreadRules.scrollTarget(listOf(msg("a", true), msg("b", true)), null))
+        assertEquals("a", ThreadRules.scrollTarget(listOf(msg("a", true)), null))
         assertNull(ThreadRules.scrollTarget(emptyList(), null))
     }
 
-    @Test fun theScrollGoesOnUntilItReachesTheTargetOrTheUserMovesTheScreen() {
-        // First step, and a step after the content grew but the screen could not go all the way.
-        assertEquals(500, ThreadRules.scrollStep(500, 0, null))
-        assertEquals(500, ThreadRules.scrollStep(500, 300, 300))
-        // Reached, or past it.
-        assertNull(ThreadRules.scrollStep(500, 500, 500))
-        assertNull(ThreadRules.scrollStep(500, 520, 300))
-        // The user moved it.
-        assertNull(ThreadRules.scrollStep(500, 120, 300))
+    @Test fun theTargetIsKeptWhenOlderMessagesArriveAndTheNamedOneWinsOnceThere() {
+        val first = listOf(msg("j", true), msg("k", true))
+        assertEquals("j", ThreadRules.keptTarget(null, true, first, null))
+        // Older read messages came from the server: still j, now with messages above it.
+        assertEquals("j", ThreadRules.keptTarget("j", false, listOf(msg("a"), msg("b")) + first, null))
+        // Opening marked j read: the target does not move.
+        assertEquals("j", ThreadRules.keptTarget("j", false, listOf(msg("j"), msg("k")), null))
+        // The route's message arrived late.
+        assertEquals("b", ThreadRules.keptTarget("j", false, listOf(msg("a"), msg("b")) + first, "b"))
+    }
+
+    @Test fun theLandingIsRepeatedOnlyWhileTheTargetIsNotAtTheTopAndTheListCanStillGo() {
+        // Not there yet, the content below is still loading.
+        assertTrue(ThreadRules.landAgain(5, 3, 40, canScrollForward = true, elapsedMs = 200, touched = false))
+        // At the top: the list keeps it there by itself.
+        assertFalse(ThreadRules.landAgain(5, 5, 0, canScrollForward = true, elapsedMs = 200, touched = false))
+        // Clamped at the end: nothing to do until more content comes.
+        assertFalse(ThreadRules.landAgain(5, 3, 40, canScrollForward = false, elapsedMs = 200, touched = false))
+        // Past it (an item above shrank).
+        assertTrue(ThreadRules.landAgain(5, 6, 0, canScrollForward = false, elapsedMs = 200, touched = false))
+    }
+
+    @Test fun aTouchOrTheTimeEndsTheLanding() {
+        assertFalse(ThreadRules.landAgain(5, 3, 0, canScrollForward = true, elapsedMs = 200, touched = true))
+        assertFalse(ThreadRules.landAgain(5, 3, 0, canScrollForward = true, elapsedMs = ThreadRules.SCROLL_FOLLOW_MS + 1, touched = false))
     }
 
     @Test fun aThreadIsGoneOnlyAfterTheServerAnswered() {

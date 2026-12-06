@@ -36,6 +36,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -231,7 +232,7 @@ private fun ExpandedHeader(
     refused: List<uniffi.kweb_core.RefusedRecipient>,
     senderCheck: uniffi.kweb_core.SenderCheck?,
 ) {
-    var showDetails by remember(header.id) { mutableStateOf(false) }
+    var showDetails by rememberSaveable(header.id) { mutableStateOf(false) }
     val loaded = (body as? BodyState.Loaded)?.body
     // The headers have the To list already; the body adds Cc. Until it is there, To has to do.
     val to = loaded?.to ?: header.to
@@ -518,7 +519,12 @@ private fun LoadedBody(
         // Quoted text is wrapped in <details> (no script needed); the mail's own text is kept as it is.
         val quoteLabel = stringResource(R.string.thread_quote_label)
         // Web addresses written as text become links (WebLinks).
-        val folded = remember(html, quoteLabel, foldAll, forward) { QuoteFolding.foldHtml(WebLinks.html(html), quoteLabel, foldAll, forward) }
+        // Worked out once per thread screen: the lazy list makes a card again when it comes back on screen.
+        val caches = LocalThreadCaches.current
+        val folded = remember(html, quoteLabel, foldAll, forward, caches) {
+            val make = { QuoteFolding.foldHtml(WebLinks.html(html), quoteLabel, foldAll, forward) }
+            caches?.folded(listOf(html, quoteLabel, foldAll, forward), make) ?: make()
+        }
         MailWebView(
             html = folded,
             allowRemote = remoteAllowed,
@@ -552,7 +558,7 @@ private fun LoadedBody(
                     if (!part.quoted) {
                         Text(rememberLinked(part.text, linkColor, actions.onOpenLink), style = textStyle)
                     } else {
-                        var open by remember(header.id, index) { mutableStateOf(false) }
+                        var open by rememberSaveable(header.id, index) { mutableStateOf(false) }
                         Text(
                             "… " + stringResource(R.string.thread_quote_label),
                             modifier = Modifier

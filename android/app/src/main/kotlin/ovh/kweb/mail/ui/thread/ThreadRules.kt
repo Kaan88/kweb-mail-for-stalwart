@@ -21,30 +21,41 @@ object ThreadRules {
     }
 
     /**
-     * The message the screen scrolls to when the thread is first opened, to stand at the top: the one the route names
-     * when the thread has it, else the first message that is unread now (before opening marks anything read). Null
-     * when nothing needs scrolling: no unread message, a thread of one, or the target is the first message anyway.
+     * The message the screen lands on when the thread is first opened, to stand at the top: the one the route names when
+     * the thread has it, else the first message that is unread now (before opening marks anything read), else the last
+     * one (owner, 2026-12-05). It is chosen at the first read and may be the first message of what the cache had then:
+     * older messages of the thread often come only from the server's answer, and then lie above it. Null for no message.
      * [messages] are oldest first.
      */
     fun scrollTarget(messages: List<MessageHeader>, focusId: String?): String? {
-        if (messages.size < 2) return null
-        val target = messages.firstOrNull { it.id == focusId } ?: messages.firstOrNull { it.isUnread }
-        return target?.takeIf { it.id != messages.first().id }?.id
+        val target = messages.firstOrNull { it.id == focusId } ?: messages.firstOrNull { it.isUnread } ?: messages.lastOrNull()
+        return target?.id
     }
 
     /**
-     * One step of the scroll to [target] (a pixel offset of the content): where to scroll now, or null when it is done.
-     * It is done when the screen is at or past [target], or when it is not where this scroll left it ([lastSet], null
-     * before the first step): the content may still grow (the thread's mail loads) and each step goes as far as the
-     * content allows, but a screen the user moved is theirs.
+     * The landing target after a read of the thread: chosen at the first read ([first]) and then kept, as the unread state
+     * changes once the thread is opened; except that the message the route names wins as soon as it has arrived.
      */
-    /** How long the first scroll follows the content as it loads, in milliseconds. */
+    fun keptTarget(old: String?, first: Boolean, messages: List<MessageHeader>, focusId: String?): String? = when {
+        first -> scrollTarget(messages, focusId)
+        focusId != null && old != focusId && messages.any { it.id == focusId } -> focusId
+        else -> old
+    }
+
+    /** How long the landing follows the content as it loads, in milliseconds. */
     const val SCROLL_FOLLOW_MS = 3_000L
 
-    fun scrollStep(target: Int, value: Int, lastSet: Int?): Int? {
-        if (value >= target) return null
-        if (lastSet != null && value != lastSet) return null
-        return target
+    /**
+     * Whether the list must be put on its landing item ([target], an index of the list) once more. The list keeps an
+     * item it shows at the top in place by itself while items above or below change size, so this is only needed while
+     * the target is not at the top: the content below it was too short and is still loading. Never once the user
+     * touched the list ([touched]) or after [SCROLL_FOLLOW_MS] ([elapsedMs]); never when the list cannot go further.
+     */
+    fun landAgain(target: Int, firstIndex: Int, firstOffset: Int, canScrollForward: Boolean, elapsedMs: Long, touched: Boolean): Boolean {
+        if (touched || elapsedMs > SCROLL_FOLLOW_MS) return false
+        if (firstIndex == target && firstOffset == 0) return false
+        // Below the target only when the list was put there; above it only while it can still go down.
+        return firstIndex > target || canScrollForward
     }
 
     /**
