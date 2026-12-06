@@ -27,3 +27,15 @@ object CatchUpRules {
     /** The items that ask for an answer, for the line above the list. */
     fun needingAnswer(items: List<AiCatchUpItem>): Int = items.count { it.needsAnswer }
 }
+
+/** Numbers the starts of a run: only the latest start may go on, so Stop and closing really end the one they meant. */
+class RunGeneration {
+    private var current = 0
+
+    /** A new start; every older number is stale from now on. */
+    @Synchronized
+    fun next(): Int = ++current
+
+    @Synchronized
+    fun isCurrent(gen: Int): Boolean = gen == current
+}

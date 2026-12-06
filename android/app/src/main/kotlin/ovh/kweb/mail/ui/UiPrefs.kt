@@ -117,6 +117,11 @@ class UiPrefs(context: Context) {
         get() = prefs.getString(UPDATE_NOTIFIED, "").orEmpty()
         set(value) = prefs.edit { putString(UPDATE_NOTIFIED, value) }
 
+    /** The version whose file the check refused (wrong app, not newer, other signature), so it is not downloaded again. */
+    var updateRefused: String
+        get() = prefs.getString(UPDATE_REFUSED, "").orEmpty()
+        set(value) = prefs.edit { putString(UPDATE_REFUSED, value) }
+
     /** Download a newer version by itself, on an unmetered network only. */
     var updateAuto: Boolean
         get() = prefs.getBoolean(UPDATE_AUTO, true)
@@ -174,6 +179,7 @@ class UiPrefs(context: Context) {
         const val UPDATE_PAGE = "update_page_url"
         const val UPDATE_NEWER = "update_newer"
         const val UPDATE_NOTIFIED = "update_notified"
+        const val UPDATE_REFUSED = "update_refused"
         const val UPDATE_AUTO = "update_auto"
         const val UPDATE_APK_URL = "update_apk_url"
         const val UPDATE_APK_SIZE = "update_apk_size"

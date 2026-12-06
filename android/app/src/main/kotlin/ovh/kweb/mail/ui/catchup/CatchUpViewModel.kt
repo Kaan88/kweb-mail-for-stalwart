@@ -8,6 +8,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
@@ -65,6 +66,10 @@ class CatchUpViewModel(app: Application, private val session: AccountSession) : 
     private val stateFlow = MutableStateFlow<CatchUpState>(CatchUpState.Idle)
     private val offeredFlow = MutableStateFlow(false)
 
+    /** Each start gets a number; Stop, closing and sign-out move it on, so a late step of an older start sends nothing. */
+    private val generation = RunGeneration()
+    private var job: Job? = null
+
     val state: StateFlow<CatchUpState> get() = stateFlow
 
     /** The assistant is on and summaries are allowed: the entry is shown. */
@@ -75,7 +80,9 @@ class CatchUpViewModel(app: Application, private val session: AccountSession) : 
             SessionState.signedIn.collect { signedIn ->
                 if (signedIn == false) {
                     val running = stateFlow.value as? CatchUpState.Running
-                    running?.let { cancelCore(it.runId) }
+                    generation.next()
+                    job?.cancel()
+                    running?.takeIf { it.runId.isNotEmpty() }?.let { cancelCore(it.runId) }
                     stateFlow.value = CatchUpState.Idle
                     offeredFlow.value = false
                 }
@@ -106,16 +113,19 @@ class CatchUpViewModel(app: Application, private val session: AccountSession) : 
         val zone = ZoneId.systemDefault()
         val today = LocalDate.now(zone).toString()
         stateFlow.value = CatchUpState.Running("")
-        viewModelScope.launch {
+        val gen = generation.next()
+        job = viewModelScope.launch {
             try {
                 val (ai, attention, preview) = withContext(Dispatchers.IO) {
                     val core = session.core
                     Triple(core.aiSettings(), core.attentionSettings(), core.aiCatchupPreview(today, zone.id))
                 }
+                // Stopped or closed while this was prepared: nothing is asked and nothing is sent.
+                if (!generation.isCurrent(gen)) return@launch
                 val label = serviceLabel(ai.baseUrl)
                 val ask = SparkleRules.ask(ai.consented, false, attention.askEachRun, preview)
                 if (ask == SparkleRules.Ask.NONE) {
-                    run(ai, preview, label, attention.showCost, grant = false)
+                    run(gen, ai, preview, label, attention.showCost, grant = false)
                 } else {
                     stateFlow.value = CatchUpState.Asking(CatchUpAsk(preview, ai, ask, label, attention.showCost))
                 }
@@ -123,6 +133,7 @@ class CatchUpViewModel(app: Application, private val session: AccountSession) : 
                 throw e
             } catch (e: Exception) {
                 Log.w(Background.TAG, "preparing a catch-up failed: ${e.javaClass.simpleName}")
+                if (!generation.isCurrent(gen)) return@launch
                 stateFlow.value = CatchUpState.Message(AssistantMessages.of(e, R.string.catchup_failed), canRetry = false)
             }
         }
@@ -133,7 +144,8 @@ class CatchUpViewModel(app: Application, private val session: AccountSession) : 
         val asking = stateFlow.value as? CatchUpState.Asking ?: return
         val a = asking.ask
         stateFlow.value = CatchUpState.Running("")
-        viewModelScope.launch { run(a.settings, a.preview, a.service, a.showCost, grant = a.ask == SparkleRules.Ask.FIRST) }
+        val gen = generation.next()
+        job = viewModelScope.launch { run(gen, a.settings, a.preview, a.service, a.showCost, grant = a.ask == SparkleRules.Ask.FIRST) }
     }
 
     /** "Cancel" in the dialog: nothing was sent and nothing is stored. */
@@ -141,16 +153,19 @@ class CatchUpViewModel(app: Application, private val session: AccountSession) : 
         if (stateFlow.value is CatchUpState.Asking) stateFlow.value = CatchUpState.Idle
     }
 
-    private suspend fun run(settings: AiSettings, preview: AiSparklePreview, service: String, showCost: Boolean, grant: Boolean) {
+    private suspend fun run(gen: Int, settings: AiSettings, preview: AiSparklePreview, service: String, showCost: Boolean, grant: Boolean) {
+        if (!generation.isCurrent(gen)) return
         val runId = RunRules.newRunId()
         stateFlow.value = CatchUpState.Running(runId)
         val zone = ZoneId.systemDefault()
         try {
             val result = withContext(Dispatchers.IO) {
                 val core = session.core
+                // Stopped or closed before the consent is stored: nothing is stored and nothing is sent.
+                if (!generation.isCurrent(gen)) return@withContext null
                 if (grant) core.setAiSettings(ConsentRules.granted(settings), null)
                 core.aiCatchupRun(LocalDate.now(zone).toString(), zone.id, runId)
-            }
+            } ?: return
             // Stopped while it ran: what came back is dropped.
             if ((stateFlow.value as? CatchUpState.Running)?.runId != runId) return
             stateFlow.value = CatchUpState.Done(result, service, showCost, System.currentTimeMillis() / 1000, canFind = settings.allowExtract)
@@ -167,6 +182,8 @@ class CatchUpViewModel(app: Application, private val session: AccountSession) : 
     fun stop() {
         val running = stateFlow.value as? CatchUpState.Running ?: return
         stateFlow.value = CatchUpState.Idle
+        generation.next()
+        job?.cancel()
         if (running.runId.isNotEmpty()) cancelCore(running.runId)
     }
 

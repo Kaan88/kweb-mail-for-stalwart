@@ -47,6 +47,7 @@ import ovh.kweb.mail.background.UpdateFiles
 import ovh.kweb.mail.background.UpdateInstallActivity
 import ovh.kweb.mail.background.UpdateInstallRules
 import uniffi.kweb_core.DownloadCancel
+import ovh.kweb.mail.background.UpdateRules
 import ovh.kweb.mail.background.UpdateScheduler
 import ovh.kweb.mail.ui.UiPrefs
 import ovh.kweb.mail.ui.list.Groups
@@ -87,7 +88,7 @@ fun AboutScreen(onBack: () -> Unit) {
     // What the last check saw, read again after each check.
     var lastChecked by remember { mutableStateOf(prefs.updateLastChecked) }
     var latest by remember { mutableStateOf(prefs.updateLatest) }
-    var newer by remember { mutableStateOf(prefs.updateNewer) }
+    var newer by remember { mutableStateOf(prefs.updateNewer && UpdateRules.isNewer(prefs.updateLatest, BuildConfig.VERSION_NAME)) }
     var pageUrl by remember { mutableStateOf(prefs.updatePageUrl) }
     var apkUrl by remember { mutableStateOf(prefs.updateApkUrl) }
     var apkSize by remember { mutableStateOf(prefs.updateApkSize) }
@@ -100,6 +101,7 @@ fun AboutScreen(onBack: () -> Unit) {
     var downloadError by remember { mutableStateOf<String?>(null) }
     var cancel by remember { mutableStateOf<DownloadCancel?>(null) }
     val downloadFailure = stringResource(R.string.update_failed_generic)
+    val busyText = stringResource(R.string.update_busy)
     // Leaving the screen ends a download that is running here.
     DisposableEffect(Unit) { onDispose { cancel?.cancel() } }
     val canInstall = newer && latest.isNotEmpty() && UpdateInstallRules.safeVersion(latest) && apkUrl.isNotEmpty()
@@ -134,9 +136,13 @@ fun AboutScreen(onBack: () -> Unit) {
                     // The system's own prompt follows; nothing is installed without the user's tap there.
                     context.startActivity(UpdateInstallActivity.intent(context, version, notesSeen = seen))
                 }
-                is UpdateDownloader.Outcome.Refused -> downloadError = UpdateDownloader.refusalText(context, outcome.why)
+                is UpdateDownloader.Outcome.Refused -> {
+                    prefs.updateRefused = version
+                    downloadError = UpdateDownloader.refusalText(context, outcome.why)
+                }
                 is UpdateDownloader.Outcome.Failed -> downloadError = outcome.message ?: downloadFailure
                 UpdateDownloader.Outcome.Cancelled -> Unit
+                UpdateDownloader.Outcome.Busy -> downloadError = busyText
             }
         }
     }
@@ -245,7 +251,7 @@ fun AboutScreen(onBack: () -> Unit) {
                                     result.onFailure { failure = (it as? uniffi.kweb_core.Exception.Temporary)?.msg ?: genericFailure }
                                     lastChecked = prefs.updateLastChecked
                                     latest = prefs.updateLatest
-                                    newer = prefs.updateNewer
+                                    newer = prefs.updateNewer && UpdateRules.isNewer(prefs.updateLatest, BuildConfig.VERSION_NAME)
                                     pageUrl = prefs.updatePageUrl
                                     apkUrl = prefs.updateApkUrl
                                     apkSize = prefs.updateApkSize

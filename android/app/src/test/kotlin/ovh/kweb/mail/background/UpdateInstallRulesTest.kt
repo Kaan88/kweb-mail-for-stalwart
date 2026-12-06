@@ -56,4 +56,13 @@ class UpdateInstallRulesTest {
         assertNull(UpdateInstallRules.percent(5, null))
         assertNull(UpdateInstallRules.percent(5, 0))
     }
+
+    @Test fun aFileOfARunningDownloadIsInUseWithItsPartFile() {
+        val busy = listOf("kweb-mail-0.3.2.apk")
+        assertTrue(UpdateInstallRules.inUse("kweb-mail-0.3.2.apk", busy))
+        assertTrue(UpdateInstallRules.inUse("kweb-mail-0.3.2.apk.part", busy))
+        assertFalse(UpdateInstallRules.inUse("kweb-mail-0.3.3.apk.part", busy))
+        assertFalse(UpdateInstallRules.inUse("kweb-mail-0.3.2.apkx", busy))
+        assertFalse(UpdateInstallRules.inUse("kweb-mail-0.3.2.apk", emptyList()))
+    }
 }

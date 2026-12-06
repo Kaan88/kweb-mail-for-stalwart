@@ -26,6 +26,9 @@ import androidx.work.WorkerParameters
 import java.io.File
 import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ovh.kweb.mail.BuildConfig
 import ovh.kweb.mail.R
@@ -71,6 +74,12 @@ object UpdateInstallRules {
     /** The automatic download: switched on, the weekly check is on, and the network is unmetered. */
     fun mayDownloadNow(auto: Boolean, unmetered: Boolean): Boolean = auto && unmetered
 
+    /**
+     * Whether [name] (a file in the updates folder) belongs to a download that is running: the file itself or its
+     * `.part`. Neither the start-up sweep nor another download may delete it.
+     */
+    fun inUse(name: String, busy: Collection<String>): Boolean = busy.any { name == it || name.startsWith("$it.") }
+
     /** Percent for the progress line; `null` when the total is not known. */
     fun percent(done: Long, total: Long?): Int? = total?.takeIf { it > 0 }?.let { ((done * 100) / it).toInt().coerceIn(0, 100) }
 }
@@ -80,6 +89,18 @@ object UpdateFiles {
     fun dir(context: Context): File = File(context.cacheDir, "updates")
 
     fun file(context: Context, version: String): File = File(dir(context), UpdateInstallRules.fileName(version))
+
+    /** The files of the downloads running in this process; one download of a version at a time. */
+    private val busy = HashSet<String>()
+
+    /** Takes the file of [version] for a download; `false` when another download of it is running. */
+    fun claim(version: String): Boolean = synchronized(busy) { busy.add(UpdateInstallRules.fileName(version)) }
+
+    fun release(version: String) {
+        synchronized(busy) { busy.remove(UpdateInstallRules.fileName(version)) }
+    }
+
+    private fun inUse(f: File): Boolean = synchronized(busy) { UpdateInstallRules.inUse(f.name, busy) }
 
     private fun sha256(bytes: ByteArray): String = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
 
@@ -118,6 +139,7 @@ object UpdateFiles {
             return
         }
         for (f in dir(context).listFiles().orEmpty()) {
+            if (inUse(f)) continue
             val code = if (f.name.endsWith(".apk")) {
                 try {
                     context.packageManager.getPackageArchiveInfo(f.path, 0)?.longVersionCode
@@ -133,7 +155,7 @@ object UpdateFiles {
 
     /** Removes everything except [keep]. */
     fun clearOthers(context: Context, keep: File?) {
-        for (f in dir(context).listFiles().orEmpty()) if (f != keep) f.delete()
+        for (f in dir(context).listFiles().orEmpty()) if (f != keep && !inUse(f)) f.delete()
     }
 }
 
@@ -159,10 +181,23 @@ object UpdateDownloader {
         data class Refused(val why: UpdateInstallRules.Refusal) : Outcome()
 
         data class Failed(val message: String?) : Outcome()
+
+        /** Another download of this version is running in this process. */
+        data object Busy : Outcome()
     }
 
     fun download(context: Context, version: String, url: String, size: Long, sha: String, cancel: DownloadCancel, onProgress: (Long, Long?) -> Unit): Outcome {
         if (!UpdateInstallRules.safeVersion(version) || url.isEmpty()) return Outcome.Failed(null)
+        // The About screen and the background worker share one folder: only one of them downloads a version at a time.
+        if (!UpdateFiles.claim(version)) return Outcome.Busy
+        try {
+            return downloadClaimed(context, version, url, size, sha, cancel, onProgress)
+        } finally {
+            UpdateFiles.release(version)
+        }
+    }
+
+    private fun downloadClaimed(context: Context, version: String, url: String, size: Long, sha: String, cancel: DownloadCancel, onProgress: (Long, Long?) -> Unit): Outcome {
         val dir = UpdateFiles.dir(context).also { it.mkdirs() }
         val target = UpdateFiles.file(context, version)
         // A file already here that passes the check is the answer; anything else here is from another version.
@@ -195,7 +230,7 @@ object UpdateDownloader {
                 target.delete()
                 Outcome.Refused(refusal)
             } else {
-                dir.listFiles()?.forEach { if (it != target) it.delete() }
+                UpdateFiles.clearOthers(context, target)
                 Outcome.Done(target)
             }
         } catch (e: uniffi.kweb_core.Exception) {
@@ -253,27 +288,55 @@ class UpdateDownloadWorker(context: Context, params: WorkerParameters) : Corouti
         val prefs = UiPrefs(applicationContext)
         // The release moved on since this was queued: the newer one has its own request.
         if (version.isEmpty() || version != prefs.updateLatest || !prefs.updateNewer) return@withContext Result.success()
-        val outcome = UpdateDownloader.download(
-            applicationContext,
-            version,
-            prefs.updateApkUrl,
-            prefs.updateApkSize,
-            prefs.updateApkSha,
-            DownloadCancel(),
-        ) { _, _ -> }
+        if (!BuildConfig.UPDATER) return@withContext Result.success()
+        // Nobody else holds this token: when the work is stopped, the watcher below ends the transfer.
+        val token = DownloadCancel()
+        val outcome = coroutineScope {
+            val watcher = launch {
+                try {
+                    awaitCancellation()
+                } finally {
+                    token.cancel()
+                }
+            }
+            try {
+                UpdateDownloader.download(applicationContext, version, prefs.updateApkUrl, prefs.updateApkSize, prefs.updateApkSha, token) { _, _ -> }
+            } finally {
+                watcher.cancel()
+            }
+        }
         when (outcome) {
             is UpdateDownloader.Outcome.Done -> {
                 UpdateNotices.ready(applicationContext, version)
                 Result.success()
             }
-            is UpdateDownloader.Outcome.Failed -> if (runAttemptCount < 3) Result.retry() else Result.success()
-            else -> Result.success()
+            is UpdateDownloader.Outcome.Failed -> if (runAttemptCount < 3) {
+                Result.retry()
+            } else {
+                // The user is told on the release page instead; the next weekly check tries again.
+                UpdateChecker.announceRemembered(applicationContext)
+                Result.success()
+            }
+            is UpdateDownloader.Outcome.Refused -> {
+                // Not fetched again for this version; the release page is announced instead.
+                prefs.updateRefused = version
+                UpdateChecker.announceRemembered(applicationContext)
+                Result.success()
+            }
+            UpdateDownloader.Outcome.Cancelled -> Result.success()
+            // The other download delivers the file and the notice; this one only waits its turn.
+            UpdateDownloader.Outcome.Busy -> Result.retry()
         }
     }
 
     companion object {
         const val VERSION = "version"
         private const val UNIQUE = "kweb.update.download"
+
+        /** Ends a queued or running download (the F-Droid build has none). */
+        fun cancel(context: Context) {
+            WorkManager.getInstance(context).cancelUniqueWork(UNIQUE)
+        }
 
         /** Queues the download; [anyNetwork] is the user's own request over a metered network. */
         fun enqueue(context: Context, version: String, anyNetwork: Boolean) {
@@ -367,6 +430,8 @@ class UpdateInstallActivity : Activity() {
     private var notesSeen = false
     private var receiver: BroadcastReceiver? = null
     private var dialog: AlertDialog? = null
+    private var statusSeen = false
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -381,7 +446,28 @@ class UpdateInstallActivity : Activity() {
             waitingForSetting = savedInstanceState.getBoolean(STATE_SETTING, false)
             notesSeen = savedInstanceState.getBoolean(STATE_NOTES, notesSeen)
         }
-        if (sessionId == -1) proceed()
+        when {
+            sessionId != -1 -> {
+                // Recreated after the commit: the status receiver is gone with the old instance. Listen again, or leave when the session is over.
+                val info = packageManager.packageInstaller.getSessionInfo(sessionId)
+                when {
+                    info == null -> finish()
+                    !info.isCommitted -> {
+                        // Died between creating and committing: nothing was handed to the system; start over.
+                        try { packageManager.packageInstaller.abandonSession(sessionId) } catch (_: Exception) {}
+                        sessionId = -1
+                        if (!waitingForSetting) proceed()
+                    }
+                    else -> {
+                        listen()
+                        awaitStatus()
+                    }
+                }
+            }
+            // Back from the system's setting screen: onResume goes on, so it is not done twice.
+            waitingForSetting -> Unit
+            else -> proceed()
+        }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -401,6 +487,7 @@ class UpdateInstallActivity : Activity() {
     }
 
     private fun proceed() {
+        if (sessionId != -1) return
         val file = UpdateFiles.file(this, version)
         if (!file.isFile) {
             finish()
@@ -479,6 +566,7 @@ class UpdateInstallActivity : Activity() {
         if (receiver != null) return
         receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
+                statusSeen = true
                 when (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
                     PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                         // The system's own prompt: the user's tap there is the only way on.
@@ -495,6 +583,12 @@ class UpdateInstallActivity : Activity() {
         ContextCompat.registerReceiver(this, receiver, IntentFilter(ACTION_STATUS), ContextCompat.RECEIVER_NOT_EXPORTED)
     }
 
+    /** After a recreation the first status may already have gone by: with none in 30 s the screen closes with the failure text. */
+    private fun awaitStatus() {
+        statusSeen = false
+        handler.postDelayed({ if (!statusSeen && !isFinishing) say(getString(R.string.update_install_failed)) }, STATUS_WAIT_MILLIS)
+    }
+
     private fun say(text: String) {
         dialog = AlertDialog.Builder(this)
             .setMessage(text)
@@ -504,6 +598,7 @@ class UpdateInstallActivity : Activity() {
     }
 
     override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
         receiver?.let { try { unregisterReceiver(it) } catch (_: Exception) {} }
         dialog?.dismiss()
         super.onDestroy()
@@ -512,6 +607,7 @@ class UpdateInstallActivity : Activity() {
     companion object {
         const val EXTRA_VERSION = "version"
         const val EXTRA_NOTES_SEEN = "notes_seen"
+        private const val STATUS_WAIT_MILLIS = 30_000L
         private const val STATE_NOTES = "notes"
         private const val STATE_SESSION = "session"
         private const val STATE_SETTING = "setting"
