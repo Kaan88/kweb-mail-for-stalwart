@@ -196,8 +196,11 @@ pub(crate) async fn threading_of(
 
 /// How a send that was started but not seen through ended.
 pub(super) enum Settled {
-    /// The server has sent it.
-    Sent,
+    /// The server has sent it, to all but these recipients.
+    Sent(Vec<Refused>),
+    /// The server took the submission and refused every recipient (these records): nothing
+    /// was sent.
+    Refused(Vec<SubmissionInfo>),
     /// The server holds it back and will send it.
     Held,
     /// The submission was cancelled (here earlier, or on another device): the message is not
@@ -213,8 +216,12 @@ pub(super) enum Settled {
 pub(super) enum Standing {
     /// One is pending (the first of them).
     Held(SubmissionInfo),
-    /// One has left.
-    Left,
+    /// One has left, to all but these recipients.
+    Left(Vec<Refused>),
+    /// None is pending or has left, and these `final` ones had every recipient refused: the
+    /// message was not sent (a record left from an earlier try counts the same: it never sent
+    /// anything either).
+    Refused(Vec<SubmissionInfo>),
     /// There are some, all cancelled.
     Cancelled,
     /// There are none.
@@ -222,11 +229,14 @@ pub(super) enum Standing {
 }
 
 pub(super) fn standing(submissions: &[SubmissionInfo]) -> Standing {
-    if submissions.iter().any(|s| s.undo == Undo::Final) {
-        return Standing::Left;
+    let (refused, left): (Vec<&SubmissionInfo>, Vec<&SubmissionInfo>) =
+        submissions.iter().filter(|s| s.undo == Undo::Final).partition(|s| s.delivery.none_accepted());
+    if let Some(left) = left.first() {
+        return Standing::Left(left.delivery.refused.clone());
     }
     match submissions.iter().find(|s| s.undo == Undo::Pending) {
         Some(held) => Standing::Held(held.clone()),
+        None if !refused.is_empty() => Standing::Refused(refused.into_iter().cloned().collect()),
         None if submissions.is_empty() => Standing::None,
         None => Standing::Cancelled,
     }
@@ -240,8 +250,10 @@ pub(super) async fn settle(conn: &Connection, row: &DraftRow) -> Result<Settled>
     let Some(copy) = &row.draft.server_id else { return Ok(Settled::Lost) };
     let standing = standing(&conn.submissions_of(copy).await?);
     match standing {
-        Standing::Left => return Ok(Settled::Sent),
+        Standing::Left(refused) => return Ok(Settled::Sent(refused)),
         Standing::Held(_) => return Ok(Settled::Held),
+        // Whatever the copy looks like (the server moved it to Sent): it was not sent.
+        Standing::Refused(records) => return Ok(Settled::Refused(records)),
         _ => {}
     }
     Ok(match (conn.copy_state(copy).await?, standing) {
@@ -252,7 +264,7 @@ pub(super) async fn settle(conn: &Connection, row: &DraftRow) -> Result<Settled>
         (CopyState::Draft, Standing::Cancelled) => Settled::Cancelled,
         (CopyState::Draft, _) => Settled::NotSent,
         (CopyState::Sent, Standing::Cancelled) => Settled::Cancelled,
-        (CopyState::Sent, _) => Settled::Sent,
+        (CopyState::Sent, _) => Settled::Sent(Vec::new()),
     })
 }
 
@@ -265,8 +277,9 @@ async fn cancel_held(conn: &Connection, copy: &str) -> Result<bool> {
             Err(Error::Invalid { .. }) => Ok(false),
             Err(e) => Err(e),
         },
-        Standing::Left => Ok(false),
-        Standing::Cancelled | Standing::None => Ok(true),
+        Standing::Left(_) => Ok(false),
+        // Never sent: the copy can go.
+        Standing::Refused(_) | Standing::Cancelled | Standing::None => Ok(true),
     }
 }
 
@@ -336,6 +349,13 @@ pub(super) async fn send_one(
             return match settle(conn, &row).await? {
                 Settled::Held => Ok(()),
                 Settled::Cancelled => put_back(conn, store, account_id, &row, drafts_id, changed).await,
+                Settled::Refused(records) => {
+                    refused_back(conn, store, account_id, &row, drafts_id, &records, changed).await.map(drop)
+                }
+                Settled::Sent(refused) => {
+                    note_copy_refused(store, account_id, &row, &refused);
+                    accepted(conn, store, account_id, &row, changed).await
+                }
                 // Gone or sent or not a draft any more: it was handed over, and a message the
                 // server may still be sending is not sent again.
                 _ => accepted(conn, store, account_id, &row, changed).await,
@@ -355,7 +375,13 @@ pub(super) async fn send_one(
     }
     if row.state == DraftState::Submitting {
         match settle(conn, &row).await? {
-            Settled::Sent => return accepted(conn, store, account_id, &row, changed).await,
+            Settled::Sent(refused) => {
+                note_copy_refused(store, account_id, &row, &refused);
+                return accepted(conn, store, account_id, &row, changed).await;
+            }
+            Settled::Refused(records) => {
+                return refused_back(conn, store, account_id, &row, drafts_id, &records, changed).await.map(drop)
+            }
             Settled::Held => return store.draft_held(account_id, &row.draft.id),
             Settled::Cancelled => return put_back(conn, store, account_id, &row, drafts_id, changed).await,
             Settled::NotSent => {}
@@ -401,7 +427,7 @@ pub(super) async fn send_one(
         },
         None => None,
     };
-    let protect = store.unsettled_copy_ids(account_id)?;
+    let protect = super::later::protected_copies(store, account_id)?;
     match conn.submit_with(&row.draft.identity_id, copy, drafts_id, sent, held.as_ref(), &protect).await {
         // Held by the server: the row stays until its time, for the undo.
         Ok(submitted) if hold.is_some() => {
@@ -411,8 +437,11 @@ pub(super) async fn send_one(
         Ok(submitted) => {
             note_refused(store, account_id, copy, &submitted.refused);
             let result = accepted(conn, store, account_id, &row, changed).await;
-            // Nothing can take it back any more: the server keeps no record of it.
-            let _ = conn.destroy_submissions(&[submitted.id]).await;
+            // Nothing can take it back any more: the server keeps no record of it. Unless the
+            // row could not be let go: then the record is how the next pass knows it was sent.
+            if result.is_ok() {
+                let _ = conn.destroy_submissions(&[submitted.id]).await;
+            }
             result
         }
         Err(Error::Invalid { msg }) => refused(store, account_id, &row, &msg, changed),
@@ -432,7 +461,14 @@ async fn settle_scheduled(
     changed: &mut bool,
 ) -> Result<()> {
     match settle(conn, row).await? {
-        Settled::Sent | Settled::Held => accepted(conn, store, account_id, row, changed).await,
+        Settled::Sent(refused) => {
+            note_copy_refused(store, account_id, row, &refused);
+            accepted(conn, store, account_id, row, changed).await
+        }
+        Settled::Held => accepted(conn, store, account_id, row, changed).await,
+        Settled::Refused(records) => {
+            refused_back(conn, store, account_id, row, drafts_id, &records, changed).await.map(drop)
+        }
         Settled::Cancelled => put_back(conn, store, account_id, row, drafts_id, changed).await,
         Settled::NotSent => {
             store.draft_revert(account_id, &row.draft.id)?;
@@ -493,6 +529,46 @@ pub(super) fn note_refused(store: &Store, account_id: &str, email_id: &str, refu
     let list: Vec<serde_json::Value> =
         refused.iter().map(|r| serde_json::json!({ "address": r.address, "reply": r.reply })).collect();
     let _ = store.kv_set(account_id, &format!("{REFUSED_NOTE}{email_id}"), &serde_json::Value::Array(list).to_string());
+}
+
+/// [`note_refused`] for the copy of a row, when it has one.
+fn note_copy_refused(store: &Store, account_id: &str, row: &DraftRow, refused: &[Refused]) {
+    if let Some(copy) = &row.draft.server_id {
+        note_refused(store, account_id, copy, refused);
+    }
+}
+
+/// A submission the server took and whose every recipient it refused, found by a pass (the answer
+/// to the send was lost, or it was held): nothing was sent. The message is put back in Drafts,
+/// the draft gets the server's reason, and the useless records go (after the row is a draft, so
+/// one left behind only ever says "not sent"). Returns the reason.
+pub(super) async fn refused_back(
+    conn: &Connection,
+    store: &Store,
+    account_id: &str,
+    row: &DraftRow,
+    drafts_id: &str,
+    records: &[SubmissionInfo],
+    changed: &mut bool,
+) -> Result<String> {
+    let mut gone = false;
+    if let Some(copy) = &row.draft.server_id {
+        match conn.restore_draft(copy, drafts_id).await {
+            Ok(()) => {}
+            // The copy is gone: the text is here, and the next save makes a new one.
+            Err(Error::Invalid { .. }) => gone = true,
+            // The row stays as it is and the next pass tries again.
+            Err(e) => return Err(e),
+        }
+    }
+    let why = records.first().map(|r| r.delivery.reason()).unwrap_or_default();
+    refused(store, account_id, row, &why, changed)?;
+    if gone {
+        store.draft_copy_lost(account_id, &row.draft.id)?;
+    }
+    let ids: Vec<String> = records.iter().map(|r| r.id.clone()).collect();
+    let _ = conn.destroy_submissions(&ids).await;
+    Ok(why)
 }
 
 pub(super) fn refused(store: &Store, account_id: &str, row: &DraftRow, why: &str, changed: &mut bool) -> Result<()> {

@@ -72,6 +72,9 @@ pub struct SubmissionInfo {
     pub undo: Undo,
     /// When it is or was released, Unix seconds.
     pub send_at: i64,
+    /// What the server did with the recipients: a `final` record none of whose recipients was
+    /// accepted is a message that was not sent.
+    pub delivery: Delivery,
 }
 
 /// A recipient the server refused while it took a message (RCPT TO), with its own reply.
@@ -146,7 +149,7 @@ pub struct IdentityFull {
     pub may_delete: bool,
 }
 
-const SUBMISSION_PROPERTIES: [&str; 5] = ["emailId", "identityId", "undoStatus", "sendAt", "id"];
+const SUBMISSION_PROPERTIES: [&str; 6] = ["emailId", "identityId", "undoStatus", "sendAt", "id", "deliveryStatus"];
 
 impl Connection {
     /// The submissions that match `filter`, with their state. A message that was submitted
@@ -201,39 +204,37 @@ impl Connection {
         self.destroy_submissions(&finished).await
     }
 
-    /// Removes finished records (sent or cancelled, never a pending one) to make room under the
-    /// server's `maxSubmissions`, except those of the messages in `protect` (copies of messages
-    /// the app is still settling: the record is the proof that one was sent). Takes at most 200
-    /// at a time. Returns how many were removed.
+    /// Removes `final` records (never a pending or a cancelled one) to make room under the
+    /// server's `maxSubmissions`, oldest first, except those of the messages in `protect` (copies
+    /// of messages the app is still settling: the record is the proof that one was sent). Takes at
+    /// most 200 at a time. Returns how many were removed.
     pub async fn prune_submissions(&self, protect: &[String]) -> Result<usize> {
         let account = self.account_for(SUBMISSION_CAPABILITY);
-        let mut calls = Vec::new();
-        for status in ["final", "canceled"] {
-            let at = calls.len();
-            calls.push((
+        // Only `final` ones: a cancelled record is what stops an undone message from being sent
+        // again, and a pending one is a message still to leave.
+        let calls = [
+            (
                 "EmailSubmission/query",
-                json!({ "accountId": account, "filter": { "undoStatus": status }, "limit": 200 }),
-            ));
-            calls.push((
+                json!({ "accountId": account, "filter": { "undoStatus": "final" }, "limit": 200 }),
+            ),
+            (
                 "EmailSubmission/get",
                 json!({
                     "accountId": account,
-                    "#ids": { "resultOf": format!("c{at}"), "name": "EmailSubmission/query", "path": "/ids" },
-                    "properties": ["emailId"],
+                    "#ids": { "resultOf": "c0", "name": "EmailSubmission/query", "path": "/ids" },
+                    "properties": ["id", "emailId", "undoStatus", "sendAt"],
                 }),
-            ));
-        }
+            ),
+        ];
         let responses = self.call(&[MAIL_CAPABILITY, SUBMISSION_CAPABILITY], &calls).await?;
-        let mut ids: Vec<String> = Vec::new();
-        for (_, get) in responses.iter().filter(|(name, _)| name == "EmailSubmission/get") {
-            for record in get["list"].as_array().into_iter().flatten() {
-                let (Some(id), Some(email)) = (record["id"].as_str(), record["emailId"].as_str()) else { continue };
-                if !protect.iter().any(|p| p == email) {
-                    ids.push(id.to_string());
-                }
-            }
-        }
-        ids.truncate(200);
+        let mut found: Vec<(i64, String)> = submissions_from(response(&responses, "EmailSubmission/get")?)
+            .into_iter()
+            .filter(|s| s.undo == Undo::Final && !s.email_id.is_empty() && !protect.contains(&s.email_id))
+            .map(|s| (s.send_at, s.id))
+            .collect();
+        // The server cannot sort by time: the oldest go first.
+        found.sort();
+        let ids: Vec<String> = found.into_iter().take(200).map(|(_, id)| id).collect();
         self.destroy_submissions(&ids).await?;
         Ok(ids.len())
     }
@@ -395,6 +396,7 @@ fn submissions_from(get: &Value) -> Vec<SubmissionInfo> {
             identity_id: text(&s["identityId"]),
             undo,
             send_at,
+            delivery: Delivery::from_status(&s["deliveryStatus"]),
         })
     };
     get["list"].as_array().into_iter().flatten().filter_map(one).collect()

@@ -9,7 +9,9 @@
 
 use std::collections::HashSet;
 
-use super::flush::{accepted, held_for, make_copy, note_refused, put_back, refused, send_one, standing, Standing};
+use super::flush::{
+    accepted, held_for, make_copy, note_refused, put_back, refused, refused_back, send_one, standing, Standing,
+};
 use crate::{
     jmap::{is_unauthorized, Connection, CopyState, Hold, Undo},
     model::{Draft, ScheduledSend},
@@ -77,9 +79,14 @@ pub async fn take_back(conn: &Connection, store: &Store, account_id: &str, draft
             }
             Err(e) => return Err(e),
         },
-        Standing::Left => {
+        Standing::Left(_) => {
             accepted(conn, store, account_id, &row, &mut changed).await?;
             return Err(too_late());
+        }
+        // It was never sent (every recipient refused): the draft is the user's again, with why.
+        Standing::Refused(records) => {
+            refused_back(conn, store, account_id, &row, &drafts.id, &records, &mut changed).await?;
+            return store.draft_get(account_id, draft_id)?.map(|r| r.draft).ok_or_else(too_late);
         }
         // Cancelled already (here, or on another device): only the putting back is left.
         Standing::Cancelled => {}
@@ -160,7 +167,7 @@ pub async fn schedule(
     };
     let sent = store.mailbox_by_role(account_id, "sent")?;
     let sent = sent.as_ref().map(|m| m.id.as_str());
-    let protect = store.unsettled_copy_ids(account_id)?;
+    let protect = protected_copies(store, account_id)?;
     match conn.submit_with(&row.draft.identity_id, &copy, &drafts.id, sent, Some(&held), &protect).await {
         Ok(submitted) => {
             note_refused(store, account_id, &copy, &submitted.refused);
@@ -210,9 +217,20 @@ async fn confirm(
 ) -> Result<ScheduledSend> {
     let Some(copy) = &row.draft.server_id else { return Err(Error::temporary("no copy was made")) };
     let submissions = conn.submissions_of(copy).await?;
-    if let Some(held) = submissions.iter().find(|s| s.undo != Undo::Canceled) {
-        accepted(conn, store, account_id, row, &mut false).await?;
-        return Ok(scheduled(row, &held.id, if held.send_at > 0 { held.send_at } else { send_at }));
+    match standing(&submissions) {
+        // Every recipient was refused: nothing was sent, and the draft comes back with the reason.
+        Standing::Refused(records) => {
+            let why = refused_back(conn, store, account_id, row, drafts_id, &records, &mut false).await?;
+            return Err(Error::invalid(why));
+        }
+        Standing::Held(_) | Standing::Left(_) => {
+            let held = submissions.iter().find(|s| s.undo != Undo::Canceled && !s.delivery.none_accepted());
+            if let Some(held) = held {
+                accepted(conn, store, account_id, row, &mut false).await?;
+                return Ok(scheduled(row, &held.id, if held.send_at > 0 { held.send_at } else { send_at }));
+            }
+        }
+        Standing::Cancelled | Standing::None => {}
     }
     let nothing = || Error::temporary("the server did not hold the message: it is a draft again");
     match conn.copy_state(copy).await? {
@@ -259,6 +277,17 @@ pub async fn scheduled_list(conn: &Connection, store: &Store, account_id: &str) 
 /// message may still have to be put back in Drafts: the cancel and the putting back are two
 /// requests, and the message sits in Sent Items, looking sent, until the second is done.
 const RESTORE_OWED: &str = "restore_owed:";
+
+/// The server copies whose submission records must not be pruned to make room: the messages
+/// whose send is not settled here, and the ones a note says may still have to be put back (their
+/// cancelled record is how the pass knows).
+pub(super) fn protected_copies(store: &Store, account_id: &str) -> Result<Vec<String>> {
+    let mut ids = store.unsettled_copy_ids(account_id)?;
+    for key in store.kv_keys_with_prefix(account_id, RESTORE_OWED)? {
+        ids.push(key[RESTORE_OWED.len()..].to_string());
+    }
+    Ok(ids)
+}
 
 /// Finishes what `cancel_scheduled` left half done, for the notes it keeps: a message whose
 /// submission is all cancelled and which is not a draft is put back in Drafts. A note about a

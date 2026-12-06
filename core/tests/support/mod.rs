@@ -128,6 +128,8 @@ struct Shared {
     lose_submission_answer: AtomicBool,
     /// How many more requests that ask `EmailSubmission/query` are answered with a 500, unexecuted.
     fail_submission_queries: AtomicUsize,
+    /// How many more read-backs of one submission's `deliveryStatus` are answered with a 500.
+    fail_delivery_reads: AtomicUsize,
     /// The well-known URL answers with a redirect to the session, as Stalwart does.
     redirect_session: AtomicBool,
     down: AtomicBool,
@@ -188,6 +190,7 @@ impl MockServer {
             download_unsized: AtomicBool::new(false),
             lose_submission_answer: AtomicBool::new(false),
             fail_submission_queries: AtomicUsize::new(0),
+            fail_delivery_reads: AtomicUsize::new(0),
             redirect_session: AtomicBool::new(false),
             down: AtomicBool::new(false),
             counts: Mutex::new(HashMap::new()),
@@ -720,6 +723,54 @@ impl MockServer {
     /// client cannot ask what became of a submission.
     pub fn fail_next_submission_queries(&self, n: usize) {
         self.shared.fail_submission_queries.store(n, Ordering::SeqCst);
+    }
+
+    /// The next `n` read-backs of what a submission did with its recipients (`deliveryStatus` of
+    /// one record, asked on its own) fail with a 500: the submission itself was made.
+    pub fn fail_next_delivery_reads(&self, n: usize) {
+        self.shared.fail_delivery_reads.store(n, Ordering::SeqCst);
+    }
+
+    /// Every submission record the server holds (destroyed ones are gone).
+    pub fn all_submission_records(&self) -> Vec<Submission> {
+        self.shared.mail().submissions.iter().filter(|s| !s.destroyed).cloned().collect()
+    }
+
+    /// A `final` record of `email_id` whose every recipient was refused, as an earlier try whose
+    /// record could not be destroyed leaves it. Nothing was sent.
+    pub fn add_refused_record(&self, email_id: &str, address: &str, reply: &str) {
+        let mut mail = self.shared.mail();
+        let id = format!("old{}", mail.submissions.len());
+        mail.submissions.push(Submission {
+            id,
+            identity_id: "i1".into(),
+            email_id: email_id.to_string(),
+            recipients: vec![address.to_string()],
+            hold: None,
+            release_at_ms: 0,
+            cancelled: false,
+            destroyed: false,
+            refused: vec![(address.to_string(), reply.to_string())],
+        });
+    }
+
+    /// Records of messages that were cancelled (held back, then taken back).
+    pub fn fill_cancelled_submission_records(&self, emails: &[&str]) {
+        let mut mail = self.shared.mail();
+        for email in emails {
+            let id = format!("old{}", mail.submissions.len());
+            mail.submissions.push(Submission {
+                id,
+                identity_id: "i1".into(),
+                email_id: email.to_string(),
+                recipients: vec!["far@example.test".into()],
+                hold: None,
+                release_at_ms: state::now_ms() + 3_600_000,
+                cancelled: true,
+                destroyed: false,
+                refused: Vec::new(),
+            });
+        }
     }
 
     /// Another client cancels everything held back (it does not put the messages back).
@@ -1715,6 +1766,12 @@ async fn jmap(State(s): State<Arc<Shared>>, headers: HeaderMap, body: Bytes) -> 
 
     if calls.iter().any(|c| c[0] == "EmailSubmission/query")
         && s.fail_submission_queries.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok()
+    {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    let reads_delivery = |c: &Value| c[0] == "EmailSubmission/get" && c[1]["properties"] == json!(["deliveryStatus"]);
+    if calls.iter().any(reads_delivery)
+        && s.fail_delivery_reads.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok()
     {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }

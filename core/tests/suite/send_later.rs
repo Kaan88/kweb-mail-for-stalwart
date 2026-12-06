@@ -119,6 +119,26 @@ fn message(e: &Error) -> String {
 // ---- schedule_send ----------------------------------------------------------------------------
 
 #[test]
+fn making_room_prunes_only_old_final_records_never_cancelled_nor_owed_ones() {
+    let rig = Rig::synced();
+    rig.server.set_submission_limit(Some(3));
+    // Two records of messages that left (gone0, gone1) and one cancelled.
+    rig.server.fill_submission_records(2);
+    rig.server.fill_cancelled_submission_records(&["undone"]);
+    // gone0 may still have to be put back (a note of a cancel cut short).
+    rig.store().kv_set(&rig.account_id(), "restore_owed:gone0", "s").unwrap();
+    // The pass's look at the note fails, so the note is still there when room is made.
+    rig.server.fail_next_submission_queries(1);
+    rig.core.send(rig.note("Needs room"), 0).unwrap();
+    rig.sync();
+    assert!(rig.core.pending_sends().unwrap().is_empty(), "sent");
+    let left: Vec<String> = rig.server.all_submission_records().into_iter().map(|s| s.email_id).collect();
+    assert!(left.contains(&"gone0".to_string()), "the owed one stays: {left:?}");
+    assert!(left.contains(&"undone".to_string()), "the cancelled one stays: {left:?}");
+    assert!(!left.contains(&"gone1".to_string()), "a plain final one goes: {left:?}");
+}
+
+#[test]
 fn a_scheduled_message_is_held_by_the_server_and_the_local_row_is_gone() {
     let rig = Rig::synced();
     let at = now() + 3600;
