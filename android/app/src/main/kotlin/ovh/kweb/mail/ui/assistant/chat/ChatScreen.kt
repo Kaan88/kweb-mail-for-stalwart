@@ -1,9 +1,11 @@
 package ovh.kweb.mail.ui.assistant.chat
 
+import androidx.compose.foundation.gestures.stopScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -17,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
@@ -25,6 +28,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
+import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -35,11 +39,14 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalResources
@@ -49,6 +56,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.launch
 import ovh.kweb.mail.R
 import ovh.kweb.mail.ui.assistant.AssistantRules.ChatGate
 import ovh.kweb.mail.ui.calendar.NoticeBar
@@ -82,6 +90,8 @@ fun ChatScreen(
     var menuOpen by remember { mutableStateOf(false) }
     var earlierOpen by rememberSaveable { mutableStateOf(false) }
     val history by vm.history.collectAsStateWithLifecycle()
+    var promptsOpen by rememberSaveable { mutableStateOf(false) }
+    val prompts by vm.prompts.collectAsStateWithLifecycle()
     // The explanation before automatic changes go on: "" from the menu, the card's id from "Accept, and accept the rest".
     var explaining by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -101,11 +111,46 @@ fun ChatScreen(
         }
     }
 
-    // Follow what is being written: the end of the list stays in view while an answer arrives and when it is complete.
+    // Follow what is being written while the user is at the end of the list; a user who scrolled up to read is left
+    // alone and is offered "Jump to latest" instead (ChatRules).
     val items = state.items
     val tail = (items.lastOrNull() as? ChatItem.Theirs)?.text?.length ?: 0
-    LaunchedEffect(items.size, tail) {
-        if (items.isNotEmpty()) listState.scrollToItem(items.size)
+    var following by rememberSaveable { mutableStateOf(true) }
+    // Our own scrolling to the end is not the user's: it must not count as leaving the end.
+    var followScrolling by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    // The row after the last one is the spacer below the list; scrolling to it shows the end of a long answer.
+    suspend fun toEnd() {
+        followScrolling = true
+        try {
+            listState.scrollToItem(items.size)
+        } finally {
+            followScrolling = false
+        }
+    }
+    LaunchedEffect(listState) {
+        snapshotFlow { Triple(listState.isScrollInProgress, !listState.canScrollForward, listState.lastScrolledBackward) }
+            .collect { (scrolling, atEnd, backward) ->
+                if (!followScrolling) following = ChatRules.followAfterScroll(scrolling, atEnd, backward, following)
+            }
+    }
+    // Another conversation (new chat, an earlier one) or a list that got shorter: back to the end.
+    var shown by remember { mutableStateOf(items.size) }
+    LaunchedEffect(vm.chatEpoch, items.size) {
+        if (items.size < shown || items.isEmpty()) following = true
+        shown = items.size
+    }
+    var seenEpoch by rememberSaveable { mutableStateOf(vm.chatEpoch) }
+    LaunchedEffect(vm.chatEpoch) {
+        if (seenEpoch != vm.chatEpoch) {
+            seenEpoch = vm.chatEpoch
+            following = true
+        }
+    }
+    // The keyboard changing the height of the list counts too: the end stays in view while following.
+    val viewportHeight = listState.layoutInfo.viewportSize.height
+    LaunchedEffect(items.size, tail, following, viewportHeight, vm.chatEpoch) {
+        if (items.isNotEmpty() && following) toEnd()
     }
 
     explaining?.let { from ->
@@ -120,6 +165,14 @@ fun ChatScreen(
                 }) { Text(stringResource(R.string.chat_auto_confirm)) }
             },
             dismissButton = { TextButton(onClick = { explaining = null }) { Text(stringResource(R.string.chat_auto_cancel)) } },
+        )
+    }
+
+    if (promptsOpen) {
+        PromptsSheet(
+            prompts = prompts,
+            onPick = { text -> promptsOpen = false; vm.pickPrompt(text) },
+            onDismiss = { promptsOpen = false },
         )
     }
 
@@ -254,6 +307,21 @@ fun ChatScreen(
                         item { Spacer(Modifier.height(1.dp)) }
                     }
                 }
+                val canScrollForward by remember { derivedStateOf { listState.canScrollForward } }
+                if (ChatRules.jumpOffered(following, canScrollForward, items.size) && !(gate == null && !state.settingsFailed)) {
+                    FilledTonalIconButton(
+                        onClick = {
+                            scope.launch {
+                                listState.stopScroll()
+                                following = true
+                                toEnd()
+                            }
+                        },
+                        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp).size(40.dp),
+                    ) {
+                        Icon(Icons.Filled.KeyboardArrowDown, contentDescription = stringResource(R.string.chat_jump_latest))
+                    }
+                }
             }
 
             state.notice?.let {
@@ -266,8 +334,9 @@ fun ChatScreen(
                 enabled = gate == ChatGate.READY,
                 running = state.running,
                 canSend = ChatRules.canSend(gate, state.running, vm.input),
-                onSend = vm::send,
+                onSend = { following = true; vm.send() },
                 onStop = vm::stop,
+                onPrompts = { vm.loadPrompts(); promptsOpen = true },
             )
         }
     }

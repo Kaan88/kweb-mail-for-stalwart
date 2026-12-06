@@ -185,6 +185,25 @@ fn one_chat_or_all_can_be_deleted_and_a_reset_removes_them() {
 }
 
 #[test]
+fn earlier_prompts_come_back_newest_first_and_go_with_the_chats() {
+    let rig = ready();
+    for (chat, text) in [("a", "one"), ("b", "two"), ("c", "three"), ("d", "one")] {
+        rig.core.ai_chat_new(chat.into()).unwrap();
+        rig.ai.answer(&["ok"]);
+        say(&rig, chat, text).unwrap();
+    }
+    assert_eq!(rig.core.ai_prompt_history().unwrap(), ["one", "three", "two"]);
+    rig.core.ai_chats_delete_all().unwrap();
+    assert!(rig.core.ai_prompt_history().unwrap().is_empty());
+    rig.core.ai_chat_new("e".into()).unwrap();
+    rig.ai.answer(&["ok"]);
+    say(&rig, "e", "again").unwrap();
+    assert_eq!(rig.core.ai_prompt_history().unwrap(), ["again"]);
+    rig.core.ai_reset_settings().unwrap();
+    assert!(rig.core.ai_prompt_history().unwrap().is_empty(), "the reset clears them");
+}
+
+#[test]
 fn a_failed_send_keeps_nothing() {
     let rig = ready();
     rig.core.ai_chat_new("c1".into()).unwrap();

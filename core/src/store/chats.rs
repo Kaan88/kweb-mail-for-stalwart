@@ -165,6 +165,34 @@ impl Store {
         })
     }
 
+    /// What the user typed in the kept chats of the account: the latest first (the most recently used
+    /// chat first, and in each the last message first), each text once (compared trimmed), at most
+    /// `limit`. Derived from the kept chats, so it goes wherever they go (deleting a chat, "Delete
+    /// earlier chats", the assistant reset, sign-out) and holds nothing the user did not type.
+    pub fn chat_prompts(&self, account_id: &str, limit: usize) -> Result<Vec<String>> {
+        self.read(|c| {
+            let mut stmt =
+                c.prepare("SELECT messages FROM ai_chats WHERE account_id = ?1 ORDER BY updated_at DESC, rowid DESC")?;
+            let mut rows = stmt.query([account_id])?;
+            let mut seen = std::collections::HashSet::new();
+            let mut out = Vec::new();
+            while let Some(row) = rows.next()? {
+                let json: String = row.get(0)?;
+                let messages: Vec<StoredMessage> = serde_json::from_str(&json).unwrap_or_default();
+                for m in messages.iter().rev().filter(|m| m.user) {
+                    let text = m.text.trim();
+                    if !text.is_empty() && seen.insert(text.to_string()) {
+                        out.push(text.to_string());
+                        if out.len() >= limit {
+                            return Ok(out);
+                        }
+                    }
+                }
+            }
+            Ok(out)
+        })
+    }
+
     /// Removes one kept chat; whether there was one.
     pub fn chat_delete(&self, account_id: &str, id: &str) -> Result<bool> {
         self.write(|c| Ok(c.execute("DELETE FROM ai_chats WHERE account_id = ?1 AND id = ?2", [account_id, id])? > 0))
@@ -225,6 +253,25 @@ mod tests {
         assert!(!s.chat_delete("a", &list[0].id).unwrap());
         assert_eq!(s.chat_delete_all("a").unwrap(), MOST_CHATS - 1);
         assert!(s.chat_list("a").unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_prompts_are_what_the_user_typed_newest_first_each_once_and_go_with_the_chats() {
+        let s = store();
+        put(&s, "c1", 10, "first", "a");
+        put(&s, "c1", 11, "  second  ", "b");
+        put(&s, "c2", 20, "third", "c");
+        put(&s, "c2", 21, "first", "d");
+        assert_eq!(s.chat_prompts("a", 10).unwrap(), ["first", "third", "second"]);
+        assert_eq!(s.chat_prompts("a", 2).unwrap(), ["first", "third"]);
+        assert!(s.chat_prompts("b", 10).unwrap().is_empty(), "not shared between accounts");
+        s.chat_delete("a", "c2").unwrap();
+        assert_eq!(s.chat_prompts("a", 10).unwrap(), ["second", "first"]);
+        s.chat_delete_all("a").unwrap();
+        assert!(s.chat_prompts("a", 10).unwrap().is_empty());
+        put(&s, "c3", 30, "again", "x");
+        s.delete_account("a").unwrap();
+        assert!(s.chat_prompts("a", 10).unwrap().is_empty());
     }
 
     #[test]

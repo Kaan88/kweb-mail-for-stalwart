@@ -34,7 +34,10 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -42,6 +45,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
@@ -383,22 +389,43 @@ private fun ClosedCard(card: ChatItem.Card, words: ChatWords, onApprove: () -> U
 
 /** The input at the bottom: a pill to type in and Send, which is Stop while an answer is being written. */
 @Composable
-internal fun InputPill(text: String, onText: (String) -> Unit, enabled: Boolean, running: Boolean, canSend: Boolean, onSend: () -> Unit, onStop: () -> Unit) {
+internal fun InputPill(
+    text: String,
+    onText: (String) -> Unit,
+    enabled: Boolean,
+    running: Boolean,
+    canSend: Boolean,
+    onSend: () -> Unit,
+    onStop: () -> Unit,
+    onPrompts: (() -> Unit)? = null,
+) {
     val colors = MaterialTheme.colorScheme
+    // The cursor goes to the end of text that came from outside (a picked earlier prompt, a message given back).
+    var field by remember { mutableStateOf(TextFieldValue(text, TextRange(text.length))) }
+    if (field.text != text) field = TextFieldValue(text, TextRange(text.length))
     Row(
         Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 8.dp),
         verticalAlignment = Alignment.Bottom,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         TextField(
-            value = text,
-            onValueChange = onText,
+            value = field,
+            onValueChange = { field = it; onText(it.text) },
             modifier = Modifier.weight(1f),
             enabled = enabled,
             placeholder = { Text(stringResource(R.string.chat_input)) },
             keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
             minLines = 1,
             maxLines = 6,
+            leadingIcon = if (onPrompts != null) {
+                {
+                    IconButton(onClick = onPrompts, enabled = enabled && !running) {
+                        Icon(painterResource(R.drawable.ic_history), contentDescription = stringResource(R.string.chat_prompts_open))
+                    }
+                }
+            } else {
+                null
+            },
             shape = RoundedCornerShape(Groups.OUTER_DP.dp),
             colors = TextFieldDefaults.colors(
                 focusedContainerColor = colors.surfaceContainerHigh,
