@@ -24,6 +24,7 @@ use crate::{
         json::J,
         model::{s, Rule},
         store::{rules_from_json, rules_to_json, Kind, View},
+        store::{AWAY_NOT_ENDED, FILTERS_NOT_BACK},
     },
     folders,
     jmap::local_unix,
@@ -36,6 +37,8 @@ use crate::{
 #[derive(Debug, Clone, PartialEq)]
 pub struct FilterRules {
     pub rules: Vec<Rule>,
+    /// The script has a part another tool wrote after the rules; what it does is not known.
+    pub external: bool,
     /// Why the chat cannot change them now (a sentence for the model), when it cannot.
     pub blocked: Option<&'static str>,
 }
@@ -83,7 +86,7 @@ const NO_LINKS: &str = "the away message the assistant suggests cannot hold link
      mailto); the user can add them in Settings";
 const NOT_A_FILTER_LABEL: &str =
     "a filter can only set a label whose id starts with $label: (list_labels says which); \
-     suggest one with create_label first";
+     create_label makes such a label when its name is only lower-case letters, digits, - and _";
 const AWAY_CHANGED: &str = "the away message changed since; change it in Settings";
 /// What the user reads when a filter write failed at the tap: nothing of the rule or the server.
 const NOT_SAVED: &str = "the filters could not be saved; the server did not accept this change";
@@ -124,7 +127,7 @@ pub fn filter_rules(view: &View) -> FilterRules {
     } else {
         None
     };
-    FilterRules { rules: view.rules.clone(), blocked }
+    FilterRules { rules: view.rules.clone(), external: !view.external.trim().is_empty(), blocked }
 }
 
 /// The sentence for a server that has no filters.
@@ -342,8 +345,9 @@ fn stops(rule: &Rule) -> bool {
 
 /// Whether changing or switching off the rule at `at` could let a later rule that is not safe act
 /// on more mail: the rule stops later rules, and one of them that is on is not safe.
-fn opens_later(rules: &[Rule], at: usize, folders: &[Mailbox]) -> bool {
-    stops(&rules[at]) && rules[at + 1..].iter().any(|r| r.enabled && !is_safe(r, folders))
+/// The part another tool wrote (after the rules) counts as such a rule: what it does is not known.
+fn opens_later(rules: &[Rule], external: bool, at: usize, folders: &[Mailbox]) -> bool {
+    stops(&rules[at]) && (external || rules[at + 1..].iter().any(|r| r.enabled && !is_safe(r, folders)))
 }
 
 /// A rule that every mail matches, or one that stops later rules: its card asks to be read with care.
@@ -469,7 +473,7 @@ pub(super) fn propose(
                 return refuse(NOT_SAFE_NOW);
             }
             let at = rules.rules.iter().position(|r| r.id == old.id).unwrap_or(0);
-            if opens_later(&rules.rules, at, &folders) {
+            if opens_later(&rules.rules, rules.external, at, &folders) {
                 return refuse(OPENS_LATER);
             }
             let rule = rule_from_args(args, &folders, &look.labels()?, Some(old))?;
@@ -488,7 +492,7 @@ pub(super) fn propose(
             }
             let Some(on) = bool_arg(args, "on")? else { return refuse("the argument 'on' is missing") };
             let at = rules.rules.iter().position(|r| r.id == old.id).unwrap_or(0);
-            if !on && opens_later(&rules.rules, at, &folders) {
+            if !on && opens_later(&rules.rules, rules.external, at, &folders) {
                 return refuse(OPENS_LATER);
             }
             if old.enabled == on {
@@ -591,7 +595,7 @@ fn edited(change: &AiChange, now: &FilterRules, folders: &[Mailbox]) -> Result<O
             if rule_json(&rules[at]) != *before_json || !is_safe(&rules[at], folders) {
                 return refuse(CHANGED);
             }
-            if opens_later(&rules, at, folders) {
+            if opens_later(&rules, now.external, at, folders) {
                 return refuse(OPENS_LATER);
             }
             let rule = rule_of_json(wanted)?;
@@ -613,7 +617,7 @@ fn edited(change: &AiChange, now: &FilterRules, folders: &[Mailbox]) -> Result<O
             if !is_safe(&rules[at], folders) {
                 return refuse(NOT_SAFE_NOW);
             }
-            if !*on && opens_later(&rules, at, folders) {
+            if !*on && opens_later(&rules, now.external, at, folders) {
                 return refuse(OPENS_LATER);
             }
             rules[at].enabled = *on;
@@ -626,8 +630,10 @@ fn edited(change: &AiChange, now: &FilterRules, folders: &[Mailbox]) -> Result<O
 /// Applies a change of this file: reads the state now, checks again, acts once, and keeps what
 /// takes it back.
 pub(super) fn apply(look: &Look<'_>, writer: &dyn Writer, change: &AiChange) -> Applied {
-    let done =
-        |undo: Option<Undo>| Applied { result: Ok(AiApplied { can_undo: undo.is_some(), event_id: None }), undo };
+    let done = |undo: Option<Undo>| Applied {
+        result: Ok(AiApplied { can_undo: undo.is_some(), event_id: None, notice: String::new() }),
+        undo,
+    };
     let failed = |e: Error| Applied { result: Err(e), undo: None };
     match change {
         AiChange::AddFilter { .. } | AiChange::ChangeFilter { .. } | AiChange::ToggleFilter { .. } => {
@@ -655,11 +661,21 @@ pub(super) fn apply(look: &Look<'_>, writer: &dyn Writer, change: &AiChange) -> 
                 _ => AwayMessage { is_enabled: false, ..before.clone() },
             };
             if target == before {
-                return done(None);
+                // Already so (a retry after an answer that did not come): the filters are still put
+                // right, nothing to take back.
+                return match writer.set_away(&target, true) {
+                    Ok(()) => done(None),
+                    Err(e) => failed(at_tap(e)),
+                };
             }
             // Strict: refused before anything is written when the filters that run could not run beside it.
             match writer.set_away(&target, true) {
                 Ok(()) => done(Some(Undo::Away { before, set: target })),
+                // Saved, but the filters could not be put right: done, with Undo, and the sentence shown.
+                Err(Error::Temporary { msg }) if msg == FILTERS_NOT_BACK || msg == AWAY_NOT_ENDED => Applied {
+                    result: Ok(AiApplied { can_undo: true, event_id: None, notice: msg }),
+                    undo: Some(Undo::Away { before, set: target }),
+                },
                 Err(e @ Error::Invalid { .. }) => failed(e),
                 Err(e) => failed(at_tap(e)),
             }
@@ -699,11 +715,14 @@ pub fn undo_away(writer: &dyn Writer, before: &AwayMessage, set: &AwayMessage) -
     // Not the switch: on Stalwart filters that run the away message through their include report it
     // off although it answers.
     let now = writer.away().map_err(at_tap)?;
-    let same = |a: &AwayMessage| (a.from, a.until, a.subject.trim().to_string(), a.text.trim().to_string());
+    // `is_enabled` as it answers (`away_as_it_answers`), so filters that run it count as on.
+    let same =
+        |a: &AwayMessage| (a.is_enabled, a.from, a.until, a.subject.trim().to_string(), a.text.trim().to_string());
     if same(&now) != same(set) {
         return refuse(AWAY_CHANGED);
     }
-    writer.set_away(before, false)
+    // Strict: a failure to put the filters right is said, not hidden.
+    writer.set_away(before, true).map_err(at_tap)
 }
 
 #[cfg(test)]
@@ -739,7 +758,7 @@ mod tests {
 
     fn with_rules(fake: &Fake, rules: &[&str]) {
         *fake.filters.borrow_mut() =
-            Some(FilterRules { rules: rules.iter().map(|r| rule(r)).collect(), blocked: None });
+            Some(FilterRules { rules: rules.iter().map(|r| rule(r)).collect(), external: false, blocked: None });
     }
 
     const SORT: &str = r#"{"id":"a1","name":"Bills","enabled":true,"matchType":"all","conditions":[{"field":"from","comparator":"contains","value":"bank"}],"actions":[{"type":"move","value":"Work","mailboxId":"work"}],"stopProcessing":false}"#;
@@ -1062,5 +1081,40 @@ mod tests {
         assert_eq!(at_tap(secret).to_string(), Error::invalid(NOT_SAVED).to_string());
         assert_eq!(at_tap(Error::temporary("503 from host")).to_string(), Error::temporary(OFFLINE_AT_TAP).to_string());
         assert_eq!(at_tap(Error::invalid(CHANGED)).to_string(), Error::invalid(CHANGED).to_string());
+    }
+
+    #[test]
+    fn a_hand_written_part_after_the_rules_counts_as_unsafe() {
+        let fake = Fake::new();
+        let stopper = SORT.replace("\"stopProcessing\":false", "\"stopProcessing\":true");
+        with_rules(&fake, &[&stopper]);
+        fake.filters.borrow_mut().as_mut().unwrap().external = true;
+        assert_eq!(refused(&fake, K::ToggleFilter, json!({ "rule_id": "a1", "on": false })), OPENS_LATER);
+        assert_eq!(refused(&fake, K::ChangeFilter, any_mail_star("a1")), OPENS_LATER);
+        // A rule that does not stop the others may be switched off.
+        with_rules(&fake, &[SORT]);
+        fake.filters.borrow_mut().as_mut().unwrap().external = true;
+        suggest(&fake, K::ToggleFilter, json!({ "rule_id": "a1", "on": false }));
+    }
+
+    #[test]
+    fn an_away_message_saved_without_its_filter_step_is_done_with_undo_and_says_so() {
+        let fake = Fake::new();
+        let away = suggest(&fake, K::SetAway, json!({ "text": "Away." }));
+        fake.away_notice.set(Some(FILTERS_NOT_BACK));
+        let applied = changes::apply(&fake, &fake, &away);
+        let result = applied.result.unwrap();
+        assert!(result.can_undo && result.notice == FILTERS_NOT_BACK, "{result:?}");
+        assert!(applied.undo.is_some());
+        // The undo's own filter step is said too.
+        let undone = changes::undo(&fake, applied.undo.as_ref().unwrap());
+        assert!(matches!(undone, Err(Error::Temporary { ref msg }) if msg == FILTERS_NOT_BACK), "{undone:?}");
+        // A retry when it is already so still puts the filters right (and has nothing to take back).
+        fake.away_notice.set(None);
+        changes::apply(&fake, &fake, &away).result.unwrap();
+        let before = calls(&fake).len();
+        let again = changes::apply(&fake, &fake, &suggest(&fake, K::SetAway, json!({ "text": "Away." })));
+        assert!(!again.result.unwrap().can_undo);
+        assert_eq!(calls(&fake).len(), before + 1, "the keep-filters step ran");
     }
 }

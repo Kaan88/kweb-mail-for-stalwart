@@ -278,7 +278,7 @@ fn an_archive_is_done_on_approval_only_and_can_be_taken_back() {
     assert_eq!(rig.server.roles_of(&id), ["inbox"]);
 
     let applied = rig.core.ai_apply(proposal.id.clone()).unwrap();
-    assert_eq!(applied, AiApplied { can_undo: true, event_id: None });
+    assert_eq!(applied, AiApplied { can_undo: true, event_id: None, notice: String::new() });
     settle(&rig);
     assert_eq!(rig.server.roles_of(&id), ["archive"]);
 
@@ -333,7 +333,10 @@ fn marking_starring_tagging_and_a_new_event_are_done_on_approval() {
     assert!(!rig.server.keywords_of(&id).iter().any(|k| k == "$flagged" || *k == label.id));
 
     for proposal in &ids[..3] {
-        assert_eq!(rig.core.ai_apply(proposal.clone()).unwrap(), AiApplied { can_undo: true, event_id: None });
+        assert_eq!(
+            rig.core.ai_apply(proposal.clone()).unwrap(),
+            AiApplied { can_undo: true, event_id: None, notice: String::new() }
+        );
     }
     settle(&rig);
     assert!(rig.server.is_read(&id));
@@ -1174,7 +1177,10 @@ fn a_filter_rule_is_written_on_approval_only_and_taken_back() {
     assert!(rule_json.contains("\"name\":\"Newsletters\"") && rule_json.contains("mark_read"), "{rule_json}");
     assert!(rig.server.sieve_scripts().iter().all(|(name, _)| name == "vacation"), "suggested is not written");
 
-    assert_eq!(rig.core.ai_apply(proposal.id.clone()).unwrap(), AiApplied { can_undo: true, event_id: None });
+    assert_eq!(
+        rig.core.ai_apply(proposal.id.clone()).unwrap(),
+        AiApplied { can_undo: true, event_id: None, notice: String::new() }
+    );
     let state = rig.core.filters_state().unwrap();
     assert!(state.rules_json.contains("Newsletters"), "{}", state.rules_json);
     let script = rig.server.sieve_text(&state.script_name).unwrap();
@@ -1301,6 +1307,23 @@ fn the_away_message_run_by_the_filters_is_ended_from_the_chat_and_comes_back_wit
     assert!(rig.core.away_message().unwrap().is_enabled);
     assert!(rig.core.filters_state().unwrap().vacation_included);
     assert_eq!(rig.server.sieve_active(), Some(script));
+}
+
+#[test]
+fn switching_the_away_message_off_drops_the_include_also_from_filters_that_do_not_run() {
+    let rig = ready();
+    rig.sync();
+    let script = running_filters(&rig);
+    let turn = one_tool(&rig, "set_away_message", json!({ "text": "Back on Monday." }));
+    rig.core.ai_apply(turn.proposals[0].id.clone()).unwrap();
+    assert!(rig.server.sieve_text(&script).unwrap().contains("include"));
+    rig.core.filters_state().unwrap();
+    rig.core.filters_set_enabled(false).unwrap();
+    let mut off = rig.core.away_message().unwrap();
+    off.is_enabled = false;
+    rig.core.set_away_message_keeping_filters(off).unwrap();
+    assert!(!rig.server.sieve_text(&script).unwrap().contains("include"), "switched on later, it would answer");
+    assert_ne!(rig.server.sieve_active(), Some(script), "and they still do not run");
 }
 
 #[test]

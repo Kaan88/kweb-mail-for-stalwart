@@ -1025,6 +1025,10 @@ pub struct AiAbout {
 pub struct AiApplied {
     pub can_undo: bool,
     pub event_id: Option<String>,
+    /// A sentence for the user when it was done but not wholly (the away message is saved and the
+    /// filters could not be put right); empty otherwise.
+    #[uniffi(default = "")]
+    pub notice: String,
 }
 
 /// What a task would send, for the user to see before it is sent.

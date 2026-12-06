@@ -36,7 +36,7 @@ sealed interface CardState {
     data object Applying : CardState
 
     /** [automatically]: the core did it because the user switched automatic changes on, not on a tap. */
-    data class Applied(val canUndo: Boolean, val automatically: Boolean = false) : CardState
+    data class Applied(val canUndo: Boolean, val automatically: Boolean = false, val notice: String = "") : CardState
 
     data object Undoing : CardState
 
@@ -328,7 +328,7 @@ object ChatRules {
         else -> null
     }
 
-    fun applied(result: AiApplied): CardState = CardState.Applied(result.canUndo)
+    fun applied(result: AiApplied): CardState = CardState.Applied(result.canUndo, notice = result.notice)
 
     /**
      * Applying failed. A refusal (Invalid) happens before anything is done and closes the card. Otherwise a mail change

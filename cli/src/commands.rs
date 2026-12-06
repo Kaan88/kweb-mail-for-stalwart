@@ -1093,7 +1093,7 @@ fn away(core: &Core, what: Away) -> Result<(), String> {
         Away::On { text } => AwayMessage { is_enabled: true, from: None, until: None, text, ..current },
         Away::Off => AwayMessage { is_enabled: false, ..current },
     };
-    core.set_away_message(message).map_err(|e| e.to_string())?;
+    core.set_away_message_keeping_filters(message).map_err(|e| e.to_string())?;
     let now = core.away_message().map_err(|e| e.to_string())?;
     println!("{}", away_text(&now));
     Ok(())

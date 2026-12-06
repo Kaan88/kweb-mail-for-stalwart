@@ -394,7 +394,7 @@ private fun ClosedCard(card: ChatItem.Card, words: ChatWords, onApprove: () -> U
     val status: String? = when (state) {
         CardState.Undone -> stringResource(R.string.chat_undone)
         CardState.Declined -> stringResource(R.string.chat_declined)
-        is CardState.Applied -> if (state.automatically) stringResource(R.string.chat_done_automatically) else null
+        is CardState.Applied -> state.notice.ifBlank { null } ?: if (state.automatically) stringResource(R.string.chat_done_automatically) else null
         is CardState.Failed -> state.message.resolve(LocalResources.current)
         else -> null
     }

@@ -481,7 +481,7 @@ enum Plan {
 /// Reads the state now, validates again, acts once.
 pub fn apply(reader: &dyn Reader, writer: &dyn Writer, change: &AiChange) -> Applied {
     let done = |event_id: Option<String>, undo: Option<Undo>| Applied {
-        result: Ok(AiApplied { can_undo: undo.is_some(), event_id }),
+        result: Ok(AiApplied { can_undo: undo.is_some(), event_id, notice: String::new() }),
         undo,
     };
     if abilities::is_own(change) {
@@ -858,7 +858,7 @@ mod tests {
         let before = fake.mail.borrow().clone();
         let change = AiChange::MarkRead { messages: refs(&fake, &["m1", "m2"]), read: true };
         let Applied { result, undo: record } = apply(&fake, &fake, &change);
-        assert_eq!(result.unwrap(), AiApplied { can_undo: true, event_id: None });
+        assert_eq!(result.unwrap(), AiApplied { can_undo: true, event_id: None, notice: String::new() });
         assert_eq!(submitted(&fake), [Call::Submit(vec![Action::MarkRead { message_id: m("m1") }])]);
         assert_eq!(record, Some(Undo::Actions(vec![Action::MarkUnread { message_id: m("m1") }])));
         assert!(!fake.get("m1").is_unread);
@@ -943,7 +943,11 @@ mod tests {
         ];
         for change in idle {
             let Applied { result, undo } = apply(&fake, &fake, &change);
-            assert_eq!(result.unwrap(), AiApplied { can_undo: false, event_id: None }, "{change:?}");
+            assert_eq!(
+                result.unwrap(),
+                AiApplied { can_undo: false, event_id: None, notice: String::new() },
+                "{change:?}"
+            );
             assert_eq!(undo, None);
         }
         assert!(submitted(&fake).is_empty());
@@ -1161,7 +1165,10 @@ mod tests {
         let change = suggest(&fake, AiToolKind::AddEvent, json!({ "title": "Lunch", "start": "2026-11-20T12:00:00" }));
         let AiChange::AddEvent { input, .. } = &change else { panic!() };
         let Applied { result, undo: record } = apply(&fake, &fake, &change);
-        assert_eq!(result.unwrap(), AiApplied { can_undo: true, event_id: Some("ev-new".into()) });
+        assert_eq!(
+            result.unwrap(),
+            AiApplied { can_undo: true, event_id: Some("ev-new".into()), notice: String::new() }
+        );
         assert_eq!(submitted(&fake), [Call::SaveEvent(input.clone())]);
         assert_eq!(record, Some(Undo::Event { id: "ev-new".into() }));
         undo(&fake, &record.unwrap()).unwrap();

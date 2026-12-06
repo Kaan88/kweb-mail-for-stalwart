@@ -354,6 +354,7 @@ class ChatRulesTest {
     @Test fun anAppliedCardOffersUndoWhenTheCoreSaysSo() {
         assertEquals(CardState.Applied(canUndo = true), ChatRules.applied(AiApplied(true, null)))
         assertEquals(CardState.Applied(canUndo = false), ChatRules.applied(AiApplied(false, "e1")))
+        assertEquals(CardState.Applied(canUndo = true, notice = "Saved, filters off."), ChatRules.applied(AiApplied(true, null, "Saved, filters off.")))
         assertEquals(CardState.Undoing, ChatRules.undo(CardState.Applied(canUndo = true)))
         assertNull(ChatRules.undo(CardState.Applied(canUndo = false)))
         for (state in listOf(CardState.Pending, CardState.Applying, CardState.Undoing, CardState.Undone, CardState.Declined)) assertNull("$state", ChatRules.undo(state))

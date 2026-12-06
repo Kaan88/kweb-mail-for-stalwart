@@ -272,7 +272,8 @@ fn description(kind: AiToolKind) -> &'static str {
         AiToolKind::EndAway => "Suggests switching the away message off. The user sees a card and decides.",
         AiToolKind::CreateLabel => {
             "Suggests a new label with this name. The user sees a card and decides. After it was made, \
-             tag_messages can use it in a later suggestion."
+             tag_messages can use it in a later suggestion. A filter rule can set it only when the name is \
+             lower-case letters, digits, - and _ only (such as receipts or to-do)."
         }
         AiToolKind::CreateFolder => {
             "Suggests a new mail folder, at the top level or inside a folder from list_folders. The user sees \
@@ -1257,6 +1258,8 @@ pub(crate) mod fake {
         /// The filters of the server; None: a server without filters.
         pub filters: RefCell<Option<abilities::FilterRules>>,
         pub away: RefCell<AwayMessage>,
+        /// The away message is written, then this Temporary sentence comes back (the filters step failed).
+        pub away_notice: Cell<Option<&'static str>>,
     }
 
     pub(crate) fn folder(id: &str, name: &str, role: Option<&str>) -> Mailbox {
@@ -1322,7 +1325,12 @@ pub(crate) mod fake {
                 spans: RefCell::new(Vec::new()),
                 calls: RefCell::new(Vec::new()),
                 fail_write: Cell::new(false),
-                filters: RefCell::new(Some(abilities::FilterRules { rules: Vec::new(), blocked: None })),
+                filters: RefCell::new(Some(abilities::FilterRules {
+                    rules: Vec::new(),
+                    external: false,
+                    blocked: None,
+                })),
+                away_notice: Cell::new(None),
                 away: RefCell::new(AwayMessage {
                     is_enabled: false,
                     from: None,
@@ -1543,7 +1551,8 @@ pub(crate) mod fake {
             }
             let json = crate::filters::bulwark::store::rules_to_json(&rules);
             self.calls.borrow_mut().push(Call::Filters(json));
-            *self.filters.borrow_mut() = Some(abilities::FilterRules { rules: rules.clone(), blocked: now.blocked });
+            *self.filters.borrow_mut() =
+                Some(abilities::FilterRules { rules: rules.clone(), external: now.external, blocked: now.blocked });
             Ok(Some(abilities::FiltersDone { before: now.rules, after: Some(rules) }))
         }
         fn away(&self) -> Result<AwayMessage> {
@@ -1555,7 +1564,10 @@ pub(crate) mod fake {
             }
             self.calls.borrow_mut().push(Call::Away(away.clone()));
             *self.away.borrow_mut() = away.clone();
-            Ok(())
+            match self.away_notice.get() {
+                Some(sentence) => Err(Error::temporary(sentence)),
+                None => Ok(()),
+            }
         }
         fn create_label(&self, name: &str, id: &str) -> Result<String> {
             self.calls.borrow_mut().push(Call::NewLabel(name.to_string()));

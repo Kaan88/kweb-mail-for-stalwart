@@ -549,18 +549,25 @@ pub const AWAY_NOT_ENDED: &str = "The away message was switched off, but the fil
                                   Settings > Filters.";
 
 /// Whether the away message answers: on in its record, or run by filters that run and include it
-/// (Stalwart then reports the record off).
-pub async fn away_answers(conn: &Connection, record_on: bool) -> bool {
+/// (Stalwart then reports the record off). Lists the scripts and reads the one of the filters; a
+/// failed read is an error, never "off".
+pub async fn away_answers(conn: &Connection, record_on: bool) -> Result<bool> {
     if record_on {
-        return true;
+        return Ok(true);
     }
-    load(conn).await.is_ok_and(|l| l.view.active && l.view.vacation_included)
+    let ins = match inspect(conn).await {
+        Ok(ins) => ins,
+        Err(Error::Invalid { msg }) if msg == NO_FILTERS => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let runs = ins.chosen.as_ref().is_some_and(|c| c.is_active);
+    Ok(runs && ins.parsed().is_some_and(|p| p.meta.include_vacation))
 }
 
 /// The away message with `is_enabled` as it answers ([`away_answers`]).
 pub async fn away_as_it_answers(conn: &Connection) -> Result<crate::model::AwayMessage> {
     let mut away = conn.away_message().await?;
-    away.is_enabled = away_answers(conn, away.is_enabled).await;
+    away.is_enabled = away_answers(conn, away.is_enabled).await?;
     Ok(away)
 }
 
@@ -594,18 +601,17 @@ pub async fn away_keeping_filters(
         Err(e) if strict => return Err(e),
         Err(_) => None,
     };
-    let active = before.as_ref().is_some_and(|l| l.view.active);
-    let can_run =
-        before.as_ref().is_some_and(|l| l.view.caps.include && matches!(l.view.kind, Kind::Rules | Kind::Empty));
+    // A script without rules is not put back over the away message: there is nothing to keep.
+    let active = before.as_ref().is_some_and(|l| l.view.active && l.view.kind != Kind::Empty);
+    let can_run = before.as_ref().is_some_and(|l| l.view.caps.include && l.view.kind == Kind::Rules);
     if strict && active && message.is_enabled && !can_run {
         return Err(Error::invalid(AWAY_STOPS_FILTERS));
     }
     conn.set_away_message(message).await?;
-    if active && !message.is_enabled {
-        // Filters that include the away message's script would go on answering: the include goes,
-        // the filters keep running.
-        let dropped = drop_vacation_include(conn).await;
-        if dropped.is_err() && strict {
+    if !message.is_enabled {
+        // Filters that include the away message's script would go on answering (now or once they
+        // are switched on): the include goes, and whether they run stays as it is.
+        if before.is_some() && drop_vacation_include(conn).await.is_err() && strict {
             return Err(Error::temporary(AWAY_NOT_ENDED));
         }
         return Ok(active);
