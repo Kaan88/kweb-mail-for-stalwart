@@ -136,6 +136,9 @@ class ChatRulesTest {
         override fun blockWarning(address: String) = "block $address"
         override fun unsubscribeWarning() = "leaves the list"
         override fun trashWarning(count: Int) = "trash $count"
+        override fun deleteContactWarning() = "delete contact"
+        override fun unknownAddress(address: String) = "$address (unknown)"
+        override fun unknownWarning() = "unknown"
         override fun filtersStart(rules: Int) = "filters on, $rules rules"
     }
 
@@ -513,6 +516,35 @@ class ChatRulesTest {
         val block = AiChange.BlockSender("x@example.test", listOf(ref("m1")), 3u)
         assertEquals(ChangeKind.BLOCK_SENDER, ChatRules.kind(block))
         assertEquals("filters on, 3 rules", ChatRules.detailLines(block, Words, Locale.UK, zone).last().value)
+    }
+
+    @Test fun draftAndContactCardsShowEveryFieldAndFlagUnknownAddresses() {
+        val zone = java.time.ZoneId.of("UTC")
+        val draft = AiChange.SaveDraft(
+            null, false,
+            listOf(uniffi.kweb_core.AiRecipient("Ann", "ann@example.test", true), uniffi.kweb_core.AiRecipient("", "x@else.test", false)),
+            emptyList(), "Lunch", "Shall we?", "UTC",
+        )
+        assertEquals(ChangeKind.SAVE_DRAFT, ChatRules.kind(draft))
+        assertTrue(ChatRules.isSetting(draft))
+        assertEquals(
+            listOf("Ann <ann@example.test>", "x@else.test (unknown)", "Lunch", "Shall we?"),
+            ChatRules.detailLines(draft, Words, Locale.UK, zone).map { it.value },
+        )
+        assertEquals("unknown", ChatRules.warning(AiProposal("p", AiRisk.CHANGE, draft), Words))
+        val known = draft.copy(to = listOf(uniffi.kweb_core.AiRecipient("Ann", "ann@example.test", true)))
+        assertNull(ChatRules.warning(AiProposal("p", AiRisk.CHANGE, known), Words))
+        val fields = uniffi.kweb_core.AiContactFields("Zoë", "zoe@x.test", "+49 30", "")
+        val delete = AiChange.DeleteContact("c1", "Contacts", fields)
+        assertEquals("delete contact", ChatRules.warning(AiProposal("p", AiRisk.CONFIRM, delete), Words))
+        assertEquals(listOf(DetailField.NAME, DetailField.MAIL, DetailField.PHONE, DetailField.IN),
+            ChatRules.detailLines(delete, Words, Locale.UK, zone).map { it.field })
+        val change = AiChange.ChangeContact("c1", "Contacts", fields, fields.copy(phone = "+49 31"))
+        assertEquals(DetailLine(DetailField.BEFORE, "+49 30"), ChatRules.detailLines(change, Words, Locale.UK, zone).last())
+        // A delete whose answer was lost keeps its Undo.
+        val failed = ChatRules.applyFailed(delete, CoreException.Temporary("offline"))
+        assertTrue(failed is CardState.Failed && failed.canUndo)
+        assertEquals(StepKind.CONTACTS, ChatRules.stepKind(AiToolKind.FIND_CONTACTS))
     }
 
     @Test fun titlesAndPlurals() {

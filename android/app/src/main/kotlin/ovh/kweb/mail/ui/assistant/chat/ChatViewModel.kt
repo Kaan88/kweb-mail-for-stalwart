@@ -547,7 +547,10 @@ class ChatViewModel(app: Application, private val session: AccountSession) : And
         stateFlow.update { ChatRules.withCard(it, proposalId, next) }
         viewModelScope.launch {
             val after = try {
-                ChatRules.applied(withContext(Dispatchers.IO) { session.core.aiApply(proposalId) })
+                val result = withContext(Dispatchers.IO) { session.core.aiApply(proposalId) }
+                // A draft the chat saved opens in the composer: only the user sends it.
+                result.draftId?.let { eventChannel.trySend(ChatEvent.OpenDraft(it)) }
+                ChatRules.applied(result)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

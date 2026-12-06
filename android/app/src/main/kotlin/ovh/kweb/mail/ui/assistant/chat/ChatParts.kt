@@ -355,6 +355,11 @@ private fun DetailFields(change: AiChange, words: ChatWords) {
                             ChatRules.DetailField.SENT_TO -> R.string.chat_detail_sent_to
                             ChatRules.DetailField.ANSWER -> R.string.chat_detail_answer
                             ChatRules.DetailField.SENDER -> R.string.chat_detail_sender
+                            ChatRules.DetailField.ANSWERS -> R.string.chat_detail_answers
+                            ChatRules.DetailField.TO -> R.string.chat_detail_to
+                            ChatRules.DetailField.CC -> R.string.chat_detail_cc
+                            ChatRules.DetailField.MAIL -> R.string.chat_detail_mail
+                            ChatRules.DetailField.PHONE -> R.string.chat_detail_phone
                         },
                     ),
                     color = colors.onSurfaceVariant,

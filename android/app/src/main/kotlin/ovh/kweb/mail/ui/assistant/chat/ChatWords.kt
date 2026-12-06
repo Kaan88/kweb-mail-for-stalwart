@@ -117,6 +117,13 @@ interface ChatWords {
     fun trashWarning(count: Int): String
 
     /** "Your filters are switched on too: 3 other rules start running". */
+    fun deleteContactWarning(): String
+
+    /** An address on a draft that is not in the conversation, the contacts or the user's own, flagged. */
+    fun unknownAddress(address: String): String
+
+    fun unknownWarning(): String
+
     fun filtersStart(rules: Int): String
 }
 
@@ -137,6 +144,7 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
             StepKind.SUGGEST -> R.string.chat_step_suggest
             StepKind.FILTERS -> R.string.chat_step_filters
             StepKind.AWAY -> R.string.chat_step_away
+            StepKind.CONTACTS -> R.string.chat_step_contacts
             StepKind.OTHER -> R.string.chat_step_other
         },
     )
@@ -173,6 +181,10 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
         ChangeKind.BLOCK_SENDER -> resources.getString(R.string.chat_block_q, target)
         ChangeKind.UNSUBSCRIBE -> resources.getString(R.string.chat_unsubscribe_q)
         ChangeKind.MOVE_TO_TRASH -> resources.getQuantityString(R.plurals.chat_trash_q, count, count)
+        ChangeKind.SAVE_DRAFT -> resources.getString(R.string.chat_save_draft_q)
+        ChangeKind.ADD_CONTACT -> resources.getString(R.string.chat_add_contact_q, target)
+        ChangeKind.CHANGE_CONTACT -> resources.getString(R.string.chat_change_contact_q, target)
+        ChangeKind.DELETE_CONTACT -> resources.getString(R.string.chat_delete_contact_q, target)
     }
 
     override fun done(kind: ChangeKind, count: Int, target: String): String = when (kind) {
@@ -205,6 +217,10 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
         ChangeKind.BLOCK_SENDER -> resources.getString(R.string.chat_blocked, target)
         ChangeKind.UNSUBSCRIBE -> resources.getString(R.string.chat_unsubscribed)
         ChangeKind.MOVE_TO_TRASH -> resources.getQuantityString(R.plurals.chat_trash_done, count, count)
+        ChangeKind.SAVE_DRAFT -> resources.getString(R.string.chat_draft_saved, target)
+        ChangeKind.ADD_CONTACT -> resources.getString(R.string.chat_contact_added, target)
+        ChangeKind.CHANGE_CONTACT -> resources.getString(R.string.chat_contact_changed, target)
+        ChangeKind.DELETE_CONTACT -> resources.getString(R.string.chat_contact_deleted, target)
     }
 
     override fun warning(count: Int): String = resources.getQuantityString(R.plurals.chat_warning, count, count)
@@ -280,6 +296,12 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
     override fun blockWarning(address: String): String = resources.getString(R.string.chat_block_warning, address)
 
     override fun unsubscribeWarning(): String = resources.getString(R.string.chat_unsubscribe_warning)
+
+    override fun deleteContactWarning(): String = resources.getString(R.string.chat_delete_contact_warning)
+
+    override fun unknownAddress(address: String): String = resources.getString(R.string.chat_unknown_address, address)
+
+    override fun unknownWarning(): String = resources.getString(R.string.chat_unknown_warning)
 
     override fun filtersStart(rules: Int): String = resources.getQuantityString(R.plurals.chat_block_filters_on, rules, rules)
 

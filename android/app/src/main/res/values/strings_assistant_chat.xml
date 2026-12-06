@@ -307,4 +307,21 @@
     <string name="chat_open_draft">Open draft</string>
     <string name="chat_reply_to">Reply draft: %1$s</string>
     <string name="chat_draft_failed">The reply draft could not be made.</string>
+    <string name="chat_step_contacts">Looking at the contacts</string>
+    <string name="chat_save_draft_q">Save this draft?</string>
+    <string name="chat_draft_saved">Saved the draft “%1$s”. It is not sent.</string>
+    <string name="chat_add_contact_q">Add the contact “%1$s”?</string>
+    <string name="chat_change_contact_q">Change the contact “%1$s”?</string>
+    <string name="chat_delete_contact_q">Delete the contact “%1$s”?</string>
+    <string name="chat_contact_added">Added the contact “%1$s”</string>
+    <string name="chat_contact_changed">Changed the contact “%1$s”</string>
+    <string name="chat_contact_deleted">Deleted the contact “%1$s”</string>
+    <string name="chat_delete_contact_warning">This deletes the contact from your address book. It is done only when you tap Approve on this card.</string>
+    <string name="chat_unknown_address">%1$s (not in this conversation or your contacts)</string>
+    <string name="chat_unknown_warning">Check the recipients: an address is not in this conversation or your contacts. The draft is only saved; you send it yourself.</string>
+    <string name="chat_detail_answers">Reply to</string>
+    <string name="chat_detail_to">To</string>
+    <string name="chat_detail_cc">Cc</string>
+    <string name="chat_detail_mail">Mail</string>
+    <string name="chat_detail_phone">Phone</string>
 </resources>

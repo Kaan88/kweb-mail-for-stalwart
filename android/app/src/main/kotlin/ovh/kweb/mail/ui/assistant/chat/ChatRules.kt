@@ -341,7 +341,7 @@ object ChatRules {
         // An event, a filter, the away message, a label or a folder is one write: when it failed nothing was done.
         val single = change is AiChange.AddEvent || isSetting(change)
         // A delete whose answer was lost may have happened: the core keeps the task's copy, so Undo stays offered.
-        val maybeDone = (change is AiChange.DeleteTask || change is AiChange.DeleteEvent) && !refused
+        val maybeDone = (change is AiChange.DeleteTask || change is AiChange.DeleteEvent || change is AiChange.DeleteContact) && !refused
         return CardState.Failed(
             message(error, R.string.chat_apply_failed),
             canUndo = !refused && (!single || maybeDone),
@@ -376,6 +376,7 @@ object ChatRules {
         ADD_FILTER, CHANGE_FILTER, FILTER_ON, FILTER_OFF, SET_AWAY, END_AWAY, NEW_LABEL, NEW_FOLDER,
         TASK_DONE, TASK_UNDONE, TASK_DUE, DELETE_TASK, CHANGE_EVENT, DELETE_EVENT,
         ANSWER_INVITATION, REPORT_SPAM, BLOCK_SENDER, UNSUBSCRIBE, MOVE_TO_TRASH,
+        SAVE_DRAFT, ADD_CONTACT, CHANGE_CONTACT, DELETE_CONTACT,
     }
 
     fun kind(change: AiChange): ChangeKind = when (change) {
@@ -402,6 +403,10 @@ object ChatRules {
         is AiChange.BlockSender -> ChangeKind.BLOCK_SENDER
         is AiChange.Unsubscribe -> ChangeKind.UNSUBSCRIBE
         is AiChange.MoveToTrash -> ChangeKind.MOVE_TO_TRASH
+        is AiChange.SaveDraft -> ChangeKind.SAVE_DRAFT
+        is AiChange.AddContact -> ChangeKind.ADD_CONTACT
+        is AiChange.ChangeContact -> ChangeKind.CHANGE_CONTACT
+        is AiChange.DeleteContact -> ChangeKind.DELETE_CONTACT
     }
 
     /** A change of the filters, the away message, or a new label or folder: shown as fields, never automatic. */
@@ -409,7 +414,8 @@ object ChatRules {
         is AiChange.AddFilter, is AiChange.ChangeFilter, is AiChange.ToggleFilter, is AiChange.SetAway, is AiChange.EndAway,
         is AiChange.CreateLabel, is AiChange.CreateFolder, is AiChange.TaskDone, is AiChange.TaskDue,
         is AiChange.DeleteTask, is AiChange.ChangeEvent, is AiChange.DeleteEvent, is AiChange.AnswerInvitation,
-        is AiChange.BlockSender, is AiChange.Unsubscribe -> true
+        is AiChange.BlockSender, is AiChange.Unsubscribe, is AiChange.SaveDraft, is AiChange.AddContact,
+        is AiChange.ChangeContact, is AiChange.DeleteContact -> true
         else -> false
     }
 
@@ -443,6 +449,10 @@ object ChatRules {
         is AiChange.DeleteEvent -> change.fields.title
         is AiChange.AnswerInvitation -> change.title
         is AiChange.BlockSender -> change.address
+        is AiChange.SaveDraft -> change.subject
+        is AiChange.AddContact -> change.fields.name.ifBlank { change.fields.email }
+        is AiChange.ChangeContact -> change.before.name.ifBlank { change.before.email }
+        is AiChange.DeleteContact -> change.fields.name.ifBlank { change.fields.email }
         else -> ""
     }
 
@@ -455,7 +465,7 @@ object ChatRules {
 
     // ---- the fields of a filter, away or new label or folder card ----
 
-    enum class DetailField { NAME, STATE, MATCH, CONDITION, ACTION, STOP, SPAM, PERIOD, BEFORE, SUBJECT, TEXT, FROM, UNTIL, IN, DUE, WHICH, WHEN, PLACE, NOTES, SENT_TO, ANSWER, SENDER }
+    enum class DetailField { NAME, STATE, MATCH, CONDITION, ACTION, STOP, SPAM, PERIOD, BEFORE, SUBJECT, TEXT, FROM, UNTIL, IN, DUE, WHICH, WHEN, PLACE, NOTES, SENT_TO, ANSWER, SENDER, ANSWERS, TO, CC, MAIL, PHONE }
 
     data class DetailLine(val field: DetailField, val value: String)
 
@@ -547,9 +557,53 @@ object ChatRules {
                     add(DetailLine(DetailField.SENT_TO, guestLine(change.guests, words)))
                 }
             }
+            is AiChange.SaveDraft -> {
+                change.replyTo?.let { add(DetailLine(DetailField.ANSWERS, "${it.subject} · ${it.from}")) }
+                change.to.forEach { add(DetailLine(DetailField.TO, recipient(it, words))) }
+                change.cc.forEach { add(DetailLine(DetailField.CC, recipient(it, words))) }
+                add(DetailLine(DetailField.SUBJECT, change.subject))
+                add(DetailLine(DetailField.TEXT, change.text))
+            }
+            is AiChange.AddContact -> {
+                addAll(contactLines(change.fields))
+                add(DetailLine(DetailField.IN, change.bookName))
+                change.fromMessage?.let { add(DetailLine(DetailField.SENDER, it.from)) }
+            }
+            is AiChange.ChangeContact -> {
+                addAll(contactLines(change.after))
+                add(DetailLine(DetailField.IN, change.bookName))
+                val (old, new) = change.before to change.after
+                val was = buildList {
+                    if (old.name != new.name) add(old.name.ifBlank { words.none() })
+                    if (old.email != new.email) add(old.email.ifBlank { words.none() })
+                    if (old.phone != new.phone) add(old.phone.ifBlank { words.none() })
+                    if (old.note != new.note) add(old.note.ifBlank { words.none() })
+                }
+                if (was.isNotEmpty()) add(DetailLine(DetailField.BEFORE, was.joinToString(" · ")))
+            }
+            is AiChange.DeleteContact -> {
+                addAll(contactLines(change.fields))
+                add(DetailLine(DetailField.IN, change.bookName))
+            }
             else -> {}
         }
     }
+
+    /** A recipient of a draft; one the core does not know from the conversation, the contacts or the user is flagged. */
+    fun recipient(r: uniffi.kweb_core.AiRecipient, words: ChatWords): String {
+        val shown = if (r.name.isBlank()) r.email else "${r.name} <${r.email}>"
+        return if (r.known) shown else words.unknownAddress(shown)
+    }
+
+    private fun contactLines(f: uniffi.kweb_core.AiContactFields): List<DetailLine> = buildList {
+        if (f.name.isNotBlank()) add(DetailLine(DetailField.NAME, f.name))
+        if (f.email.isNotBlank()) add(DetailLine(DetailField.MAIL, f.email))
+        if (f.phone.isNotBlank()) add(DetailLine(DetailField.PHONE, f.phone))
+        if (f.note.isNotBlank()) add(DetailLine(DetailField.NOTES, f.note))
+    }
+
+    /** Whether a draft card names an address nobody on the conversation, in the contacts or of the user has. */
+    fun hasUnknown(change: AiChange): Boolean = change is AiChange.SaveDraft && (change.to + change.cc).any { !it.known }
 
     private fun ruleLines(rule: RuleDraft, words: ChatWords, withState: Boolean): List<DetailLine> = buildList {
         val fw = words.filterWords()
@@ -624,8 +678,10 @@ object ChatRules {
 
     /** The warning line of a change the core classed as Confirm (many messages at once); none otherwise. */
     fun warning(proposal: AiProposal, words: ChatWords): String? = when {
+        hasUnknown(proposal.change) -> words.unknownWarning()
         proposal.risk != AiRisk.CONFIRM -> null
         proposal.change is AiChange.DeleteTask -> words.deleteTaskWarning()
+        proposal.change is AiChange.DeleteContact -> words.deleteContactWarning()
         proposal.change is AiChange.AnswerInvitation -> words.replyWarning((proposal.change as AiChange.AnswerInvitation).organiser)
         proposal.change is AiChange.ReportSpam -> words.spamWarning(messages(proposal.change).size)
         proposal.change is AiChange.BlockSender -> words.blockWarning((proposal.change as AiChange.BlockSender).address)
@@ -703,7 +759,7 @@ object ChatRules {
 
     // ---- steps ----
 
-    enum class StepKind { SEARCH, LIST, READ_MESSAGE, READ_THREAD, FOLDERS, LABELS, EVENTS, EVENT, OPEN, DRAFT, SUGGEST, FILTERS, AWAY, OTHER }
+    enum class StepKind { SEARCH, LIST, READ_MESSAGE, READ_THREAD, FOLDERS, LABELS, EVENTS, EVENT, OPEN, DRAFT, SUGGEST, FILTERS, AWAY, CONTACTS, OTHER }
 
     /** What kind of line a tool gets. A tool this screen has no words for (one the core gains later) is "Working". */
     @Suppress("REDUNDANT_ELSE_IN_WHEN")
@@ -722,7 +778,9 @@ object ChatRules {
         AiToolKind.ADD_FILTER, AiToolKind.CHANGE_FILTER, AiToolKind.TOGGLE_FILTER, AiToolKind.SET_AWAY, AiToolKind.END_AWAY,
         AiToolKind.CREATE_LABEL, AiToolKind.CREATE_FOLDER, AiToolKind.MARK_TASK, AiToolKind.CHANGE_TASK_DUE,
         AiToolKind.DELETE_TASK, AiToolKind.CHANGE_EVENT, AiToolKind.DELETE_EVENT, AiToolKind.ANSWER_INVITATION,
-        AiToolKind.REPORT_SPAM, AiToolKind.BLOCK_SENDER, AiToolKind.UNSUBSCRIBE, AiToolKind.MOVE_TO_TRASH -> StepKind.SUGGEST
+        AiToolKind.REPORT_SPAM, AiToolKind.BLOCK_SENDER, AiToolKind.UNSUBSCRIBE, AiToolKind.MOVE_TO_TRASH,
+        AiToolKind.SAVE_DRAFT, AiToolKind.ADD_CONTACT, AiToolKind.CHANGE_CONTACT, AiToolKind.DELETE_CONTACT -> StepKind.SUGGEST
+        AiToolKind.FIND_CONTACTS -> StepKind.CONTACTS
         AiToolKind.LIST_FILTERS -> StepKind.FILTERS
         AiToolKind.READ_AWAY -> StepKind.AWAY
         else -> StepKind.OTHER
