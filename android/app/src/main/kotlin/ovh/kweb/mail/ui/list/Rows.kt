@@ -1,5 +1,6 @@
 package ovh.kweb.mail.ui.list
 
+import ovh.kweb.mail.ui.exp.expShared
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
@@ -128,7 +129,7 @@ fun MailRow(
         horizontalArrangement = Arrangement.spacedBy(if (onAvatarClick != null) 12.dp else 14.dp),
     ) {
         if (onAvatarClick == null) {
-            Avatar(row.initial, size = 44.dp, strong = row.unread)
+            Box(Modifier.expShared("avatar")) { Avatar(row.initial, size = 44.dp, strong = row.unread) }
         } else {
             // A target of 48 dp around the 44 dp picture; a long press on it is the row's long press.
             Box(
@@ -253,7 +254,7 @@ private fun RowText(row: RowContent, modifier: Modifier) {
             } else {
                 Text(
                     row.subject.ifEmpty { stringResource(R.string.list_no_subject) },
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.weight(1f).expShared("subject", bounds = true),
                     color = ink,
                     fontWeight = weight,
                     maxLines = 1,

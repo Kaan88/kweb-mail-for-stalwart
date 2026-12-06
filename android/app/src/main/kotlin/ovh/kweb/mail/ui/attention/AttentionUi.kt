@@ -433,7 +433,7 @@ fun AttentionSheet(
             scroll.scrollTo(y ?: 0)
         }
     }
-    ModalBottomSheet(onDismissRequest = onClose, sheetState = sheet, containerColor = colors.surfaceContainerLow) {
+    ovh.kweb.mail.ui.exp.ExpSheet(onDismissRequest = onClose, sheetState = sheet, containerColor = colors.surfaceContainerLow) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
             Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(stringResource(R.string.att_sheet_title), style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))

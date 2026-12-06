@@ -173,6 +173,11 @@ class UiPrefs(context: Context) {
         if (ids.isEmpty()) remove(HOME_FOLDERS + accountId) else putStringSet(HOME_FOLDERS + accountId, ids.toSet())
     }
 
+    /** Experiments (branch exp/fancy-ui): one switch per effect, all off by default. */
+    fun expFlag(key: String): Boolean = prefs.getBoolean("exp_$key", false)
+
+    fun setExpFlag(key: String, on: Boolean) = prefs.edit { putBoolean("exp_$key", on) }
+
     /** Puts the swipes, the delete question, the Undo time and the reply choice back as they were. */
     fun resetActions() = prefs.edit {
         remove(SWIPE_RIGHT)

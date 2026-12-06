@@ -1,5 +1,6 @@
 package ovh.kweb.mail.ui.thread
 
+import ovh.kweb.mail.ui.exp.expShared
 import ovh.kweb.mail.ui.accounts.LocalAccountSession
 import android.content.ActivityNotFoundException
 import android.content.Intent
@@ -662,7 +663,9 @@ fun ThreadScreen(
                 state.subject.ifEmpty { stringResource(R.string.list_no_subject) },
                 modifier = Modifier
                     .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 12.dp)
-                    .semantics { customActions = stepActions },
+                    .semantics { customActions = stepActions }
+                    
+                    .expShared("subject", true, route.threadId),
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Medium,
             )
@@ -671,10 +674,13 @@ fun ThreadScreen(
             when {
                 state.messages.isEmpty() && state.offline -> item(key = "note") { CenteredNote(stringResource(R.string.thread_unavailable)) }
                 state.messages.isEmpty() -> item(key = "loading") {
-                    Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                    Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) { ovh.kweb.mail.ui.exp.KwebLoading() }
                 }
                 else -> itemsIndexed(state.messages, key = { _, m -> "m:" + m.id }, contentType = { _, _ -> "message" }) { index, header ->
                     Box {
+                    androidx.compose.runtime.CompositionLocalProvider(
+                        ovh.kweb.mail.ui.exp.LocalShareId provides (if (index == state.messages.lastIndex) route.threadId else null),
+                    ) {
                     MessageCard(
                         header = header,
                         shape = Groups.shape(index, state.messages.size),
@@ -741,6 +747,7 @@ fun ThreadScreen(
                             },
                         ),
                     )
+                    }
                     }
                 }
             }

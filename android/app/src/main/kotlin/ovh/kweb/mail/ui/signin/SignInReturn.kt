@@ -19,7 +19,7 @@ import ovh.kweb.mail.MainActivity
  */
 object SignInReturn {
     /** Must match the scheme of [SignInReturnActivity]'s intent filter in the manifest. */
-    const val REDIRECT_URI = "ovh.kweb.mail:/oauth/callback"
+    val REDIRECT_URI = "${ovh.kweb.mail.BuildConfig.REDIRECT_SCHEME}:/oauth/callback"
 
     private val urls = Channel<String>(Channel.CONFLATED)
     private val counter = AtomicLong(0)

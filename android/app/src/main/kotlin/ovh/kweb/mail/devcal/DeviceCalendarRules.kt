@@ -14,7 +14,7 @@ import uniffi.kweb_core.DeviceSyncReport
  */
 object DeviceCalendarRules {
     /** The Android account type: `<applicationId>.account`. */
-    const val ACCOUNT_TYPE = "ovh.kweb.mail.account"
+    const val ACCOUNT_TYPE = ovh.kweb.mail.BuildConfig.ACCOUNT_TYPE
 
     const val AUTHORITY = CalendarContract.AUTHORITY
 

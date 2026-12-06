@@ -108,6 +108,28 @@ fun AppearanceScreen(onBack: () -> Unit) {
                     onClick = if (blackEnabled) ({ ThemeState.choosePureBlack(context, !black) }) else null,
                 )
             }
+
+            SectionTitle("Experiments")
+            val exp by ovh.kweb.mail.ui.exp.ExpState.settings.collectAsStateWithLifecycle()
+            val sdk = Build.VERSION.SDK_INT
+            val rows = listOf(
+                Triple("frost", "Frosted glass" to "Bars and sheets blur what scrolls behind them" + if (sdk < 31) " (this Android shows a translucent bar instead)" else "", exp.frost),
+                Triple("shared", "Shared-element transition" to "A mail row flies into its conversation and back", exp.shared),
+                Triple("expressive", "Expressive touches" to "Springy button, chips and tab pill, shape-morphing loading indicator", exp.expressive),
+                Triple("glass", "Liquid glass" to "Floating tab pill, add button and search bar as lenses with a rim light and a bulge under the finger" +
+                    if (sdk < 33) (if (sdk < 31) " (needs Android 13; this one shows a translucent bar)" else " (needs Android 13; this one shows frost)") else "", exp.glass),
+            )
+            Group {
+                rows.forEachIndexed { i, (key, text, on) ->
+                    SettingsRow(
+                        Groups.shape(i, rows.size),
+                        text.first,
+                        text.second,
+                        trailing = { KwebSwitch(checked = on, onCheckedChange = { ovh.kweb.mail.ui.exp.ExpState.set(context, key, it) }) },
+                        onClick = { ovh.kweb.mail.ui.exp.ExpState.set(context, key, !on) },
+                    )
+                }
+            }
         }
     }
 }

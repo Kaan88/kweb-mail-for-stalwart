@@ -52,7 +52,7 @@ fun TemplateSheet(
 ) {
     val colors = MaterialTheme.colorScheme
     val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = state, containerColor = colors.surfaceContainer) {
+    ovh.kweb.mail.ui.exp.ExpSheet(onDismissRequest = onDismiss, sheetState = state, containerColor = colors.surfaceContainer) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 12.dp).padding(bottom = 24.dp)) {
             Text(
                 stringResource(R.string.templates_insert),

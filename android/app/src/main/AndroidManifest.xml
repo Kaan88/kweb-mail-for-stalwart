@@ -83,7 +83,7 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="ovh.kweb.mail" />
+                <data android:scheme="${redirectScheme}" />
             </intent-filter>
         </activity>
 

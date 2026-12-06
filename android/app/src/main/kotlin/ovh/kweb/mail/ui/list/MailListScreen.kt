@@ -1,5 +1,21 @@
 package ovh.kweb.mail.ui.list
 
+import ovh.kweb.mail.ui.exp.scaled
+import ovh.kweb.mail.ui.exp.ExpRefreshIndicator
+import ovh.kweb.mail.ui.exp.Chrome
+import ovh.kweb.mail.ui.exp.LocalElementBackdrop
+import ovh.kweb.mail.ui.exp.LocalExp
+import ovh.kweb.mail.ui.exp.LocalShareId
+import ovh.kweb.mail.ui.exp.expPane
+import com.kyant.backdrop.backdrops.layerBackdrop
+import com.kyant.backdrop.backdrops.rememberLayerBackdrop
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.ui.unit.dp
 import android.os.Build
 import android.util.Log
 import androidx.activity.compose.BackHandler
@@ -452,9 +468,19 @@ fun MailListScreen(
             )
         },
     ) {
+        val exp = LocalExp.current
+        val listBackdrop = rememberLayerBackdrop()
+        val overlay = exp.overlay
+        CompositionLocalProvider(LocalElementBackdrop provides (if (overlay) listBackdrop else null)) {
         Scaffold(
             topBar = {
-                Column(Modifier.background(MaterialTheme.colorScheme.background)) {
+                Column(
+                    if (overlay) {
+                        Modifier.expPane(listBackdrop, RectangleShape, MaterialTheme.colorScheme.background, if (exp.chrome == Chrome.Glass) Chrome.Frost else exp.chrome)
+                    } else {
+                        Modifier.background(MaterialTheme.colorScheme.background)
+                    },
+                ) {
                     // The bar of the chosen rows takes the place of the search field, at the same height, so the list does not move.
                     val shownCount = remember { intArrayOf(1) }
                     if (selecting) shownCount[0] = state.selection.size
@@ -525,22 +551,36 @@ fun MailListScreen(
                 }
             },
         ) { padding ->
-            Column(Modifier.padding(padding).fillMaxSize()) {
+            // In the experiments the list runs under the bars: the room for the top bar is the list's own padding.
+            val topRoom = if (overlay) padding.calculateTopPadding() else 0.dp
+            val barsShown = state.failedDraftId != null || state.holding != null || state.waiting > 0
+            Column(if (overlay) Modifier.padding(bottom = padding.calculateBottomPadding()).fillMaxSize() else Modifier.padding(padding).fillMaxSize()) {
+                if (overlay && barsShown) Spacer(Modifier.height(topRoom))
                 // A message the server refused comes first, then a quiet count of what is only waiting.
                 state.failedDraftId?.let { id -> OutboxBar(failed = true, count = 0, onClick = { onCompose(id) }) }
                 // The message held back for Undo has its own bar; the count is of the others.
                 state.holding?.let { SendingBar(onUndo = { vm.undoSend(it.draftId) }) }
                 val others = state.waiting - if (state.holding != null) 1 else 0
                 if (others > 0) OutboxBar(failed = false, count = others, onClick = null)
+                val refreshState = rememberPullToRefreshState()
                 PullToRefreshBox(
                     isRefreshing = state.refreshing,
                     onRefresh = vm::refresh,
+                    state = refreshState,
                     modifier = Modifier.weight(1f).fillMaxWidth(),
+                    indicator = {
+                        val at = Modifier.align(Alignment.TopCenter).padding(top = if (barsShown) 0.dp else topRoom)
+                        if (exp.expressive) {
+                            ExpRefreshIndicator(refreshState, state.refreshing, if (barsShown) 0.dp else topRoom)
+                        } else {
+                            PullToRefreshDefaults.Indicator(state = refreshState, isRefreshing = state.refreshing, modifier = at)
+                        }
+                    },
                 ) {
                     LazyColumn(
-                        Modifier.fillMaxSize(),
+                        Modifier.fillMaxSize().then(if (overlay) Modifier.layerBackdrop(listBackdrop) else Modifier),
                         state = listState,
-                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 88.dp),
+                        contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp + (if (barsShown) 0.dp else topRoom), bottom = if (overlay) 160.dp else 88.dp),
                         verticalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
                         if (state.rows.isEmpty()) {
@@ -548,6 +588,7 @@ fun MailListScreen(
                         }
                         itemsIndexed(state.rows, key = { _, row -> SelectionRules.key(row, state.byMessage) }) { index, row ->
                             key(state.swipeEpoch) {
+                                CompositionLocalProvider(LocalShareId provides row.newest.threadId) {
                                 ConversationItem(
                                     row = row,
                                     shape = Groups.shape(index, state.rows.size),
@@ -593,6 +634,7 @@ fun MailListScreen(
                                         }
                                     },
                                 )
+                                }
                             }
                         }
                         if (state.olderPaused && !state.loadingOlder) {
@@ -605,13 +647,14 @@ fun MailListScreen(
                         if (state.loadingOlder) {
                             item {
                                 Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
-                                    CircularProgressIndicator(Modifier.size(24.dp))
+                                    ovh.kweb.mail.ui.exp.KwebLoading(Modifier.size(32.dp))
                                 }
                             }
                         }
                     }
                 }
             }
+        }
         }
     }
 
@@ -762,13 +805,19 @@ private fun SearchPill(
     /** "Mark all as read" for the folder shown; null where it is not offered. */
     onMarkAllRead: (() -> Unit)? = null,
 ) {
+    val exp = LocalExp.current
     Surface(
         modifier = Modifier.statusBarsPadding().padding(horizontal = 14.dp, vertical = 8.dp).fillMaxWidth().height(52.dp),
         shape = CircleShape,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        color = when (exp.chrome) {
+            Chrome.Plain -> MaterialTheme.colorScheme.surfaceContainerHigh
+            Chrome.Glass -> androidx.compose.ui.graphics.Color.Transparent
+            else -> MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.7f)
+        },
     ) {
         Row(
-            Modifier.padding(start = 4.dp, end = 8.dp),
+            Modifier.then(if (exp.chrome == Chrome.Glass) Modifier.expPane(LocalElementBackdrop.current, CircleShape, MaterialTheme.colorScheme.surfaceContainerHigh, Chrome.Glass) else Modifier)
+                .padding(start = 4.dp, end = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             IconButton(onClick = onMenu) {
@@ -850,11 +899,21 @@ private fun FilterChips(folderName: String?, folderRole: String?, isLabel: Boole
 
 @Composable
 private fun Chip(label: String, selected: Boolean, onClick: () -> Unit) {
+    val source = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+    val press = ovh.kweb.mail.ui.exp.springPress(source)
+    // Expressive: the corners of a chosen chip swell into a pill, with a spring that overshoots.
+    val corner by androidx.compose.animation.core.animateFloatAsState(
+        if (LocalExp.current.expressive && selected) 20f else 10f,
+        androidx.compose.animation.core.spring(dampingRatio = 0.5f, stiffness = 500f),
+        label = "chip corner",
+    )
     FilterChip(
         selected = selected,
         onClick = onClick,
+        modifier = Modifier.scaled(press),
+        interactionSource = source,
         label = { Text(label) },
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(corner.coerceAtLeast(0f).dp),
         leadingIcon = if (selected) {
             { Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
         } else {

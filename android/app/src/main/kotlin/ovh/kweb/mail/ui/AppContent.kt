@@ -68,6 +68,7 @@ import ovh.kweb.mail.ui.sharing.LocalOpenShare
 import ovh.kweb.mail.ui.sharing.ShareScreen
 import ovh.kweb.mail.ui.thread.ThreadRoute
 import android.app.Application
+import com.kyant.backdrop.backdrops.layerBackdrop
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.ui.platform.LocalContext
@@ -195,7 +196,14 @@ private fun SignedInContent(app: AppViewModel, snackbar: SnackbarHostState) {
                     }),
                 )
             }
-            val bottomBar: @Composable () -> Unit = { MainNavBar(RouteMotionRules.tab(stack), badge, app::tabTapped, homeOn) }
+            val exp = ovh.kweb.mail.ui.exp.LocalExp.current
+            val layer = ovh.kweb.mail.ui.exp.LocalBackdropLayer.current
+            val bottomBar: @Composable () -> Unit = when {
+                // The bar floats over the content (drawn below, outside the screens); the screens keep no room for it.
+                exp.overlay -> ({})
+                exp.expressive -> ({ ovh.kweb.mail.ui.exp.ExpNavBar(RouteMotionRules.tab(stack), badge, app::tabTapped, homeOn) })
+                else -> ({ MainNavBar(RouteMotionRules.tab(stack), badge, app::tabTapped, homeOn) })
+            }
             // What a finding of the attention layer can open: a conversation, or the editor (the user saves it himself).
             val attentionNav = remember(app) {
                 AttentionNav(
@@ -219,6 +227,7 @@ private fun SignedInContent(app: AppViewModel, snackbar: SnackbarHostState) {
             val threadStacks = remember { HashMap<Route, List<Route>>() }
             CompositionLocalProvider(LocalOpenShare provides openShare) {
             // Animated, with the back gesture's preview; each screen's own back handlers still come first.
+            Box(Modifier.fillMaxSize().then(if (layer != null) Modifier.layerBackdrop(layer) else Modifier)) {
             RouteHost(stack, account, onBack = app::back, onShowing = {
                 composedRoutes = it
                 app.stores.hold(it)
@@ -539,6 +548,15 @@ private fun SignedInContent(app: AppViewModel, snackbar: SnackbarHostState) {
             }
             }
             }
+            }
+            }
+            if (exp.overlay) {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = BackStack.isRoot(stack.last()),
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                    enter = androidx.compose.animation.slideInVertically { it } + androidx.compose.animation.fadeIn(),
+                    exit = androidx.compose.animation.slideOutVertically { it } + androidx.compose.animation.fadeOut(),
+                ) { ovh.kweb.mail.ui.exp.ExpBottomBar(RouteMotionRules.tab(stack), badge, app::tabTapped, homeOn) }
             }
             // The root screens put it above their bottom bar themselves.
             if (!BackStack.isRoot(stack.last())) {

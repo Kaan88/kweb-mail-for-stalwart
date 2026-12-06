@@ -203,6 +203,9 @@ android {
         ndk { abiFilters += rustAbis }
         // False in the "fdroid" flavor, which has no updater.
         buildConfigField("boolean", "UPDATER", "true")
+        buildConfigField("String", "REDIRECT_SCHEME", "\"ovh.kweb.mail\"")
+        buildConfigField("String", "ACCOUNT_TYPE", "\"ovh.kweb.mail.account\"")
+        manifestPlaceholders["redirectScheme"] = "ovh.kweb.mail"
     }
 
     // No signing blob in the APK: it is not reproducible and F-Droid does not want it.
@@ -245,6 +248,16 @@ android {
             dimension = "store"
             isDefault = true
         }
+        // The experiment: installs beside the real app (own id, own sign-in link, own account type). Debug only.
+        create("exp") {
+            dimension = "store"
+            applicationIdSuffix = ".exp"
+            versionNameSuffix = "-exp"
+            buildConfigField("boolean", "UPDATER", "false")
+            buildConfigField("String", "REDIRECT_SCHEME", "\"ovh.kweb.mail.exp\"")
+            buildConfigField("String", "ACCOUNT_TYPE", "\"ovh.kweb.mail.exp.account\"")
+            manifestPlaceholders["redirectScheme"] = "ovh.kweb.mail.exp"
+        }
         create("fdroid") {
             dimension = "store"
             buildConfigField("boolean", "UPDATER", "false")
@@ -277,6 +290,7 @@ tasks.named("preBuild") {
 
 androidComponents.beforeVariants { variant ->
     if (variant.productFlavors.any { it.second == "fdroid" } && variant.buildType == "debug") variant.enable = false
+    if (variant.productFlavors.any { it.second == "exp" } && variant.buildType == "release") variant.enable = false
 }
 
 androidComponents.onVariants { variant ->
@@ -315,6 +329,9 @@ dependencies {
     implementation(libs.androidx.lifecycle.viewmodel.compose)
     implementation(libs.androidx.browser)
     implementation(libs.kotlinx.coroutines.android)
+    // Experiment (branch exp/fancy-ui only): Kyant0 Backdrop, Apache-2.0, for frosted and liquid glass.
+    implementation(libs.backdrop)
+    implementation(libs.kyant.shapes)
     debugImplementation(libs.androidx.compose.ui.tooling)
     testImplementation(libs.junit)
 

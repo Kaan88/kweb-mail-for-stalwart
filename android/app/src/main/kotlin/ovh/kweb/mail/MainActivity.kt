@@ -45,7 +45,7 @@ class MainActivity : ComponentActivity() {
                     )
                     onDispose { }
                 }
-                AppContent(app)
+                ovh.kweb.mail.ui.exp.ExpHost { AppContent(app) }
             }
         }
         // After a recreation (rotation) or a relaunch from Recents the intent is the one that was handled already.

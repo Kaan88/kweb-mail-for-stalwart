@@ -189,7 +189,7 @@ fun AccountSheet(title: String, onDismiss: () -> Unit, ui: AccountsUi = LocalAcc
     // Always open all the way: with the Settings row the content is often taller than half the screen, and a half-open
     // sheet hid its lower rows.
     val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = state, containerColor = MaterialTheme.colorScheme.surfaceContainer) {
+    ovh.kweb.mail.ui.exp.ExpSheet(onDismissRequest = onDismiss, sheetState = state, containerColor = MaterialTheme.colorScheme.surfaceContainer) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 12.dp).padding(bottom = 24.dp)) {
             Text(title, style = MaterialTheme.typography.titleLarge, modifier = Modifier.padding(start = 16.dp, bottom = 12.dp))
             AccountList(

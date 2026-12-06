@@ -71,7 +71,7 @@ import uniffi.kweb_core.AiTask
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AssistantSheet(session: AssistSession, vm: AssistantViewModel, onReplace: ((String) -> Unit)? = null) {
-    ModalBottomSheet(
+    ovh.kweb.mail.ui.exp.ExpSheet(
         onDismissRequest = vm::close,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,

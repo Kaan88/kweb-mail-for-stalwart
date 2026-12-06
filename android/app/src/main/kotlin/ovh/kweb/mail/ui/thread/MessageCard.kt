@@ -1,5 +1,6 @@
 package ovh.kweb.mail.ui.thread
 
+import ovh.kweb.mail.ui.exp.expShared
 import android.util.Log
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -175,7 +176,7 @@ fun MessageCard(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Avatar(initial, size = 36.dp)
+                Box(Modifier.expShared("avatar")) { Avatar(initial, size = 36.dp) }
                 Column(Modifier.weight(1f)) {
                     Text(
                         sender,
@@ -243,7 +244,7 @@ private fun ExpandedHeader(
     }
     Column(Modifier.fillMaxWidth().clickable(onClick = actions.onToggle).padding(start = 12.dp, top = 12.dp, bottom = 8.dp, end = 4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Avatar(initial, size = 36.dp, strong = true)
+            Box(Modifier.expShared("avatar")) { Avatar(initial, size = 36.dp, strong = true) }
             Column(Modifier.weight(1f)) {
                 Text(sender, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (names != null) {

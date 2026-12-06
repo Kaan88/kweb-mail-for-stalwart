@@ -95,6 +95,7 @@ private class InertBack(override val lifecycle: Lifecycle) : OnBackPressedDispat
  * [onShowing] names the routes composed right now, so that their view model stores and saved state are
  * kept until the screen has really gone.
  */
+@OptIn(androidx.compose.animation.ExperimentalSharedTransitionApi::class)
 @Composable
 fun RouteHost(
     stack: List<Route>,
@@ -167,6 +168,8 @@ fun RouteHost(
     val inert = remember(lifecycle) { InertBack(lifecycle) }
 
     val transition = rememberTransition(state, label = "route")
+    androidx.compose.animation.SharedTransitionLayout {
+    val sharedScope = this
     transition.AnimatedContent(
         transitionSpec = { spec(motion) },
         contentKey = { RouteStateRules.key(it.account, it.route) },
@@ -184,6 +187,8 @@ fun RouteHost(
             CompositionLocalProvider(
                 LocalOnBackPressedDispatcherOwner provides (if (active && realBack != null) realBack else inert),
                 LocalRouteActive provides active,
+                ovh.kweb.mail.ui.exp.LocalSharedScope provides sharedScope,
+                ovh.kweb.mail.ui.exp.LocalAnimScope provides this@AnimatedContent,
             ) { content(shown.route) }
             if (!active) {
                 // Takes every touch, so that a leaving or previewed screen cannot be tapped.
@@ -194,6 +199,7 @@ fun RouteHost(
                 )
             }
         }
+    }
     }
 }
 

@@ -667,7 +667,7 @@ private fun EffortRow(shape: Shape, offered: List<AiEffort>, form: AssistantRule
 @Composable
 private fun ModelsSheet(state: ModelsState, onPick: (AiModel) -> Unit, onRetry: () -> Unit, onClose: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = colors.surfaceContainerLow) {
+    ovh.kweb.mail.ui.exp.ExpSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = colors.surfaceContainerLow) {
         Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
             Text(
                 stringResource(R.string.assistant_models_title),
