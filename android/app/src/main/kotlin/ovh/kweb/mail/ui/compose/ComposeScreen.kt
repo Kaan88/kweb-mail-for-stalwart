@@ -198,6 +198,12 @@ fun ComposeScreen(draftId: String, prefillTo: Address?, onLeave: () -> Unit, onS
     val resources = LocalResources.current
     val prefs = remember { UiPrefs(context) }
     var askingLanguage by rememberSaveable { mutableStateOf(false) }
+    // Saved templates: the sheet (its list is read when it opens) and the name asked for a selection to keep.
+    var templatesOpen by rememberSaveable { mutableStateOf(false) }
+    var templateList by remember { mutableStateOf<List<uniffi.kweb_core.ComposeTemplate>?>(null) }
+    var templateToSave by rememberSaveable { mutableStateOf<String?>(null) }
+    var templateError by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(templatesOpen) { if (templatesOpen) templateList = vm.templates() }
 
     // Smart completion: a name after a greeting, the rest of a sign-off. Worked out here from the field's text and
     // selection, on the device only, and shown as one chip above the keyboard while the body has the focus.
@@ -282,6 +288,20 @@ fun ComposeScreen(draftId: String, prefillTo: Address?, onLeave: () -> Unit, onS
         vm.setBodyAndFormats(result.text, result.formats)
         val range = TextRange(result.start, maxOf(result.start, result.end))
         bodyField = TextFieldValue(result.text, range)
+        pending = emptySet()
+        pendingOff = emptySet()
+    }
+
+    fun insertTemplate(template: uniffi.kweb_core.ComposeTemplate) {
+        val selection = bodySelection()
+        val done = if (vm.state.sending) null else TemplateRules.insert(vm.state.body, vm.state.formats, selection.start, selection.end, template.text)
+        templatesOpen = false
+        if (done == null) {
+            scope.launch { snackbar.showSnackbar(resources.getString(R.string.templates_own_text_only)) }
+            return
+        }
+        vm.setBodyAndFormats(done.body, done.formats)
+        bodyField = TextFieldValue(done.body, TextRange(done.cursor))
         pending = emptySet()
         pendingOff = emptySet()
     }
@@ -425,7 +445,7 @@ fun ComposeScreen(draftId: String, prefillTo: Address?, onLeave: () -> Unit, onS
                 // encrypted mail stays plain text, so the tool is replaced by a line that says so.
                 if (bodyFocused && s.ready && !s.sending) {
                     if (s.protection.sign || s.protection.encrypt) {
-                        FormatBarHint()
+                        FormatBarHint(onTemplates = { templatesOpen = true })
                     } else {
                         FormatBar(
                             formats = s.formats,
@@ -436,6 +456,7 @@ fun ComposeScreen(draftId: String, prefillTo: Address?, onLeave: () -> Unit, onS
                             onLink = ::openLink,
                             onList = ::toggleList,
                             onClear = ::clearFormats,
+                            onTemplates = { templatesOpen = true },
                         )
                     }
                 }
@@ -543,6 +564,39 @@ fun ComposeScreen(draftId: String, prefillTo: Address?, onLeave: () -> Unit, onS
     }
 
     assistantState.session?.takeIf { it.owner == owner }?.let { AssistantSheet(it, assistant, onReplace = ::replaceWith) }
+    if (templatesOpen) {
+        val selection = bodyField.selection
+        TemplateSheet(
+            templates = templateList,
+            canInsert = TemplateRules.canInsert(vm.state.body, selection.start, selection.end),
+            canSave = TemplateRules.selectionToSave(vm.state.body, selection.start, selection.end) != null,
+            onInsert = ::insertTemplate,
+            onSave = {
+                templateError = null
+                templateToSave = TemplateRules.selectionToSave(vm.state.body, selection.start, selection.end)
+                templatesOpen = false
+            },
+            onDismiss = { templatesOpen = false },
+        )
+    }
+    templateToSave?.let { text ->
+        SaveTemplateDialog(
+            text = text,
+            error = templateError,
+            onSave = { name ->
+                scope.launch {
+                    val problem = vm.addTemplate(name, text)
+                    if (problem == null) {
+                        templateToSave = null
+                        snackbar.showSnackbar(resources.getString(R.string.templates_saved))
+                    } else {
+                        templateError = problem
+                    }
+                }
+            },
+            onDismiss = { templateToSave = null },
+        )
+    }
     linkTarget?.let { target ->
         LinkDialog(
             initial = target.initial,

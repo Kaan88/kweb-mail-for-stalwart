@@ -26,6 +26,7 @@ pub mod sender_check;
 pub mod snippets;
 pub mod store;
 pub mod sync;
+pub mod templates;
 pub mod unsubscribe;
 pub mod update;
 pub mod webpush;

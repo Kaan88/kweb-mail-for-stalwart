@@ -280,6 +280,27 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
         it.copy(body = value, formats = FormatRules.applyEdits(it.formats, listOf(moved), value.length))
     }
 
+    /** The account's saved templates, in the user's order; empty when they cannot be read. */
+    suspend fun templates(): List<uniffi.kweb_core.ComposeTemplate> = withContext(Dispatchers.IO) {
+        try {
+            acct.core.composeTemplates()
+        } catch (e: CoreException) {
+            Log.d(Background.TAG, "templates failed: ${e.javaClass.simpleName}")
+            emptyList()
+        }
+    }
+
+    /** Adds a template (named [name], with [text]) at the end of the list. Null when it was kept, else the reason. */
+    suspend fun addTemplate(name: String, text: String): String? = withContext(Dispatchers.IO) {
+        try {
+            val now = acct.core.composeTemplates()
+            acct.core.saveComposeTemplates(now + uniffi.kweb_core.ComposeTemplate("", name, text))
+            null
+        } catch (e: CoreException) {
+            e.message ?: e.javaClass.simpleName
+        }
+    }
+
     /** The formats after a toolbar button, already worked out by [FormatRules]. */
     fun setFormats(formats: List<TextFormat>) = edit { it.copy(formats = FormatRules.normalize(formats)) }
 

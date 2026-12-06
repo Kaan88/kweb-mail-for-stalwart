@@ -390,6 +390,7 @@ private fun SignedInContent(app: AppViewModel, snackbar: SnackbarHostState) {
                 Route.Senders -> CompositionLocalProvider(LocalViewModelStoreOwner provides app.stores.owner(route)) {
                     SendersScreen(onBack = app::back)
                 }
+                Route.Templates -> ovh.kweb.mail.ui.settings.TemplatesScreen(onBack = app::back)
                 Route.Assistant -> CompositionLocalProvider(LocalViewModelStoreOwner provides app.stores.owner(route)) {
                     AssistantScreen(onBack = app::back, onOpenHomeAttention = { app.open(Route.HomeAttention) })
                 }
@@ -454,6 +455,7 @@ private fun SignedInContent(app: AppViewModel, snackbar: SnackbarHostState) {
                     onOpenDeviceCalendar = { app.open(Route.DeviceCalendar) },
                     onOpenScheduled = { app.open(Route.Scheduled) },
                     onOpenSenders = { app.open(Route.Senders) },
+                    onOpenTemplates = { app.open(Route.Templates) },
                     onOpenMasked = { app.open(Route.MaskedAddresses) },
                     onOpenSecurity = { app.open(Route.AccountSecurity) },
                     onSignInAgain = { app.open(Route.SignInAgain) },

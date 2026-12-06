@@ -36,6 +36,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -104,6 +105,7 @@ fun FormatBar(
     onLink: () -> Unit,
     onList: (Boolean) -> Unit,
     onClear: () -> Unit,
+    onTemplates: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
     val start = minOf(selection.start, selection.end)
@@ -178,6 +180,20 @@ fun FormatBar(
                 modifier = Modifier.size(20.dp),
             )
         }
+        TemplatesButton(onTemplates)
+    }
+}
+
+/** The button that opens the saved templates. */
+@Composable
+fun TemplatesButton(onClick: () -> Unit) {
+    IconButton(onClick = onClick, modifier = Modifier.size(40.dp)) {
+        Icon(
+            painterResource(R.drawable.ic_article),
+            contentDescription = stringResource(R.string.templates_insert),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(20.dp),
+        )
     }
 }
 
@@ -286,12 +302,17 @@ fun LinkDialog(initial: String, canRemove: Boolean, onAdd: (String) -> Unit, onR
 
 /** The one line shown instead of the toolbar when the message is to be signed or encrypted. */
 @Composable
-fun FormatBarHint() {
-    Box(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow).padding(horizontal = 20.dp, vertical = 10.dp)) {
+fun FormatBarHint(onTemplates: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerLow).padding(start = 20.dp, end = 8.dp, top = 2.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Text(
             stringResource(R.string.compose_format_protected),
+            modifier = Modifier.weight(1f),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall,
         )
+        TemplatesButton(onTemplates)
     }
 }

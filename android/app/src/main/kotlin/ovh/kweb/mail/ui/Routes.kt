@@ -114,6 +114,9 @@ sealed interface Route {
     /** The addresses the user sends as, with their names and signatures, reached from Settings. */
     data object Senders : Route
 
+    /** The saved sentence templates of the account, reached from Settings. */
+    data object Templates : Route
+
     /** The masked addresses of the account, reached from Settings. */
     data object MaskedAddresses : Route
 

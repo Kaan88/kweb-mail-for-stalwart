@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Saved sentence templates: the settings screen and the compose sheet -->
+    <string name="templates_title">Templates</string>
+    <string name="templates_detail">Sentences to insert into a mail</string>
+    <string name="templates_add">Add template</string>
+    <string name="templates_edit">Change template</string>
+    <string name="templates_name">Name</string>
+    <string name="templates_text">Text</string>
+    <string name="templates_save">Save</string>
+    <string name="templates_delete">Delete</string>
+    <string name="templates_move_up">Move %1$s up</string>
+    <string name="templates_move_down">Move %1$s down</string>
+    <string name="templates_note">Templates are plain text, kept on this phone for this account only. They are not synced to the server.</string>
+    <string name="templates_insert">Insert template</string>
+    <string name="templates_none">No templates yet. Select some text in your message and save it as a template, or add one in Settings.</string>
+    <string name="templates_own_text_only">A template can only go into your own text, not into a quote or a signature.</string>
+    <string name="templates_save_selection">Save selection as template</string>
+    <string name="templates_saved">Template saved</string>
+</resources>
