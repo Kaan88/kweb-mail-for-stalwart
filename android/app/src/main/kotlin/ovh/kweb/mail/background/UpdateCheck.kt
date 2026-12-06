@@ -41,6 +41,10 @@ object UpdateRules {
     /** The automatic download is queued for a version only when the file of that version was not refused before. */
     fun mayQueueDownload(latest: String, refused: String): Boolean = latest.isNotEmpty() && latest != refused
 
+    /** A refusal is dropped when the check sees another SHA-256 for the same version. */
+    fun refusalStale(oldLatest: String, newLatest: String, oldSha: String, newSha: String): Boolean =
+        oldLatest == newLatest && oldSha != newSha
+
     /** Whether [latest] is a higher version than [installed] (numbers by place; the same numbers with a suffix such as -rc1 are lower). */
     fun isNewer(latest: String, installed: String): Boolean {
         fun parse(v: String): Pair<List<Long>, Boolean>? {
@@ -67,6 +71,8 @@ object UpdateChecker {
         return try {
             val origin = UpdateSource.debugOrigin(context)
             val info = if (origin != null) updateCheckLocal(origin, BuildConfig.VERSION_NAME) else updateCheck(BuildConfig.VERSION_NAME)
+            // A different file for the same version (re-published): the earlier refusal no longer applies.
+            if (UpdateRules.refusalStale(prefs.updateLatest, info.latest, prefs.updateApkSha, info.apkSha256)) prefs.updateRefused = ""
             prefs.rememberApk(info)
             prefs.updateLastChecked = System.currentTimeMillis()
             prefs.updateLatest = info.latest

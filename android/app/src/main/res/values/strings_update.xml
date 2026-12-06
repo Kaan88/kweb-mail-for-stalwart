@@ -31,6 +31,7 @@
     <string name="update_unknown_title">Allow installing updates</string>
     <string name="update_unknown_text">To install the update, allow kweb mail to install apps in the next screen, then come back.</string>
     <string name="update_unknown_open">Open the setting</string>
+    <string name="update_busy">The update is already being downloaded.</string>
     <string name="update_install_failed">The update could not be installed.</string>
     <string name="update_install_cancelled">The install was cancelled. The update stays downloaded.</string>
     <string name="update_close">Close</string>

@@ -101,6 +101,7 @@ fun AboutScreen(onBack: () -> Unit) {
     var downloadError by remember { mutableStateOf<String?>(null) }
     var cancel by remember { mutableStateOf<DownloadCancel?>(null) }
     val downloadFailure = stringResource(R.string.update_failed_generic)
+    val busyText = stringResource(R.string.update_busy)
     // Leaving the screen ends a download that is running here.
     DisposableEffect(Unit) { onDispose { cancel?.cancel() } }
     val canInstall = newer && latest.isNotEmpty() && UpdateInstallRules.safeVersion(latest) && apkUrl.isNotEmpty()
@@ -141,6 +142,7 @@ fun AboutScreen(onBack: () -> Unit) {
                 }
                 is UpdateDownloader.Outcome.Failed -> downloadError = outcome.message ?: downloadFailure
                 UpdateDownloader.Outcome.Cancelled -> Unit
+                UpdateDownloader.Outcome.Busy -> downloadError = busyText
             }
         }
     }

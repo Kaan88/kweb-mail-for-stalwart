@@ -161,9 +161,11 @@ class CatchUpViewModel(app: Application, private val session: AccountSession) : 
         try {
             val result = withContext(Dispatchers.IO) {
                 val core = session.core
+                // Stopped or closed before the consent is stored: nothing is stored and nothing is sent.
+                if (!generation.isCurrent(gen)) return@withContext null
                 if (grant) core.setAiSettings(ConsentRules.granted(settings), null)
                 core.aiCatchupRun(LocalDate.now(zone).toString(), zone.id, runId)
-            }
+            } ?: return
             // Stopped while it ran: what came back is dropped.
             if ((stateFlow.value as? CatchUpState.Running)?.runId != runId) return
             stateFlow.value = CatchUpState.Done(result, service, showCost, System.currentTimeMillis() / 1000, canFind = settings.allowExtract)

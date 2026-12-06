@@ -181,12 +181,15 @@ object UpdateDownloader {
         data class Refused(val why: UpdateInstallRules.Refusal) : Outcome()
 
         data class Failed(val message: String?) : Outcome()
+
+        /** Another download of this version is running in this process. */
+        data object Busy : Outcome()
     }
 
     fun download(context: Context, version: String, url: String, size: Long, sha: String, cancel: DownloadCancel, onProgress: (Long, Long?) -> Unit): Outcome {
         if (!UpdateInstallRules.safeVersion(version) || url.isEmpty()) return Outcome.Failed(null)
         // The About screen and the background worker share one folder: only one of them downloads a version at a time.
-        if (!UpdateFiles.claim(version)) return Outcome.Failed(null)
+        if (!UpdateFiles.claim(version)) return Outcome.Busy
         try {
             return downloadClaimed(context, version, url, size, sha, cancel, onProgress)
         } finally {
@@ -321,6 +324,8 @@ class UpdateDownloadWorker(context: Context, params: WorkerParameters) : Corouti
                 Result.success()
             }
             UpdateDownloader.Outcome.Cancelled -> Result.success()
+            // The other download delivers the file and the notice; this one only waits its turn.
+            UpdateDownloader.Outcome.Busy -> Result.retry()
         }
     }
 
@@ -425,6 +430,8 @@ class UpdateInstallActivity : Activity() {
     private var notesSeen = false
     private var receiver: BroadcastReceiver? = null
     private var dialog: AlertDialog? = null
+    private var statusSeen = false
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -442,7 +449,20 @@ class UpdateInstallActivity : Activity() {
         when {
             sessionId != -1 -> {
                 // Recreated after the commit: the status receiver is gone with the old instance. Listen again, or leave when the session is over.
-                if (packageManager.packageInstaller.getSessionInfo(sessionId) != null) listen() else finish()
+                val info = packageManager.packageInstaller.getSessionInfo(sessionId)
+                when {
+                    info == null -> finish()
+                    !info.isCommitted -> {
+                        // Died between creating and committing: nothing was handed to the system; start over.
+                        try { packageManager.packageInstaller.abandonSession(sessionId) } catch (_: Exception) {}
+                        sessionId = -1
+                        if (!waitingForSetting) proceed()
+                    }
+                    else -> {
+                        listen()
+                        awaitStatus()
+                    }
+                }
             }
             // Back from the system's setting screen: onResume goes on, so it is not done twice.
             waitingForSetting -> Unit
@@ -546,6 +566,7 @@ class UpdateInstallActivity : Activity() {
         if (receiver != null) return
         receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
+                statusSeen = true
                 when (intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE)) {
                     PackageInstaller.STATUS_PENDING_USER_ACTION -> {
                         // The system's own prompt: the user's tap there is the only way on.
@@ -562,6 +583,12 @@ class UpdateInstallActivity : Activity() {
         ContextCompat.registerReceiver(this, receiver, IntentFilter(ACTION_STATUS), ContextCompat.RECEIVER_NOT_EXPORTED)
     }
 
+    /** After a recreation the first status may already have gone by: with none in 30 s the screen closes with the failure text. */
+    private fun awaitStatus() {
+        statusSeen = false
+        handler.postDelayed({ if (!statusSeen && !isFinishing) say(getString(R.string.update_install_failed)) }, STATUS_WAIT_MILLIS)
+    }
+
     private fun say(text: String) {
         dialog = AlertDialog.Builder(this)
             .setMessage(text)
@@ -571,6 +598,7 @@ class UpdateInstallActivity : Activity() {
     }
 
     override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
         receiver?.let { try { unregisterReceiver(it) } catch (_: Exception) {} }
         dialog?.dismiss()
         super.onDestroy()
@@ -579,6 +607,7 @@ class UpdateInstallActivity : Activity() {
     companion object {
         const val EXTRA_VERSION = "version"
         const val EXTRA_NOTES_SEEN = "notes_seen"
+        private const val STATUS_WAIT_MILLIS = 30_000L
         private const val STATE_NOTES = "notes"
         private const val STATE_SESSION = "session"
         private const val STATE_SETTING = "setting"

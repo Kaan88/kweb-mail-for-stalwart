@@ -35,6 +35,12 @@ class UpdateRulesTest {
         assertFalse(UpdateRules.isNewer("", "0.3.1"))
     }
 
+    @Test fun aRefusalEndsWhenTheSameVersionComesWithAnotherDigest() {
+        assertTrue(UpdateRules.refusalStale("0.3.2", "0.3.2", "aa", "bb"))
+        assertFalse(UpdateRules.refusalStale("0.3.2", "0.3.2", "aa", "aa"))
+        assertFalse(UpdateRules.refusalStale("0.3.1", "0.3.2", "aa", "bb"))
+    }
+
     @Test fun aRefusedVersionIsNotDownloadedAgain() {
         assertTrue(UpdateRules.mayQueueDownload("0.3.2", ""))
         assertTrue(UpdateRules.mayQueueDownload("0.3.3", "0.3.2"))
