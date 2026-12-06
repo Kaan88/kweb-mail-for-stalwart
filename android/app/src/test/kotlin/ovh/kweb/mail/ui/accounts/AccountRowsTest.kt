@@ -65,4 +65,31 @@ class AccountRowsTest {
         assertFalse(AccountRows.showsAccountNames(1))
         assertTrue(AccountRows.showsAccountNames(2))
     }
+
+    @Test
+    fun anAccountsColourIsStableAndOneOfThree() {
+        for (id in listOf("a", "b", "c", "9f3c-77", "")) {
+            val tone = AccountRows.tone(id)
+            assertTrue(tone in 0 until AccountRows.TONES)
+            assertEquals(tone, AccountRows.tone(id))
+        }
+        assertEquals(setOf(0, 1, 2), (0 until 30).map { AccountRows.tone("account-$it") }.toSet())
+    }
+
+    @Test
+    fun theLetterComesFromTheNameWhenSetElseTheAddress() {
+        val rows = AccountRows.build(
+            listOf(record("a", "kaan@x.org"), record("b", "bob@x.org")), "a", emptyMap(), emptySet(), names = mapOf("b" to "Work"),
+        )
+        assertEquals(listOf("K", "W"), rows.map { it.initial })
+    }
+
+    @Test
+    fun theSecondLineIsTheAddressUnlessItRepeatsTheName() {
+        val rows = AccountRows.build(
+            listOf(record("a", "kaan@x.org"), record("b", "bob@x.org")), "a", emptyMap(), emptySet(), names = mapOf("b" to "Work"),
+        )
+        assertNull(AccountRows.secondLine(rows[0]))
+        assertEquals("bob@x.org", AccountRows.secondLine(rows[1]))
+    }
 }

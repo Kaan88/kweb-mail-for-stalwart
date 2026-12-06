@@ -225,4 +225,28 @@ class BackStackTest {
         assertEquals(BackStack.initial, BackStack.afterAccountSwitch())
         assertNotEquals(deep, BackStack.afterAccountSwitch())
     }
+
+    @Test fun withHomeOnTheStackStartsAtHomeAndBackLeaves() {
+        val start = BackStack.start(true)
+        assertEquals(listOf(Route.Home), start)
+        assertEquals(start, BackStack.pop(start))
+    }
+
+    @Test fun withHomeOnOtherTabsSitOnHome() {
+        assertEquals(listOf(Route.Home, Route.MailList), BackStack.switchTo(Route.MailList, homeOn = true))
+        assertEquals(listOf(Route.Home, Route.Calendar), BackStack.switchTo(Route.Calendar, homeOn = true))
+        assertEquals(listOf(Route.Home), BackStack.pop(BackStack.switchTo(Route.Calendar, homeOn = true)))
+        assertEquals(listOf(Route.Home), BackStack.switchTo(Route.Home, homeOn = true))
+    }
+
+    @Test fun withHomeOffTheMailListStaysTheBottom() {
+        assertEquals(BackStack.initial, BackStack.switchTo(Route.MailList))
+        assertEquals(listOf(Route.MailList, Route.Calendar), BackStack.switchTo(Route.Calendar))
+    }
+
+    @Test fun switchingHomeOffPutsWhatWasOverItOnTheMailList() {
+        assertEquals(BackStack.initial, BackStack.withoutHome(listOf(Route.Home)))
+        assertEquals(listOf(Route.MailList), BackStack.withoutHome(listOf(Route.Home, Route.MailList)))
+        assertEquals(listOf(Route.MailList, Route.Calendar), BackStack.withoutHome(listOf(Route.Home, Route.Calendar)))
+    }
 }

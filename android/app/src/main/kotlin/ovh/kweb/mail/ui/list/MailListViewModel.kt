@@ -74,6 +74,8 @@ data class MailListState(
     val swipeEpoch: Int = 0,
     /** A draft the server refused to send; the list offers to open it. */
     val failedDraftId: String? = null,
+    /** Messages held back to be sent later (the drawer's Scheduled entry shows only when there are some); null: not read yet. */
+    val scheduled: Int? = null,
     /** Messages that are held back or wait for a connection to be sent. */
     val waiting: Int = 0,
     /** The message just sent whose Undo is still on offer; cleared by a timer when the core lets it go. */
@@ -162,6 +164,21 @@ class MailListViewModel(app: Application, private val session: AccountSession) :
 
     fun selectFolder(mailboxId: String?) {
         stateFlow.update { it.fresh(selectedId = mailboxId, filter = ListFilter.ALL) }
+        listState.requestScrollToItem(0)
+        reload()
+    }
+
+    /** Counts the held messages (asks the server): called when the drawer opens. A failed read leaves the old number. */
+    fun refreshScheduled() {
+        viewModelScope.launch {
+            val count = withContext(Dispatchers.IO) { runCatching { session.core.scheduledSends().size }.getOrNull() } ?: return@launch
+            stateFlow.update { if (it.scheduled == count) it else it.copy(scheduled = count) }
+        }
+    }
+
+    /** Shows [mailboxId] (null: the Inbox) with [filter] at once (the Home tile's tap). */
+    fun show(mailboxId: String?, filter: ListFilter) {
+        stateFlow.update { it.fresh(selectedId = mailboxId, filter = filter) }
         listState.requestScrollToItem(0)
         reload()
     }

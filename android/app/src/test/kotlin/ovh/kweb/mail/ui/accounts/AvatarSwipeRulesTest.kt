@@ -6,7 +6,7 @@ import org.junit.Test
 
 class AvatarSwipeRulesTest {
     private fun rows(active: Int, count: Int) =
-        (0 until count).map { AccountRow("a$it", "A$it", null, "h", "A", null, it == active, false) }
+        (0 until count).map { AccountRow("a$it", "A$it", null, "h", "a$it@h", "A", 0, null, it == active, false) }
 
     @Test
     fun upIsNextAndDownIsPreviousAndTheOrderWraps() {

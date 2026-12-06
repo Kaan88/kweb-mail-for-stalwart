@@ -113,4 +113,29 @@ class HomeRulesTest {
         assertEquals("XLSX", extensionOf("Budget 2027.xlsx"))
         assertEquals("FILE", extensionOf("README"))
     }
+
+    @Test fun theTileSaysInboxOnlyWhenItCoversOnlyTheInbox() {
+        val inbox = box("i", "inbox")
+        assertTrue(HomeRules.coversOnlyInbox(listOf(inbox)))
+        assertFalse(HomeRules.coversOnlyInbox(listOf(inbox, box("w"))))
+        assertFalse(HomeRules.coversOnlyInbox(listOf(box("w"))))
+    }
+
+    @Test fun theTileOpensTheFolderOfTheNewestUnreadMail() {
+        val inbox = box("i", "inbox")
+        val work = box("w")
+        fun inFolder(id: String, folder: String, at: Long, unread: Boolean = true) = mail(id, at, unread).copy(mailboxIds = listOf(folder))
+        val covered = listOf(inbox, work)
+        assertEquals("w", HomeRules.unreadFolder(covered, listOf(inFolder("1", "i", 10), inFolder("2", "w", 20))))
+        // The Inbox is null (the list's own default); an unread mail older than a read one does not count; nothing unread is the Inbox.
+        assertNull(HomeRules.unreadFolder(covered, listOf(inFolder("1", "i", 30), inFolder("2", "w", 20))))
+        assertEquals("w", HomeRules.unreadFolder(covered, listOf(inFolder("1", "i", 30, unread = false), inFolder("2", "w", 20))))
+        assertNull(HomeRules.unreadFolder(covered, emptyList()))
+    }
+
+    @Test fun theMailBadgeIsTheTilesCountOnceTheTilesAreRead() {
+        assertEquals(7, HomeRules.mailBadge(true, true, 7, 3))
+        assertEquals(3, HomeRules.mailBadge(true, false, 0, 3))
+        assertEquals(3, HomeRules.mailBadge(false, true, 7, 3))
+    }
 }

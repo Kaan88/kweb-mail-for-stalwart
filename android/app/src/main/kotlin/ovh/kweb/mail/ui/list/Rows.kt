@@ -173,18 +173,31 @@ private fun CheckAvatar(size: Dp) {
  * message): a rounded square in the primary colour. Otherwise a quiet circle.
  */
 @Composable
-fun Avatar(initial: String, size: Dp = 40.dp, strong: Boolean = false) {
+fun Avatar(initial: String, size: Dp = 40.dp, strong: Boolean = false, tone: Int? = null) {
     val colors = MaterialTheme.colorScheme
+    // An account's letter takes one of the theme's three accent pairs (see AccountRows.tone); a sender's stays quiet.
+    val fill = when (tone) {
+        null -> if (strong) colors.primary else colors.secondaryContainer
+        0 -> colors.primary
+        1 -> colors.secondary
+        else -> colors.tertiary
+    }
+    val ink = when (tone) {
+        null -> if (strong) colors.onPrimary else colors.onSecondaryContainer
+        0 -> colors.onPrimary
+        1 -> colors.onSecondary
+        else -> colors.onTertiary
+    }
     Box(
         Modifier
             .size(size)
             .clip(if (strong) RoundedCornerShape(size * 0.375f) else CircleShape)
-            .background(if (strong) colors.primary else colors.secondaryContainer),
+            .background(fill),
         contentAlignment = Alignment.Center,
     ) {
         Text(
             initial,
-            color = if (strong) colors.onPrimary else colors.onSecondaryContainer,
+            color = ink,
             fontWeight = FontWeight.Bold,
             fontSize = (size.value * 0.38f).sp,
         )

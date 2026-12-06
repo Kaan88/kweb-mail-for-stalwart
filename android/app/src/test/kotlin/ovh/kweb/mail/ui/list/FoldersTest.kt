@@ -49,4 +49,20 @@ class FoldersTest {
     @Test fun namesAreComparedIgnoringCase() = assertEquals(listOf("b" to 0, "a" to 0), listed(box("a", name = "Zed"), box("b", name = "alpha")))
 
     @Test fun findsAFolderByRole() = assertEquals("t", Folders.withRole(listOf(box("i", role = "inbox"), box("t", role = "trash")), "trash")?.id)
+
+    @Test fun aFoldedFolderHidesItsSubfoldersAtEveryDepth() {
+        val all = Folders.ordered(listOf(box("inbox", role = "inbox"), box("a"), box("a1", parent = "a"), box("a11", parent = "a1"), box("b")))
+        assertEquals(setOf("a", "a1"), Folders.expandable(all))
+        assertEquals(listOf("inbox", "a", "b"), Folders.visible(all, setOf("a")).map { it.mailbox.id })
+        assertEquals(listOf("inbox", "a", "a1", "b"), Folders.visible(all, setOf("a1")).map { it.mailbox.id })
+        assertEquals(all, Folders.visible(all, emptySet()))
+        // A folded folder without subfolders hides nothing.
+        assertEquals(all.map { it.mailbox.id }, Folders.visible(all, setOf("b")).map { it.mailbox.id })
+    }
+
+    @Test fun theDrawerOpensAtTheTopOrAtAShownFolderThatIsLower() {
+        assertEquals(0, Folders.scrollTarget(null, 50, 1000))
+        assertEquals(0, Folders.scrollTarget(400, 50, 1000))
+        assertEquals(1500 - 333, Folders.scrollTarget(1500, 50, 1000))
+    }
 }

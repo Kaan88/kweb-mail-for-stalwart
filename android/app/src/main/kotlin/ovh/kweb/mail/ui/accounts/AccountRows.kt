@@ -10,7 +10,11 @@ data class AccountRow(
     /** The login (with the host where two logins are alike) when the user named the account: the line under the name; else null. */
     val login: String?,
     val host: String,
+    /** The account's address (its login): the line under the name in the lists of accounts. */
+    val address: String,
     val initial: String,
+    /** Which of the theme's three accent pairs the round letter takes ([AccountRows.tone]); stable for the account. */
+    val tone: Int,
     /** Unread mail in the Inbox; null while it is not known yet. */
     val unread: Int?,
     val active: Boolean,
@@ -35,7 +39,9 @@ object AccountRows {
                 label = labels[r.id] ?: r.username,
                 login = if (names[r.id].isNullOrBlank()) null else logins[r.id],
                 host = AccountLabels.host(r.serverUrl),
-                initial = initial(r.username),
+                address = r.username,
+                initial = initial(names[r.id]?.takeIf { it.isNotBlank() } ?: r.username),
+                tone = tone(r.id),
                 unread = unread[r.id],
                 active = r.id == activeId,
                 needsSignIn = r.id in needsSignIn,
@@ -46,6 +52,14 @@ object AccountRows {
     /** The letter in the round picture of an account: the first letter or digit of the login, in capitals. */
     fun initial(username: String): String =
         username.firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString() ?: "?"
+
+    /** The accent pair of an account's letter: 0 primary, 1 secondary, 2 tertiary, from a stable hash of the account id. */
+    fun tone(accountId: String): Int = (accountId.hashCode() and Int.MAX_VALUE) % TONES
+
+    const val TONES = 3
+
+    /** The line under an account's name: its address, left out where it would only repeat the name. */
+    fun secondLine(row: AccountRow): String? = row.address.takeIf { it.isNotBlank() && it != row.label }
 
     /** Names of accounts are shown (in notifications, headers, settings) only when there is more than one. */
     fun showsAccountNames(count: Int): Boolean = count > 1

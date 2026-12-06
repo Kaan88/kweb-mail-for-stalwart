@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
@@ -58,6 +59,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -95,8 +97,13 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
@@ -171,6 +178,8 @@ fun MailListScreen(
     onOpenLabel: (labelId: String, name: String) -> Unit = { _, _ -> },
     /** Opens the chat with the assistant, from the entry in the drawer. */
     onOpenChat: () -> Unit = {},
+    /** Opens the list of messages held back to be sent later (the drawer's Scheduled entry). */
+    onOpenScheduled: () -> Unit = {},
     /** Opens one mail of a catch-up result (the conversation and the message). */
     onOpenMail: (threadId: String, messageId: String) -> Unit = { _, _ -> },
     /** Opens the editor filled in from a card of the catch-up's "Find to-dos and dates". */
@@ -193,6 +202,11 @@ fun MailListScreen(
     val snackbar = remember { SnackbarHostState() }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
+    val accountId = LocalAccountSession.current.record.id
+    val foldPrefs = UiPrefs(LocalContext.current)
+    var collapsed by remember(accountId) { mutableStateOf(foldPrefs.collapsedFolders(accountId)) }
+    val drawerOpen = drawerState.currentValue == DrawerValue.Open
+    LaunchedEffect(drawerOpen) { if (drawerOpen) vm.refreshScheduled() }
     val resources = LocalResources.current
     var accountSheet by rememberSaveable { mutableStateOf(false) }
     // The chosen conversations are asked about a folder to move to / a delete forever; one swiped row in Trash is asked about alone.
@@ -260,6 +274,7 @@ fun MailListScreen(
     }
     AskForNotificationsOnce()
     // Registered first, so the drawer's (below) is asked first when both are up: Back closes the drawer, then the selection.
+    BackHandler(enabled = !selecting && ListRules.backShowsInbox(state.current, state.filter)) { vm.selectFolder(null) }
     BackHandler(enabled = selecting) { vm.clearSelection() }
     // Leaving for a screen outside the list: the drawer is shut at once (not animated), so it is closed on the way back.
     val leaveDrawer: (() -> Unit) -> Unit = { go ->
@@ -355,6 +370,14 @@ fun MailListScreen(
                 currentId = current?.id,
                 withSubfolders = state.subfolderIds,
                 allFolders = state.mailboxes,
+                collapsed = collapsed,
+                onToggleCollapsed = { id ->
+                    collapsed = if (id in collapsed) collapsed - id else collapsed + id
+                    foldPrefs.setCollapsedFolders(accountId, collapsed)
+                },
+                open = drawerOpen,
+                scheduled = state.scheduled ?: 0,
+                onScheduled = { leaveDrawer { onOpenScheduled() } },
                 onFolder = {
                     scope.launch { drawerState.close() }
                     vm.selectFolder(it)
@@ -447,8 +470,10 @@ fun MailListScreen(
                     }
                     FilterChips(
                         current?.let { if (SubfolderRules.isCombined(state.scope)) stringResource(R.string.list_with_subfolders, folderName(it)) else folderName(it) },
+                        current?.role,
                         state.filter,
                         vm::selectFilter,
+                        onFolder = { scope.launch { drawerState.open() } },
                     )
                 }
             },
@@ -732,15 +757,26 @@ private fun SearchPill(initial: String, onSearch: () -> Unit, onMenu: () -> Unit
 }
 
 @Composable
-private fun FilterChips(folderName: String?, filter: ListFilter, onFilter: (ListFilter) -> Unit) {
+private fun FilterChips(folderName: String?, folderRole: String?, filter: ListFilter, onFilter: (ListFilter) -> Unit, onFolder: () -> Unit) {
     Row(
         Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 14.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Chip(folderName ?: stringResource(R.string.folder_inbox), filter == ListFilter.ALL) { onFilter(ListFilter.ALL) }
-        Chip(stringResource(R.string.filter_unread), filter == ListFilter.UNREAD) { onFilter(ListFilter.UNREAD) }
-        Chip(stringResource(R.string.filter_flagged), filter == ListFilter.FLAGGED) { onFilter(ListFilter.FLAGGED) }
-        Chip(stringResource(R.string.filter_files), filter == ListFilter.ATTACHMENTS) { onFilter(ListFilter.ATTACHMENTS) }
+        // The folder chip says where the list is and opens the folder drawer; the others filter it, and a second tap on one lifts it.
+        AssistChip(
+            onClick = onFolder,
+            label = { Text(folderName ?: stringResource(R.string.folder_inbox)) },
+            shape = RoundedCornerShape(10.dp),
+            leadingIcon = { FolderIcon(folderRole, Modifier.size(18.dp)) },
+            trailingIcon = { Icon(Icons.Filled.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(18.dp)) },
+        )
+        for ((value, label) in listOf(
+            ListFilter.UNREAD to R.string.filter_unread,
+            ListFilter.FLAGGED to R.string.filter_flagged,
+            ListFilter.ATTACHMENTS to R.string.filter_files,
+        )) {
+            Chip(stringResource(label), filter == value) { onFilter(if (filter == value) ListFilter.ALL else value) }
+        }
     }
 }
 
@@ -766,6 +802,14 @@ private fun DrawerContent(
     currentId: String?,
     withSubfolders: Set<String>,
     allFolders: List<Mailbox>,
+    /** The folders folded up (their subfolders hidden), and the fold or unfold of one. */
+    collapsed: Set<String>,
+    onToggleCollapsed: (String) -> Unit,
+    /** The drawer is open: it then starts at the top (or at the shown folder when that is lower). */
+    open: Boolean,
+    /** Messages held back to be sent later; the entry shows only above zero. */
+    scheduled: Int,
+    onScheduled: () -> Unit,
     onFolder: (String) -> Unit,
     onSubfolders: (Mailbox, Boolean) -> Unit,
     onMarkAllRead: (Mailbox, Boolean) -> Unit,
@@ -787,12 +831,20 @@ private fun DrawerContent(
     onAccountChosen: () -> Unit,
 ) {
     ModalDrawerSheet {
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 16.dp)) {
+        val scroll = rememberScrollState()
+        var selectedTop by remember { mutableStateOf<Int?>(null) }
+        var selectedHeight by remember { mutableStateOf(0) }
+        val viewport = with(LocalDensity.current) { LocalConfiguration.current.screenHeightDp.dp.roundToPx() }
+        // The drawer is kept while closed, so it would open where it was left: back to the top, or to the shown folder.
+        LaunchedEffect(open) { if (open) scroll.scrollTo(Folders.scrollTarget(selectedTop, selectedHeight, viewport)) }
+        Column(Modifier.verticalScroll(scroll).padding(horizontal = 12.dp, vertical = 16.dp)) {
             DrawerAccountHeader(username, onAccountChosen)
             val openShare = LocalOpenShare.current
+            val expandable = remember(folders) { Folders.expandable(folders) }
+            val shown = remember(folders, collapsed) { Folders.visible(folders, collapsed) }
             // The system folders, then a line, then the user's own.
-            val firstOwn = folders.indexOfFirst { it.depth == 0 && it.mailbox.role !in Folders.ROLE_ORDER }
-            folders.forEachIndexed { index, entry ->
+            val firstOwn = shown.indexOfFirst { it.depth == 0 && it.mailbox.role !in Folders.ROLE_ORDER }
+            shown.forEachIndexed { index, entry ->
                 val folder = entry.mailbox
                 if (index == firstOwn && index > 0) HorizontalDivider(Modifier.padding(vertical = 8.dp))
                 val unread = folder.unreadEmails.toInt()
@@ -804,15 +856,25 @@ private fun DrawerContent(
                 val hasMenu = shareable || subfolders || markAll || FolderRules.menu(folder, withBell = true).isNotEmpty()
                 val shareName = folderName(folder)
                 val press = rememberPressPoint()
+                val canFold = folder.id in expandable
+                val folded = folder.id in collapsed
                 // The indent is the Box's, so the row and the menu's point share one set of pixels.
-                Box(Modifier.padding(start = (16 * entry.depth).dp)) {
+                Box(
+                    Modifier.padding(start = (16 * entry.depth).dp).then(
+                        if (folder.id == currentId) {
+                            Modifier.onGloballyPositioned { selectedTop = it.positionInParent().y.toInt(); selectedHeight = it.size.height }
+                        } else {
+                            Modifier
+                        },
+                    ),
+                ) {
                     NavigationDrawerItem(
                         label = { Text(folderName(folder), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         selected = folder.id == currentId,
                         onClick = { onFolder(folder.id) },
                         modifier = if (hasMenu) Modifier.longPressMenu(stringResource(R.string.folders_options_for, folderName(folder)), press) { menuOpen = true } else Modifier,
                         icon = { FolderIcon(folder.role) },
-                        badge = if (unread > 0 || bell) {
+                        badge = if (unread > 0 || bell || canFold) {
                             {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                     if (bell) {
@@ -825,6 +887,24 @@ private fun DrawerContent(
                                     if (unread > 0) {
                                         val description = pluralStringResource(R.plurals.unread_count, unread, unread)
                                         Text(unread.toString(), modifier = Modifier.semantics { contentDescription = description })
+                                    }
+                                    if (canFold) {
+                                        Box(
+                                            Modifier
+                                                .size(32.dp)
+                                                .clip(CircleShape)
+                                                .clickable(
+                                                    role = Role.Button,
+                                                    onClickLabel = stringResource(if (folded) R.string.folders_unfold else R.string.folders_fold),
+                                                ) { onToggleCollapsed(folder.id) },
+                                            contentAlignment = Alignment.Center,
+                                        ) {
+                                            Icon(
+                                                if (folded) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowUp,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(20.dp),
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -875,6 +955,16 @@ private fun DrawerContent(
                             },
                         ) { onFolderMenu(folder, it) }
                     }
+                }
+                // Messages held back: an entry right below Drafts, only while there are some.
+                if (folder.role == "drafts" && scheduled > 0) {
+                    NavigationDrawerItem(
+                        label = { Text(stringResource(R.string.scheduled_title)) },
+                        selected = false,
+                        onClick = onScheduled,
+                        icon = { Icon(painterResource(R.drawable.ic_schedule), contentDescription = null) },
+                        badge = { Text(scheduled.toString()) },
+                    )
                 }
             }
             NavigationDrawerItem(
@@ -951,11 +1041,12 @@ private fun DrawerAccountHeader(username: String, onChosen: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Avatar(active?.initial ?: Sender.initial(username, ""), strong = true)
+        Avatar(active?.initial ?: Sender.initial(username, ""), strong = true, tone = active?.tone)
         Column(Modifier.weight(1f)) {
             Text(active?.label ?: username, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (active != null && (active.login != null || AccountRows.showsAccountNames(ui.rows.size))) {
-                Text(active.login ?: active.host, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            val second = active?.let { AccountRows.secondLine(it) }
+            if (second != null) {
+                Text(second, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
         Icon(Icons.Filled.KeyboardArrowDown, contentDescription = null, tint = colors.onSurfaceVariant)

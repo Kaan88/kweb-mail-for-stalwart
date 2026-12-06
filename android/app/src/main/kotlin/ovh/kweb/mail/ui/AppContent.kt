@@ -120,7 +120,7 @@ fun AppContent(app: AppViewModel = viewModel()) {
             } else {
                 key(current.record.id) {
                     val owner = remember(current.record.id) { AccountStoreOwner(application, current, app.accountStore) }
-                    val ui = remember(rows) { AccountsUi(rows, app::selectAccount, { app.open(Route.AddAccount) }, { app.open(Route.Settings) }) }
+                    val ui = remember(rows) { AccountsUi(rows, app::selectAccount, { app.open(Route.AddAccount) }, { app.open(Route.Settings) }, app::selectAccountBySwipe) }
                     CompositionLocalProvider(
                         LocalAccountSession provides current,
                         LocalViewModelStoreOwner provides owner,
@@ -170,6 +170,12 @@ private fun SignedInContent(app: AppViewModel, snackbar: SnackbarHostState) {
             val unread by remember(mailList) {
                 mailList.state.map { s -> s.mailboxes.firstOrNull { it.role == "inbox" }?.unreadEmails?.toInt() ?: 0 }.distinctUntilChanged()
             }.collectAsStateWithLifecycle(0)
+            // With Home on, the Mail tab's badge is the unread tile's count (it may cover more than the Inbox).
+            val homeVm: ovh.kweb.mail.ui.home.HomeViewModel = viewModel()
+            val homeOnBadge by HomeSetting.enabled.collectAsStateWithLifecycle()
+            LaunchedEffect(homeVm, homeOnBadge) { if (homeOnBadge) homeVm.load() }
+            val homeState by homeVm.state.collectAsStateWithLifecycle()
+            val badge = ovh.kweb.mail.ui.home.HomeRules.mailBadge(homeOnBadge, homeState.loaded, homeState.unread, unread)
             LaunchedEffect(mailList, command) {
                 val c = command ?: return@LaunchedEffect
                 if (c.accountId != account) return@LaunchedEffect
@@ -189,7 +195,7 @@ private fun SignedInContent(app: AppViewModel, snackbar: SnackbarHostState) {
                 )
             }
             val homeOn by HomeSetting.enabled.collectAsStateWithLifecycle()
-            val bottomBar: @Composable () -> Unit = { MainNavBar(stack.last(), unread, app::switchTo, homeOn) }
+            val bottomBar: @Composable () -> Unit = { MainNavBar(stack.last(), badge, app::switchTo, homeOn) }
             // What a finding of the attention layer can open: a conversation, or the editor (the user saves it himself).
             val attentionNav = remember(app) {
                 AttentionNav(
@@ -222,6 +228,7 @@ private fun SignedInContent(app: AppViewModel, snackbar: SnackbarHostState) {
                     onOpenFolders = { folderId, action -> app.open(Route.Folders(folderId, action)) },
                     onOpenLabel = { id, name -> app.open(Route.Label(id, name)) },
                     onOpenChat = { app.open(Route.AssistantChat) },
+                    onOpenScheduled = { app.open(Route.Scheduled) },
                     onOpenMail = { threadId, messageId -> app.open(Route.Thread(threadId, null, messageId)) },
                     onAddToCalendar = { app.open(Route.EditEvent(null, it.start.take(10), prefill = it)) },
                     bottomBar = bottomBar,
@@ -229,7 +236,10 @@ private fun SignedInContent(app: AppViewModel, snackbar: SnackbarHostState) {
                 )
                 Route.Home -> HomeScreen(
                     actions = HomeActions(
-                        openMail = { app.switchTo(Route.MailList) },
+                        openMail = { folderId ->
+                            mailList.show(folderId, uniffi.kweb_core.ListFilter.UNREAD)
+                            app.switchTo(Route.MailList)
+                        },
                         openFlagged = {
                             mailList.selectFolder(null)
                             mailList.selectFilter(uniffi.kweb_core.ListFilter.FLAGGED)

@@ -83,7 +83,8 @@ import uniffi.kweb_core.TileSwitches
 
 /** What the Home tab can open; each tile opens its place. */
 class HomeActions(
-    val openMail: () -> Unit,
+    /** The unread tile: the folder to open with the Unread filter (null: the Inbox). */
+    val openMail: (folderId: String?) -> Unit,
     val openFlagged: () -> Unit,
     val openCalendar: () -> Unit,
     val openFiles: () -> Unit,
@@ -214,7 +215,7 @@ fun HomeScreen(
             }
 
             if (tiles.unread) {
-                UnreadTile(state, marked, sparks(HomeTile.UNREAD), actions.openMail) { openSheet(HomeTile.UNREAD) }
+                UnreadTile(state, marked, sparks(HomeTile.UNREAD), { actions.openMail(state.unreadFolderId) }) { openSheet(HomeTile.UNREAD) }
             }
             val showEvent = tiles.nextEvent
             val showFlagged = tiles.flagged
@@ -310,7 +311,7 @@ private fun Tile(
 private fun UnreadTile(state: HomeState, marked: Set<String>, sparks: Int, onClick: () -> Unit, onSpark: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     Tile(
-        stringResource(R.string.home_tile_unread), painterResource(R.drawable.ic_mail), colors.primaryContainer, colors.onPrimaryContainer, onClick,
+        stringResource(if (state.unreadInboxOnly) R.string.home_tile_unread else R.string.home_tile_unread_all), painterResource(R.drawable.ic_mail), colors.primaryContainer, colors.onPrimaryContainer, onClick,
         sparks = sparks, onSpark = onSpark,
     ) {
         Row(verticalAlignment = Alignment.Top) {

@@ -217,6 +217,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { switchAccount(accountId) }
     }
 
+    /** A swipe on the avatar chose [accountId]: the switch is made and a short line says which account it is now. */
+    fun selectAccountBySwipe(accountId: String, label: String) {
+        viewModelScope.launch {
+            if (switchAccount(accountId) && label.isNotBlank()) {
+                noticeChannel.trySend(UiMessage.Text(getApplication<Application>().getString(R.string.accounts_now, label)))
+            }
+        }
+    }
+
     /**
      * Something arrived for the account named by [accountExtra] (null: the one that was there before several
      * existed). Unknown account: dropped. Otherwise [SwitchRules] decides whether it is opened, opened after
@@ -251,7 +260,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** The root screen a tab of the bottom bar leads to. Each side keeps its own state in its view model. */
     fun switchTo(root: Route) {
         if (SessionState.signedIn.value != true) return
-        stackFlow.value = BackStack.switchTo(root)
+        stackFlow.value = BackStack.switchTo(root, HomeSetting.enabled.value)
     }
 
     /** The activity was opened from the summary of one account's mail: show that account. */

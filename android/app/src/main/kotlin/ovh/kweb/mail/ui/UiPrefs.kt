@@ -149,7 +149,17 @@ class UiPrefs(context: Context) {
     fun homeFolders(accountId: String): Set<String> = prefs.getStringSet(HOME_FOLDERS + accountId, null)?.toSet().orEmpty()
 
     /** Drops what is kept here for an account that was removed. */
-    fun forgetAccount(accountId: String) = prefs.edit { remove(HOME_FOLDERS + accountId) }
+    fun forgetAccount(accountId: String) = prefs.edit {
+        remove(HOME_FOLDERS + accountId)
+        remove(COLLAPSED_FOLDERS + accountId)
+    }
+
+    /** The folders of the drawer the user folded up (their subfolders are hidden), per account. */
+    fun collapsedFolders(accountId: String): Set<String> = prefs.getStringSet(COLLAPSED_FOLDERS + accountId, null)?.toSet().orEmpty()
+
+    fun setCollapsedFolders(accountId: String, ids: Set<String>) = prefs.edit {
+        if (ids.isEmpty()) remove(COLLAPSED_FOLDERS + accountId) else putStringSet(COLLAPSED_FOLDERS + accountId, ids.toSet())
+    }
 
     fun setHomeFolders(accountId: String, ids: Set<String>) = prefs.edit {
         if (ids.isEmpty()) remove(HOME_FOLDERS + accountId) else putStringSet(HOME_FOLDERS + accountId, ids.toSet())
@@ -167,6 +177,7 @@ class UiPrefs(context: Context) {
 
     private companion object {
         const val HOME_FOLDERS = "home_folders_"
+        const val COLLAPSED_FOLDERS = "collapsed_folders_"
         const val SWIPE_RIGHT = "actions_swipe_right"
         const val SWIPE_LEFT = "actions_swipe_left"
         const val CONFIRM_DELETE = "actions_confirm_delete"

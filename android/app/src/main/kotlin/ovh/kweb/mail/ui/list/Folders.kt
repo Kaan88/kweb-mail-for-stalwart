@@ -35,6 +35,30 @@ object Folders {
         return out
     }
 
+    /** The ids of the folders that have subfolders in [entries] (the drawer's order: a folder's subfolders follow it, one level deeper). */
+    fun expandable(entries: List<FolderEntry>): Set<String> =
+        entries.filterIndexed { i, e -> entries.getOrNull(i + 1)?.let { it.depth > e.depth } == true }.map { it.mailbox.id }.toSet()
+
+    /** [entries] without what is under a folded folder (a folder in [collapsed] that has subfolders). */
+    fun visible(entries: List<FolderEntry>, collapsed: Set<String>): List<FolderEntry> {
+        if (collapsed.isEmpty()) return entries
+        val parents = expandable(entries)
+        val out = ArrayList<FolderEntry>()
+        var hiddenBelow: Int? = null
+        for (e in entries) {
+            val limit = hiddenBelow
+            if (limit != null && e.depth > limit) continue
+            hiddenBelow = null
+            out += e
+            if (e.mailbox.id in collapsed && e.mailbox.id in parents) hiddenBelow = e.depth
+        }
+        return out
+    }
+
+    /** Where the drawer scrolls to on opening: the top, or, when the shown folder is lower than the first screen, near it. */
+    fun scrollTarget(selectedTop: Int?, selectedHeight: Int, viewport: Int): Int =
+        if (selectedTop == null || viewport <= 0 || selectedTop + selectedHeight <= viewport) 0 else selectedTop - viewport / 3
+
     fun withRole(mailboxes: List<Mailbox>, role: String): Mailbox? = mailboxes.firstOrNull { it.role == role }
 
     private val SIBLINGS = compareBy<Mailbox>({ it.sortOrder }, { it.name.lowercase() })
