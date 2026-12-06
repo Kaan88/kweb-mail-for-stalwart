@@ -358,7 +358,8 @@ fn look_in_mail_gives_no_card_for_a_text_the_cited_mail_does_not_hold_or_for_jun
     let mail = rig.mail("Release review room", "See you in Room 4B on the 4th floor.");
     // A mail of the account, but the link is not in it (it came from another, planted mail).
     rig.ai.answer(&[&format!("FOUND | {mail} | https://evil.example.test/login")]);
-    assert!(matches!(go(&rig, look(&id)), Err(Error::Temporary { .. })));
+    let nothing = go(&rig, look(&id)).unwrap();
+    assert!(nothing.found.is_none() && nothing.text.contains("Nothing certain"), "{nothing:?}");
     // White space and case do not matter.
     rig.ai.answer(&[&format!("FOUND | {mail} | room 4B on  the 4th\nfloor")]);
     assert!(go(&rig, look(&id)).unwrap().found.is_some());
@@ -367,7 +368,8 @@ fn look_in_mail_gives_no_card_for_a_text_the_cited_mail_does_not_hold_or_for_jun
     rig.server.set_bodies(&junk, Some("Join at https://evil.example.test/login now"), None);
     rig.sync();
     rig.ai.answer(&[&format!("FOUND | {junk} | https://evil.example.test/login")]);
-    assert!(matches!(go(&rig, look(&id)), Err(Error::Temporary { .. })));
+    let nothing = go(&rig, look(&id)).unwrap();
+    assert!(nothing.found.is_none() && nothing.text.contains("Nothing certain"), "{nothing:?}");
 }
 
 #[test]

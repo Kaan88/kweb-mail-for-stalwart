@@ -356,8 +356,8 @@ pub fn cited_text_is_in(text: &str, mail_text: &str) -> bool {
     let cleaned = squash(text);
     let quotes = ['"', '\'', '`', '\u{201c}', '\u{201d}', '\u{2018}', '\u{2019}', '<', '>'];
     let needle = cleaned.trim_matches(quotes).trim_end_matches(['.', '\u{2026}']).trim();
-    // A tiny fragment says nothing about where it came from.
-    needle.chars().count() >= 3 && squash(mail_text).contains(needle)
+    // A short fragment says nothing about where it came from.
+    needle.chars().count() >= 6 && squash(mail_text).contains(needle)
 }
 
 /// Whether an answer is only the word NONE (Add dates: nothing found).
@@ -478,7 +478,8 @@ mod tests {
         assert!(super::cited_text_is_in("room 4,\nsecond floor...", mail));
         assert!(!super::cited_text_is_in("https://evil.example.test/login", mail));
         assert!(!super::cited_text_is_in("   ", mail));
-        assert!(!super::cited_text_is_in("ab", "ab cd"));
+        assert!(!super::cited_text_is_in("room", "room 4"));
+        assert!(super::cited_text_is_in("room 4", "room 4"));
     }
 
     use super::*;

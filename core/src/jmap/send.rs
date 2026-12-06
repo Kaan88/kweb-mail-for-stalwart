@@ -406,17 +406,14 @@ impl Connection {
     /// `Delivered-To` and `X-Original-To` headers (where the server writes the mailbox a Bcc or a list
     /// mail was delivered to). Only these properties are asked for, by id, in batches. A message the
     /// server no longer has is left out; one with none of them has an empty list. Used to tell which of
-    /// the user's addresses a mail came to, so the headers of a cached window are fetched once. The third
-    /// value is whether its content type says it is encrypted.
-    pub async fn receivers(&self, ids: &[String]) -> Result<Vec<(String, Vec<Address>, bool)>> {
+    /// the user's addresses a mail came to, so the headers of a cached window are fetched once.
+    pub async fn receivers(&self, ids: &[String]) -> Result<Vec<(String, Vec<Address>)>> {
         const HEADERS: [&str; 2] = ["Delivered-To", "X-Original-To"];
         let property = |name: &str| format!("header:{name}:asText:all");
         let mut out = Vec::with_capacity(ids.len());
         for chunk in ids.chunks(self.get_batch()) {
             let mut properties = vec!["id".to_string(), "cc".to_string()];
             properties.extend(HEADERS.map(property));
-            // The top content type says whether the message is encrypted; only this header is read.
-            properties.push(property("Content-Type"));
             let args = json!({ "accountId": self.account_id, "ids": chunk, "properties": properties });
             let responses = self.call(&[MAIL_CAPABILITY], &[("Email/get", args)]).await?;
             let get = response(&responses, "Email/get")?;
@@ -437,8 +434,26 @@ impl Connection {
                         .into_iter()
                         .map(|email| Address { name: String::new(), email }),
                 );
-                let content_type = strings(&email[property("Content-Type")]).into_iter().next().unwrap_or_default();
-                out.push((id.to_string(), found, crate::crypto::content_type_is_encrypted(&content_type)));
+                out.push((id.to_string(), found));
+            }
+        }
+        Ok(out)
+    }
+
+    /// For each of these messages whether its top content type says it is encrypted (`multipart/encrypted`,
+    /// `application/pkcs7-mime`). Its own request, so that a server that refuses the header cannot disturb
+    /// [`Connection::receivers`]. A message the server no longer has is left out.
+    pub async fn encrypted_flags(&self, ids: &[String]) -> Result<Vec<(String, bool)>> {
+        let property = "header:Content-Type:asText:all";
+        let mut out = Vec::with_capacity(ids.len());
+        for chunk in ids.chunks(self.get_batch()) {
+            let args = json!({ "accountId": self.account_id, "ids": chunk, "properties": ["id", property] });
+            let responses = self.call(&[MAIL_CAPABILITY], &[("Email/get", args)]).await?;
+            let get = response(&responses, "Email/get")?;
+            for email in get["list"].as_array().into_iter().flatten() {
+                let Some(id) = email["id"].as_str() else { continue };
+                let content_type = strings(&email[property]).into_iter().next().unwrap_or_default();
+                out.push((id.to_string(), crate::crypto::content_type_is_encrypted(&content_type)));
             }
         }
         Ok(out)

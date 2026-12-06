@@ -998,9 +998,10 @@ fn the_other_recipients_are_fetched_once_and_only_by_id() {
     assert_eq!(rig.asked("Email/get"), before, "nothing new, nothing fetched");
     let id = to_address(&rig, "n", &["s@else.test"]);
     rig.sync();
-    // A request for the new header and one for its other recipients: no second round for the window.
+    // A request for the new header, one for its other recipients and one for its content type: no
+    // second round for the window.
     let after = rig.asked("Email/get");
-    assert!(after - before <= 3, "{} requests for one new mail", after - before);
+    assert!(after - before <= 4, "{} requests for one new mail", after - before);
     rig.sync();
     assert_eq!(rig.asked("Email/get"), after, "{id} has its recipients now");
 }

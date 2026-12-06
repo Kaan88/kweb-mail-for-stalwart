@@ -78,6 +78,8 @@ const DETAIL_CHARS: usize = 80;
 /// Limits of the fields of a line.
 const FROM_CHARS: usize = 120;
 const LINE_TEXT_CHARS: usize = 200;
+/// The preview of a line in a long search (more than 30 results).
+const SHORT_PREVIEW_CHARS: usize = 60;
 const DESCRIPTION_CHARS: usize = 4_000;
 
 const NO_TOOL: &str = "there is no such tool";
@@ -619,7 +621,7 @@ fn flags(header: &MessageHeader) -> String {
 }
 
 /// `id=… | thread=… | date | from | subject | preview | unread/starred`.
-fn message_line(header: &MessageHeader, zone: Tz, with_thread: bool) -> String {
+fn message_line(header: &MessageHeader, zone: Tz, with_thread: bool, preview_chars: usize) -> String {
     let thread = if with_thread { format!("thread={} | ", field(&header.thread_id, ID_CHARS)) } else { String::new() };
     format!(
         "id={} | {thread}{} | {} | {} | {} | {}",
@@ -627,7 +629,7 @@ fn message_line(header: &MessageHeader, zone: Tz, with_thread: bool) -> String {
         minute(wall(header.received_at, zone)),
         field(&sender(header), FROM_CHARS),
         field(&header.subject, LINE_TEXT_CHARS),
-        field(&header.preview, LINE_TEXT_CHARS),
+        field(&header.preview, preview_chars),
         flags(header)
     )
 }
@@ -658,6 +660,13 @@ fn search_mail(look: &Look<'_>, zone: Tz, args: &Value) -> Result<Vec<String>> {
     let found = look.search(query, folder.as_deref(), limit)?;
     let shown: Vec<&MessageHeader> = found.messages.iter().take(limit as usize).collect();
     let mut lines = vec![count_line(shown.len(), "found")];
+    if found.messages.len() > shown.len() {
+        lines[0] = format!(
+            "{} of {} messages found, the newest first, with the local date and time they arrived.",
+            shown.len(),
+            found.messages.len()
+        );
+    }
     if found.from_cache {
         lines.push(
             "The server could not be reached: these are only matches among the mail kept on the phone \
@@ -665,7 +674,9 @@ fn search_mail(look: &Look<'_>, zone: Tz, args: &Value) -> Result<Vec<String>> {
                 .into(),
         );
     }
-    lines.extend(shown.into_iter().map(|h| message_line(h, zone, true)));
+    // A long list gets short previews, so that more of it fits in a result.
+    let preview = if limit > 30 { SHORT_PREVIEW_CHARS } else { LINE_TEXT_CHARS };
+    lines.extend(shown.into_iter().map(|h| message_line(h, zone, true, preview)));
     Ok(lines)
 }
 
@@ -675,7 +686,7 @@ fn list_messages(look: &Look<'_>, zone: Tz, args: &Value) -> Result<Vec<String>>
     let found = look.list(&folder.id, limit)?;
     let shown: Vec<&MessageHeader> = found.iter().take(limit as usize).collect();
     let mut lines = vec![count_line(shown.len(), "in this folder")];
-    lines.extend(shown.into_iter().map(|h| message_line(h, zone, true)));
+    lines.extend(shown.into_iter().map(|h| message_line(h, zone, true, LINE_TEXT_CHARS)));
     Ok(lines)
 }
 
@@ -742,7 +753,7 @@ fn read_thread(look: &Look<'_>, zone: Tz, args: &Value) -> Result<Vec<String>> {
     if older > 0 {
         lines.push(format!("The {older} older ones were left out."));
     }
-    lines.extend(all[older..].iter().map(|h| message_line(h, zone, false)));
+    lines.extend(all[older..].iter().map(|h| message_line(h, zone, false, LINE_TEXT_CHARS)));
     Ok(lines)
 }
 
@@ -1557,6 +1568,15 @@ mod tests {
         assert_eq!(count(json!({ "query": "Subject" })), 21, "twenty by default");
         assert_eq!(count(json!({ "query": "Subject", "limit": 100 })), 101);
         assert_eq!(count(json!({ "query": "Subject", "limit": 5000 })), 101, "never more than a hundred");
+        // A long search gets short previews; a short one keeps the long ones.
+        for i in 1..=150 {
+            fake.edit(&format!("m{i}"), |m| m.preview = format!("Subject {}", "p".repeat(150)));
+        }
+        let long = text(&fake, "search_mail", json!({ "query": "Subject", "limit": 100 }));
+        assert!(long.lines().nth(1).unwrap().contains(&"p".repeat(40)), "{long}");
+        assert!(!long.lines().nth(1).unwrap().contains(&"p".repeat(61)), "{long}");
+        let short = text(&fake, "search_mail", json!({ "query": "Subject", "limit": 30 }));
+        assert!(short.lines().nth(1).unwrap().contains(&"p".repeat(150)));
     }
 
     #[test]

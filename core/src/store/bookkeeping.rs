@@ -41,7 +41,7 @@ impl Store {
     pub fn receivers_missing(&self, account_id: &str, limit: usize) -> Result<Vec<String>> {
         self.read(|c| {
             let mut stmt = c.prepare(
-                "SELECT id FROM messages WHERE account_id = ?1 AND (recv_json IS NULL OR encrypted IS NULL)
+                "SELECT id FROM messages WHERE account_id = ?1 AND recv_json IS NULL
                  ORDER BY received_at DESC, id DESC LIMIT ?2",
             )?;
             let rows = stmt.query_map(rusqlite::params![account_id, limit as i64], |r| r.get(0))?;
@@ -59,6 +59,18 @@ impl Store {
                 stmt.execute(rusqlite::params![account_id, id, json])?;
             }
             Ok(())
+        })
+    }
+
+    /// The ids of up to `limit` cached messages whose content type was never read, newest first.
+    pub fn encrypted_missing(&self, account_id: &str, limit: usize) -> Result<Vec<String>> {
+        self.read(|c| {
+            let mut stmt = c.prepare(
+                "SELECT id FROM messages WHERE account_id = ?1 AND encrypted IS NULL
+                 ORDER BY received_at DESC, id DESC LIMIT ?2",
+            )?;
+            let rows = stmt.query_map(rusqlite::params![account_id, limit as i64], |r| r.get(0))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
         })
     }
 

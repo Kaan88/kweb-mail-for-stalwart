@@ -300,14 +300,17 @@ impl Core {
                         let folders = self.store.list_mailboxes(&account_id)?;
                         // Not a mail of Spam or Trash or an encrypted one, and the place or link must stand in
                         // the mail it is attributed to (a planted mail cannot lend its words to another).
-                        if self.off_limits(&account_id, &header, &folders)? {
-                            return Err(unreadable());
+                        let body = match self.off_limits(&account_id, &header, &folders)? {
+                            true => None,
+                            false => Some(reader.body(&id).map_err(|_| unreadable())?),
+                        };
+                        // A citation that does not hold is not an answer: nothing certain was found.
+                        match body.filter(|b| logic::cited_text_is_in(&text, &request::mail_input(&header, b).text)) {
+                            Some(_) => {
+                                result.found = Some(AiFound { message: message_ref(&header, &folders), text });
+                            }
+                            None => result.text = "Nothing certain was found in your mail.".into(),
                         }
-                        let body = reader.body(&id).map_err(|_| unreadable())?;
-                        if !logic::cited_text_is_in(&text, &request::mail_input(&header, &body).text) {
-                            return Err(unreadable());
-                        }
-                        result.found = Some(AiFound { message: message_ref(&header, &folders), text });
                     }
                     None => result.text = "Nothing certain was found in your mail.".into(),
                 }
@@ -729,8 +732,9 @@ impl Reader for NoJunk<'_> {
     }
     fn body(&self, id: &str) -> Result<crate::model::MessageBody> {
         match self.inner.header(id)? {
-            Some(h) if !self.shown(&h) => Err(Error::invalid("that message is in Spam or Trash")),
-            _ => self.inner.body(id),
+            Some(h) if self.shown(&h) => self.inner.body(id),
+            Some(_) => Err(Error::invalid("that message is in Spam or Trash")),
+            None => Err(Error::invalid("that message is not in the mail on the phone")),
         }
     }
     fn thread(&self, thread_id: &str) -> Result<Vec<crate::model::MessageHeader>> {

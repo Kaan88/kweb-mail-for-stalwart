@@ -1576,7 +1576,11 @@ fn migration_fifteen_keeps_a_draft_made_before_the_html_quote() {
     ))
     .unwrap();
 
-    assert_eq!(schema::migrate(&mut conn, schema::MIGRATIONS).unwrap(), 3, "the quote, the formatting and the encrypted flag");
+    assert_eq!(
+        schema::migrate(&mut conn, schema::MIGRATIONS).unwrap(),
+        3,
+        "the quote, the formatting and the encrypted flag"
+    );
     let st = Store::init(conn).unwrap();
     let row = st.draft_get(A, "d1").unwrap().expect("the draft is still there");
     assert_eq!((row.draft.subject.as_str(), row.draft.body.as_str()), ("subject d1", "text"));
