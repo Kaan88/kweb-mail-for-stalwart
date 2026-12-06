@@ -105,7 +105,7 @@ internal fun RuleEditor(state: FiltersUi, editor: EditorState, c: FiltersControl
                     shape = Groups.shape(index, rule.actions.size),
                     action = action,
                     caps = caps,
-                    labels = state.labels.map { it.name },
+                    labels = RuleModel.labelChoices(state.labels),
                     folderGone = action.mailboxId != null && tree.none { it.id == action.mailboxId },
                     canRemove = rule.actions.size > 1,
                     onChange = { change -> c.edit { r -> r.copy(actions = r.actions.mapIndexed { i, x -> if (i == index) change(x) else x }) } },

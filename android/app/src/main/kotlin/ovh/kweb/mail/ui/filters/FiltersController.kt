@@ -36,6 +36,9 @@ sealed interface FiltersDialog {
     /** Switching on switches the away message off (the server cannot run both here). */
     data object SwitchOn : FiltersDialog
 
+    /** Switching off stops the away message too (the filters run it). */
+    data object SwitchOff : FiltersDialog
+
     data object DiscardEditor : FiltersDialog
 
     data object DiscardRaw : FiltersDialog
@@ -122,13 +125,16 @@ class FiltersController(
         scope.launch { readNow(quiet = true) }
     }
 
-    private fun apply(s: FiltersUi, core: FiltersState): FiltersUi =
-        s.copy(phase = FiltersPhase.READY, core = core, rules = parse(core), unsupported = null)
+    /** The core's answer on screen; rules that cannot be read are a failure, never an empty list a save would write. */
+    private fun apply(s: FiltersUi, core: FiltersState): FiltersUi {
+        val rules = parse(core) ?: return s.copy(phase = FiltersPhase.FAILED, core = null, rules = emptyList(), editor = null, unsupported = null)
+        return s.copy(phase = FiltersPhase.READY, core = core, rules = rules, unsupported = null)
+    }
 
-    private fun parse(core: FiltersState): List<RuleDraft> = try {
+    private fun parse(core: FiltersState): List<RuleDraft>? = try {
         RuleModel.parseList(core.rulesJson, zone)
     } catch (_: Json.ParseError) {
-        emptyList()
+        null
     }
 
     private suspend fun readNow(quiet: Boolean = false, info: UiMessage? = null) {
@@ -179,9 +185,15 @@ class FiltersController(
         if (stateFlow.value.busy) return
         if (!on) {
             if (core.scriptName.isEmpty()) return
+            if (core.offStopsVacation) return stateFlow.update { it.copy(dialog = FiltersDialog.SwitchOff) }
             return run { backend.setEnabled(false) }
         }
         if (core.vacationConflict) stateFlow.update { it.copy(dialog = FiltersDialog.SwitchOn) } else switchOn()
+    }
+
+    fun confirmSwitchOff() {
+        stateFlow.update { it.copy(dialog = null) }
+        run { backend.setEnabled(false) }
     }
 
     fun confirmSwitchOn() {
@@ -192,6 +204,8 @@ class FiltersController(
     /** With no script yet the core refuses to switch one on: the rules (none) are saved instead, which makes it and runs it. */
     private fun switchOn() {
         val core = stateFlow.value.core ?: return
+        // The rules would be the old script's: saving them is the migration, which asks first.
+        if (core.scriptName.isEmpty() && core.migrationPending) return askMigrate()
         if (core.scriptName.isEmpty()) run { backend.save(core.rulesJson) } else run { backend.setEnabled(true) }
     }
 
@@ -345,8 +359,14 @@ class FiltersController(
     fun saveEditor() {
         val s = stateFlow.value
         val editor = s.editor ?: return
-        if (s.busy || s.core == null || problem() != null) return
-        val json = RuleModel.listToJson(RuleModel.withRule(s.rules, editor.rule), zone)
+        val core = s.core
+        if (s.busy || core == null || problem() != null) return
+        // Only this rule is written; every other entry goes back to the core exactly as it came.
+        val json = try {
+            RuleModel.spliceRule(core.rulesJson, editor.rule, zone)
+        } catch (_: Json.ParseError) {
+            return
+        }
         run(onDone = { closeEditor() }) { backend.save(json) }
     }
 

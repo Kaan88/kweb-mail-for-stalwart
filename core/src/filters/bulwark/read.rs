@@ -81,6 +81,42 @@ fn mentions_include(text: &str) -> bool {
     })
 }
 
+/// The text after the rule part when `text` starts with what the generator writes from `meta`
+/// for the server's extensions with the spam guard's and mailbox ids' ones added or taken away.
+fn variant_match<'a>(text: &'a str, meta: &Metadata, tokens: &[String], extensions: &[String]) -> Option<&'a str> {
+    const GUARD: [&str; 2] = ["spamtestplus", "relational"];
+    let base: Vec<String> =
+        extensions.iter().filter(|e| !GUARD.contains(&e.as_str()) && *e != "mailboxid").cloned().collect();
+    [(false, false), (false, true), (true, false), (true, true)].into_iter().find_map(|(guard, mailboxid)| {
+        let mut ext = base.clone();
+        if guard {
+            ext.extend(GUARD.iter().map(|e| e.to_string()));
+        }
+        if mailboxid {
+            ext.push("mailboxid".into());
+        }
+        let expected = generate(
+            meta,
+            "",
+            &Options { external_requires: tokens, include_vacation: meta.include_vacation, extensions: &ext },
+        );
+        let expected = expected.strip_suffix('\n').unwrap_or(&expected);
+        text.strip_prefix(expected).filter(|rest| rest.is_empty() || rest.starts_with('\n'))
+    })
+}
+
+/// The metadata of a script whose comment can be read, whatever follows it.
+pub fn metadata_of(raw: &str) -> Option<Metadata> {
+    let text = raw.replace("\r\n", "\n");
+    let begin = text.find(METADATA_BEGIN)?;
+    if !text[..begin].trim().is_empty() {
+        return None;
+    }
+    let json_from = begin + METADATA_BEGIN.len();
+    let end = text[json_from..].find(METADATA_END)? + json_from;
+    Metadata::from_json(&text[json_from..end])
+}
+
 /// What a script says. `extensions` is what the server lists (the same list that decided
 /// what the script's author wrote).
 pub fn read(raw: &str, extensions: &[String]) -> Reading {
@@ -108,10 +144,21 @@ pub fn read(raw: &str, extensions: &[String]) -> Reading {
         &Options { external_requires: &tokens, include_vacation: meta.include_vacation, extensions },
     );
     let expected = expected.strip_suffix('\n').unwrap_or(&expected);
-    let (external_text, differs) = match text.strip_prefix(expected) {
-        Some(rest) if rest.is_empty() || rest.starts_with('\n') => {
+    let exact = text.strip_prefix(expected).filter(|rest| rest.is_empty() || rest.starts_with('\n'));
+    let variant = match exact {
+        Some(_) => None,
+        None => variant_match(&text, &meta, &tokens, extensions),
+    };
+    let (external_text, differs) = match (exact, variant) {
+        (Some(rest), _) => {
             let rest = js_trim(rest);
             (js_trim(rest.strip_prefix(EXTERNAL_HEADER).unwrap_or(rest)).to_string(), false)
+        }
+        (None, Some(rest)) => {
+            // Written by this generator when the server offered other extensions (it gained or
+            // lost the spam test or mailbox ids since): ours all the same, written anew on save.
+            let rest = js_trim(rest);
+            (js_trim(rest.strip_prefix(EXTERNAL_HEADER).unwrap_or(rest)).to_string(), true)
         }
         _ => {
             // Another version wrote the rule part. The header, on a line of its own, marks
@@ -128,7 +175,10 @@ pub fn read(raw: &str, extensions: &[String]) -> Reading {
         }
     };
     let keep_include = mentions_include(&external_text);
-    let external_requires = tokens.into_iter().filter(|t| t != "include" || keep_include).collect();
+    // Read through another set of extensions, a token the server no longer lists was ours
+    // (the server would refuse it in a script anyway).
+    let gone = |t: &String| variant.is_some() && !extensions.is_empty() && !extensions.contains(t);
+    let external_requires = tokens.into_iter().filter(|t| (t != "include" || keep_include) && !gone(t)).collect();
     Reading::Rules(Box::new(Parsed { meta, external_requires, external: external_text, differs }))
 }
 

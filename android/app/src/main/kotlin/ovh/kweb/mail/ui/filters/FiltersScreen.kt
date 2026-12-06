@@ -463,6 +463,13 @@ private fun FiltersDialogs(state: FiltersUi, c: FiltersController) {
             confirmButton = { TextButton(onClick = c::confirmSwitchOn) { Text(stringResource(R.string.filters_switch_on)) } },
             dismissButton = { TextButton(onClick = c::dismissDialog) { Text(stringResource(R.string.cancel)) } },
         )
+        FiltersDialog.SwitchOff -> AlertDialog(
+            onDismissRequest = c::dismissDialog,
+            title = { Text(stringResource(R.string.filters_switch_off_title)) },
+            text = { Text(stringResource(R.string.filters_switch_off_away)) },
+            confirmButton = { TextButton(onClick = c::confirmSwitchOff) { Text(stringResource(R.string.filters_switch_off)) } },
+            dismissButton = { TextButton(onClick = c::dismissDialog) { Text(stringResource(R.string.cancel)) } },
+        )
         FiltersDialog.DiscardEditor -> DiscardDialog(c::discardEditor, c::dismissDialog)
         FiltersDialog.DiscardRaw -> DiscardDialog(c::discardRaw, c::dismissDialog)
         FiltersDialog.ResetToVisual -> AlertDialog(
