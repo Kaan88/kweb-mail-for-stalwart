@@ -40,6 +40,18 @@ object DeviceCalendarRules {
 
     fun mayRequest(lastMs: Long, nowMs: Long): Boolean = lastMs == 0L || nowMs - lastMs >= MIN_GAP_MS || nowMs < lastMs
 
+    /**
+     * When a change the server announced is to be synced: 0 for now, else in how many milliseconds (the end of the gap since
+     * the last request), so that a burst becomes one sync now and one when the gap ends, and the last change is never lost.
+     */
+    fun delayFor(lastMs: Long, nowMs: Long): Long = if (mayRequest(lastMs, nowMs)) 0L else lastMs + MIN_GAP_MS - nowMs
+
+    /**
+     * Whether switching off may remove the Android account after the last run: only when no event still carries a change
+     * the server does not have. [waiting] is the run's own count.
+     */
+    fun mayRemove(waiting: Int): Boolean = waiting == 0
+
     /** The id every sync id of an account starts with. */
     fun syncPrefix(appAccountId: String): String = "$appAccountId/"
 }
@@ -71,6 +83,7 @@ data class DeviceRun(val kind: Kind, val numbers: List<Int> = emptyList()) {
                     report.conflicts.toInt(),
                     report.reverted.toInt(),
                     report.notSent.toInt(),
+                    report.refused.toInt(),
                 ),
             )
             DeviceSyncOutcome.STOPPED_TOO_MANY_DELETIONS -> DeviceRun(Kind.StoppedDeletions, listOf(report.heldBack.toInt()))

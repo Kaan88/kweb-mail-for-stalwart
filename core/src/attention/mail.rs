@@ -68,9 +68,16 @@ pub fn rules(input: &Input<'_>, out: &mut Vec<Finding>) {
         };
         let open = PhoneAction::OpenMail { message_id: m.id.clone(), thread_id: m.thread_id.clone() };
 
-        // The date: the subject first, then the preview.
-        let found = patterns::find_future_date(&m.subject, now_local)
-            .or_else(|| patterns::find_future_date(&m.preview, now_local));
+        // The date: the subject first, then the preview. "Tomorrow" and "on Friday" are read from the day the mail
+        // came, and the date is kept only while it is still ahead.
+        let received = c.local(m.received_at);
+        let ahead = |f: &patterns::Found| match f.time {
+            Some(t) => f.date.and_time(t) > now_local,
+            None => f.date >= now_local.date(),
+        };
+        let found = patterns::find_future_date(&m.subject, received)
+            .filter(ahead)
+            .or_else(|| patterns::find_future_date(&m.preview, received).filter(ahead));
         let deadline = patterns::has_deadline_word(&text) && (found.is_some() || patterns::has_amount(&text));
 
         if looks_like_an_invitation_file(m) {

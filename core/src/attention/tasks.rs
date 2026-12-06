@@ -9,10 +9,12 @@ fn first_titles(tasks: &[&Occurrence]) -> Vec<String> {
     tasks.iter().take(3).map(|t| t.title.clone()).collect()
 }
 
+/// The key of a finding about these tasks: their task ids, so that a repeating task keeps its key from one
+/// occurrence to the next and a finding the user swiped away stays away.
 fn ids_key(tasks: &[&Occurrence]) -> String {
-    let mut ids: Vec<String> =
-        tasks.iter().map(|t| format!("{}/{}", t.event_id, t.recurrence_id.as_deref().unwrap_or(""))).collect();
-    ids.sort();
+    let mut ids: Vec<&str> = tasks.iter().map(|t| t.event_id.as_str()).collect();
+    ids.sort_unstable();
+    ids.dedup();
     ids.join(",")
 }
 
@@ -22,6 +24,9 @@ pub fn rules(input: &Input<'_>, out: &mut Vec<Finding>) {
     let tomorrow = c.ts((c.local(today).date() + chrono::Duration::days(1)).and_hms_opt(0, 0, 0).unwrap_or_default());
     let mut open: Vec<&Occurrence> = input.entries.iter().filter(|e| e.is_task && !e.is_done).collect();
     open.sort_by_key(|t| (t.starts_at, t.event_id.clone()));
+    // A repeating task is one task: its earliest open occurrence stands for it.
+    let mut seen = std::collections::HashSet::new();
+    open.retain(|t| seen.insert(t.event_id.as_str()));
 
     let overdue: Vec<&Occurrence> = open.iter().copied().filter(|t| t.starts_at < today).collect();
     if !overdue.is_empty() {

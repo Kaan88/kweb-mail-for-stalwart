@@ -18,7 +18,7 @@
 //! - `CalendarEvent/set` validates only that the calendars exist: a start that is not a date
 //!   is stored as it is. A patch into a map the event does not have is `invalidPatch`.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use serde_json::{json, Map, Value};
 
@@ -45,6 +45,13 @@ pub struct Calendar {
     log: Vec<(u64, String, char)>,
     /// Makes `CalendarEvent/changes` answer `cannotCalculateChanges` once (the server lost its history).
     pub forget_history: bool,
+    /// `CalendarEvent/set` refuses for good (`forbidden`) an update or destroy of these event ids, and a create of an
+    /// event with one of these titles.
+    pub refuse: BTreeSet<String>,
+    /// `Calendar/get` answers with no calendars at all.
+    pub no_calendars: bool,
+    /// `CalendarEvent/set` fails as a method (`forbidden`), for every object.
+    pub set_fails: bool,
     /// The server's records of what others did: `CalendarEventNotification` (`event`) and
     /// `ShareNotification` (`share`), by id, as the server holds them until they are destroyed.
     pub event_notices: BTreeMap<String, Value>,
@@ -65,6 +72,9 @@ impl Default for Calendar {
             interfere: VecDeque::new(),
             log: Vec::new(),
             forget_history: false,
+            refuse: BTreeSet::new(),
+            no_calendars: false,
+            set_fails: false,
             event_notices: BTreeMap::new(),
             share_notices: BTreeMap::new(),
         };
@@ -226,7 +236,11 @@ impl Calendar {
 
     fn calendars_get(&self, args: &Value) -> Result<Value, MethodError> {
         let props = strings(args, "properties")?;
-        let list: Vec<Value> = self.calendars.iter().map(|c| pick(c, props.as_deref())).collect();
+        let list: Vec<Value> = if self.no_calendars {
+            Vec::new()
+        } else {
+            self.calendars.iter().map(|c| pick(c, props.as_deref())).collect()
+        };
         Ok(json!({ "accountId": ACCOUNT_ID, "state": self.state(), "list": list, "notFound": [] }))
     }
 
@@ -348,6 +362,9 @@ impl Calendar {
     }
 
     fn set(&mut self, args: &Value) -> Result<Value, MethodError> {
+        if self.set_fails {
+            return Err(MethodError { kind: "forbidden", description: "not allowed".into() });
+        }
         if args["ifInState"].as_str().is_some_and(|state| state != self.state()) {
             return Err(MethodError { kind: "stateMismatch", description: "the state has changed".into() });
         }
@@ -362,7 +379,12 @@ impl Calendar {
         };
         let (mut created, mut not_created) = (Map::new(), Map::new());
         let mut to_add = Vec::new();
+        let forbidden = || json!({ "type": "forbidden", "description": "not allowed" });
         for (cid, event) in args["create"].as_object().into_iter().flatten() {
+            if event["title"].as_str().is_some_and(|t| self.refuse.contains(t)) {
+                not_created.insert(cid.clone(), forbidden());
+                continue;
+            }
             match known(event) {
                 Ok(()) => to_add.push((cid.clone(), event.clone())),
                 Err(why) => {
@@ -379,6 +401,10 @@ impl Calendar {
 
         let (mut updated, mut not_updated) = (Map::new(), Map::new());
         for (id, patch) in args["update"].as_object().into_iter().flatten() {
+            if self.refuse.contains(id) {
+                not_updated.insert(id.clone(), forbidden());
+                continue;
+            }
             let Some(event) = self.events.get(id) else {
                 not_updated.insert(id.clone(), json!({ "type": "notFound" }));
                 continue;
@@ -402,7 +428,9 @@ impl Calendar {
 
         let (mut destroyed, mut not_destroyed) = (Vec::new(), Map::new());
         for id in strings(args, "destroy")?.unwrap_or_default() {
-            if self.remove(id) {
+            if self.refuse.contains(id) {
+                not_destroyed.insert(id.to_string(), forbidden());
+            } else if self.remove(id) {
                 destroyed.push(id.to_string());
             } else {
                 not_destroyed.insert(id.to_string(), json!({ "type": "notFound" }));

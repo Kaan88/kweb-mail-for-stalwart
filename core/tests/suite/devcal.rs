@@ -561,7 +561,168 @@ fn a_server_that_answers_with_nothing_is_not_believed() {
         rig.server.remove_event(id);
     }
     rig.server.forget_calendar_history();
+    rig.fake.add("cal1", "Dentist", 1_795_165_200_000);
     let report = rig.sync();
     assert_eq!(report.outcome, DeviceSyncOutcome::StoppedServerEmpty);
-    assert_eq!(rig.fake.rows().len(), 12);
+    assert_eq!(rig.fake.rows().len(), 13);
+    assert!(rig.server.events().is_empty(), "nothing new goes up while the guard holds");
+    assert_eq!(report.waiting, 1);
+}
+
+// ---- review fixes (2026-12-06) -----------------------------------------------------------------------
+
+fn plain(title: &str) -> Value {
+    json!({"@type": "Event", "title": title, "start": "2026-11-20T09:00:00", "timeZone": ZONE, "duration": "PT1H"})
+}
+
+#[test]
+fn a_guard_holds_back_deletions_only_and_the_phones_changes_still_go_up() {
+    let rig = Rig::new();
+    let ids: Vec<String> = (0..60).map(|n| rig.server.add_event(plain(&format!("E{n}")))).collect();
+    rig.sync();
+    for id in &ids[..55] {
+        rig.server.remove_event(id);
+    }
+    rig.fake.edit(&sid(&ids[58]), |r| r.title = "Edited here".into());
+    rig.fake.add("cal1", "Dentist", 1_795_165_200_000);
+
+    let report = rig.sync();
+    assert_eq!(report.outcome, DeviceSyncOutcome::StoppedTooManyDeletions);
+    assert_eq!((report.held_back, report.uploaded, report.created, report.waiting), (55, 1, 1, 0));
+    assert_eq!(rig.server.event(&ids[58]).unwrap()["title"], "Edited here");
+    assert!(rig.server.events().iter().any(|e| e["title"] == "Dentist"));
+    assert_eq!(rig.fake.rows().len(), 61, "nothing was deleted on the phone");
+
+    // An edit of an event the server no longer has stays while the guard holds.
+    rig.fake.edit(&sid(&ids[0]), |r| r.title = "Kept".into());
+    let report = rig.sync();
+    assert_eq!(report.outcome, DeviceSyncOutcome::StoppedTooManyDeletions);
+    assert_eq!(report.waiting, 1);
+    assert!(rig.fake.row(&sid(&ids[0])).dirty);
+}
+
+#[test]
+fn an_edit_in_a_calendar_switched_off_goes_up_before_the_calendar_goes() {
+    let rig = Rig::new();
+    rig.server.add_calendar("work", "Work", true, true);
+    let id = rig.server.add_event(json!({"@type": "Event", "title": "Report", "start": "2026-11-20T15:00:00",
+        "timeZone": ZONE, "duration": "PT1H", "calendarIds": {"work": true}}));
+    let gone = rig.server.add_event(json!({"@type": "Event", "title": "Old", "start": "2026-11-21T15:00:00",
+        "timeZone": ZONE, "duration": "PT1H", "calendarIds": {"work": true}}));
+    rig.sync();
+    rig.fake.edit(&sid(&id), |r| r.title = "Report v2".into());
+    rig.fake.delete(&sid(&gone));
+    rig.core.device_calendar_set("work".into(), false).unwrap();
+
+    let report = rig.sync();
+    assert_eq!(report.outcome, DeviceSyncOutcome::Done);
+    assert_eq!((report.uploaded, report.destroyed, report.waiting), (1, 1, 0));
+    assert_eq!(rig.server.event(&id).unwrap()["title"], "Report v2");
+    assert!(rig.server.event(&gone).is_none());
+    assert!(rig.fake.rows().is_empty());
+    assert!(rig.fake.calendars().iter().all(|c| c.sync_id != "app1/work"));
+}
+
+#[test]
+fn a_server_with_no_calendars_is_not_believed() {
+    let rig = Rig::new();
+    rig.server.add_event(lunch());
+    rig.sync();
+    rig.fake.add("cal1", "Dentist", 1_795_165_200_000);
+    rig.server.hide_calendars(true);
+    let report = rig.sync();
+    assert_eq!(report.outcome, DeviceSyncOutcome::StoppedServerEmpty);
+    assert_eq!(report.waiting, 1);
+    assert_eq!(rig.fake.rows().len(), 2);
+    assert_eq!(rig.fake.calendars().len(), 1);
+    rig.server.hide_calendars(false);
+    assert_eq!(rig.sync().outcome, DeviceSyncOutcome::Done);
+    assert_eq!(rig.server.events().len(), 2);
+}
+
+#[test]
+fn a_change_the_server_refuses_for_good_does_not_stop_the_others() {
+    let rig = Rig::new();
+    let (refused_edit, refused_delete, fine) =
+        (rig.server.add_event(plain("A")), rig.server.add_event(plain("B")), rig.server.add_event(plain("C")));
+    rig.sync();
+    rig.server.refuse_event(&refused_edit);
+    rig.server.refuse_event(&refused_delete);
+    rig.server.refuse_event("Not allowed");
+    rig.fake.edit(&sid(&refused_edit), |r| r.title = "A2".into());
+    rig.fake.delete(&sid(&refused_delete));
+    rig.fake.edit(&sid(&fine), |r| r.title = "C2".into());
+    rig.fake.add("cal1", "Not allowed", 1_795_165_200_000);
+
+    let report = rig.sync();
+    assert_eq!(report.outcome, DeviceSyncOutcome::Done);
+    assert_eq!((report.refused, report.uploaded, report.waiting), (3, 1, 0));
+    assert_eq!(rig.server.event(&fine).unwrap()["title"], "C2");
+    let a = rig.fake.row(&sid(&refused_edit));
+    assert_eq!((a.title.as_str(), a.dirty), ("A", false), "put back");
+    let b = rig.fake.row(&sid(&refused_delete));
+    assert!(!b.deleted && !b.dirty, "back");
+    assert!(rig.fake.titles().contains(&"Not allowed".to_string()), "a new event is kept");
+    // It is not sent again, and still counted.
+    let events = rig.server.events().len();
+    let report = rig.sync();
+    assert_eq!((report.refused, report.created, report.waiting), (1, 0, 0));
+    assert_eq!(rig.server.events().len(), events);
+    assert!(rig.fake.titles().contains(&"Not allowed".to_string()));
+}
+
+#[test]
+fn a_method_level_refusal_ends_the_run_and_keeps_the_phones_changes() {
+    let rig = Rig::new();
+    let (edited, deleted) = (rig.server.add_event(plain("A")), rig.server.add_event(plain("B")));
+    rig.sync();
+    rig.fake.edit(&sid(&edited), |r| r.title = "A2".into());
+    rig.fake.delete(&sid(&deleted));
+    rig.server.fail_calendar_sets(true);
+    let provider: Arc<dyn CalendarProvider> = rig.fake.clone();
+    assert!(rig.core.device_calendar_sync(provider, OWNER.into(), ZONE.into()).is_err());
+    let a = rig.fake.row(&sid(&edited));
+    assert_eq!((a.title.as_str(), a.dirty), ("A2", true), "kept, not put back");
+    assert!(rig.fake.row(&sid(&deleted)).deleted);
+    rig.server.fail_calendar_sets(false);
+    let report = rig.sync();
+    assert_eq!((report.uploaded, report.destroyed, report.refused), (1, 1, 0));
+}
+
+#[test]
+fn a_move_between_own_calendars_goes_up_and_one_that_may_not_is_put_back() {
+    let rig = Rig::new();
+    rig.server.add_calendar("work", "Work", true, true);
+    rig.server.add_calendar("ro", "Read only", true, false);
+    let (moved, stuck) = (rig.server.add_event(lunch()), rig.server.add_event(all_day()));
+    rig.sync();
+
+    rig.fake.edit(&sid(&moved), |r| r.calendar_sync_id = "app1/work".into());
+    rig.fake.edit(&sid(&stuck), |r| r.calendar_sync_id = "app1/ro".into());
+    let report = rig.sync();
+    assert_eq!(report.waiting, 0);
+    let server = rig.server.event(&moved).unwrap();
+    assert_eq!(server["calendarIds"], json!({"work": true}));
+    assert_eq!(server["title"], "Lunch");
+    assert_eq!(server["keywords"], json!({"food": true}), "nothing else touched");
+    let row = rig.fake.row(&sid(&moved));
+    assert_eq!((row.calendar_sync_id.as_str(), row.dirty), ("app1/work", false));
+    assert_eq!(rig.server.event(&stuck).unwrap()["calendarIds"], json!({"cal1": true}));
+    let row = rig.fake.row(&sid(&stuck));
+    assert_eq!((row.calendar_sync_id.as_str(), row.dirty), ("app1/cal1", false), "put back");
+}
+
+#[test]
+fn two_runs_at_once_make_a_new_event_once() {
+    let rig = Rig::new();
+    rig.sync();
+    rig.fake.add("cal1", "Dentist", 1_795_165_200_000);
+    std::thread::scope(|s| {
+        let a = s.spawn(|| rig.sync());
+        let b = s.spawn(|| rig.sync());
+        a.join().unwrap();
+        b.join().unwrap();
+    });
+    assert_eq!(rig.server.events().len(), 1);
+    assert_eq!(rig.fake.rows().len(), 1);
 }

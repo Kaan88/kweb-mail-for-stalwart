@@ -145,9 +145,10 @@ pub trait CalendarProvider: Send + Sync {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum DeviceSyncOutcome {
     Done,
-    /// More than 50 events, and more than a fifth of them, were to be deleted: nothing of that was done.
+    /// More than 50 events, and more than a fifth of them, were to be deleted: nothing of that was done (the phone's
+    /// own changes still went up; see `waiting`).
     StoppedTooManyDeletions,
-    /// The server answered with no events at all while the phone holds more than ten: nothing was deleted.
+    /// The server answered with no events (or no calendars) at all while the phone holds some: nothing was deleted.
     StoppedServerEmpty,
 }
 
@@ -169,6 +170,10 @@ pub struct DeviceSyncReport {
     pub held_back: u32,
     /// Events made on the phone that the server cannot take in this version (a series).
     pub not_sent: u32,
+    /// Changes of the phone's the server refused for good (an edit or delete is put back, a new event stays).
+    pub refused: u32,
+    /// Events that still carry a change of the phone's the server does not have, when the run ended.
+    pub waiting: u32,
 }
 
 /// An own calendar and whether the mirror shows it.

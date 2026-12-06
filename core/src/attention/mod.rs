@@ -35,6 +35,8 @@ pub mod limits {
     pub const BUSY_EVENTS: usize = 5;
     /// A day with less free time than this between 09:00 and 18:00 is busy.
     pub const BUSY_FREE_MINUTES: i64 = 30;
+    /// Less than this left of today's 09:00 to 18:00 and today is not judged busy or not.
+    pub const BUSY_MIN_LEFT_MINUTES: i64 = 120;
     /// Two events at different places closer than this are a tight change.
     pub const TIGHT_CHANGE_MINUTES: i64 = 15;
     /// More tasks than this due today are too many.

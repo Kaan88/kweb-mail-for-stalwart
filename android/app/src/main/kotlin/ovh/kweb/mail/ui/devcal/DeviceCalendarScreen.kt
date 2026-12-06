@@ -279,7 +279,8 @@ private fun blockReason(run: DeviceRun): String = stringResource(
         DeviceRun.Kind.SignIn -> R.string.devcal_block_signin
         DeviceRun.Kind.Denied -> R.string.devcal_block_denied
         DeviceRun.Kind.StoppedDeletions, DeviceRun.Kind.StoppedEmpty -> R.string.devcal_block_stopped
-        DeviceRun.Kind.Ok, DeviceRun.Kind.Other -> R.string.devcal_block_other
+        DeviceRun.Kind.Ok -> if (run.numbers.getOrElse(4) { 0 } > 0) R.string.devcal_block_not_sent else R.string.devcal_block_refused
+        DeviceRun.Kind.Other -> R.string.devcal_block_other
     },
 )
 
@@ -288,7 +289,9 @@ private fun blockReason(run: DeviceRun): String = stringResource(
 private fun extraLines(run: DeviceRun): List<String> {
     if (run.kind != DeviceRun.Kind.Ok) return emptyList()
     val (conflicts, reverted, notSent) = Triple(run.numbers.getOrElse(2) { 0 }, run.numbers.getOrElse(3) { 0 }, run.numbers.getOrElse(4) { 0 })
+    val refused = run.numbers.getOrElse(5) { 0 }
     return listOfNotNull(
+        stringResource(R.string.devcal_result_refused, refused).takeIf { refused > 0 },
         stringResource(R.string.devcal_result_conflicts, conflicts).takeIf { conflicts > 0 },
         stringResource(R.string.devcal_result_reverted, reverted).takeIf { reverted > 0 },
         stringResource(R.string.devcal_result_not_sent, notSent).takeIf { notSent > 0 },
