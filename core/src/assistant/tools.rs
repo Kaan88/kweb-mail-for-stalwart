@@ -1300,7 +1300,11 @@ fn free_time(look: &Look<'_>, env: &Env<'_>, args: &Value) -> Result<Vec<String>
         let mut line = format!(
             "{day} ({}): {}",
             day.format("%a"),
-            if shown.is_empty() { "no free time".to_string() } else { shown.join(", ") }
+            match (shown.is_empty(), unix(day.and_time(day_end), zone) <= env.now) {
+                (true, true) => "(past)".to_string(),
+                (true, false) => "no free time".to_string(),
+                (false, _) => shown.join(", "),
+            }
         );
         let all_day: Vec<String> = agenda
             .entries
@@ -2203,6 +2207,9 @@ mod tests {
             json!({ "from": today.to_string(), "day_start": "00:00", "day_end": "23:59" }),
         );
         assert!(busy.contains("23:00 to 23:59") && !busy.contains(&format!("{now} to")), "{busy}");
+        let yesterday = (today - chrono::Duration::days(1)).to_string();
+        let past = text(&fake, "find_free_time", json!({ "from": yesterday }));
+        assert!(past.contains(&format!("{yesterday} (")) && past.contains("(past)"), "{past}");
         // A dotted capital I matches its lower case.
         assert!(matches(&["istanbul".into()], &["İSTANBUL trip"]));
     }
