@@ -398,8 +398,20 @@ pub async fn search(
     mailbox_id: Option<&str>,
     limit: usize,
 ) -> Result<Vec<MessageHeader>> {
+    search_with(conn, store, account_id, query, &crate::model::SearchFilter::in_mailbox(mailbox_id), limit).await
+}
+
+/// Like [`search`], narrowed by the sender, an attachment, a date and unread.
+pub async fn search_with(
+    conn: &Connection,
+    store: &Store,
+    account_id: &str,
+    query: &str,
+    narrow: &crate::model::SearchFilter,
+    limit: usize,
+) -> Result<Vec<MessageHeader>> {
     let seen = email_state(store, account_id)?;
-    let ids = conn.search_ids(query, mailbox_id, limit).await?;
+    let ids = conn.search_ids_with(query, narrow, limit).await?;
     if ids.is_empty() {
         return Ok(Vec::new());
     }

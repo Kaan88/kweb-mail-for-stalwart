@@ -98,6 +98,26 @@
     <string name="search_clear">Clear</string>
     <string name="search_idle">Type at least two letters.</string>
     <string name="search_none">No mail matches.</string>
+    <string name="search_none_in_folder">Nothing in %1$s matches.</string>
+    <string name="search_none_filtered">No mail matches these words and filters.</string>
+    <string name="search_all_mail_button">Search all mail</string>
+    <string name="search_clear_filters">Clear filters</string>
+    <string name="search_scope_all">All mail</string>
+    <string name="search_scope_folder">In %1$s</string>
+    <string name="search_chip_from">From</string>
+    <string name="search_chip_from_value">From: %1$s</string>
+    <string name="search_from_title">Sent by</string>
+    <string name="search_from_label">Name or address</string>
+    <string name="search_from_set">Set</string>
+    <string name="search_chip_attachment">Has attachment</string>
+    <string name="search_chip_unread">Unread</string>
+    <string name="search_date_any">Any time</string>
+    <string name="search_date_week">Past week</string>
+    <string name="search_date_month">Past month</string>
+    <string name="search_date_year">Past year</string>
+    <string name="search_recent_title">Recent searches</string>
+    <string name="search_recent_clear">Clear all</string>
+    <string name="search_recent_remove">Remove this search</string>
     <string name="search_failed">The search did not work. Try again.</string>
     <string name="search_offline">Offline: showing matches from mail on this phone</string>
 

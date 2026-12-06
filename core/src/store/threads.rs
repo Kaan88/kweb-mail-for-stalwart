@@ -192,6 +192,20 @@ impl Store {
         mailbox_id: Option<&str>,
         limit: u32,
     ) -> Result<Vec<MessageHeader>> {
+        self.search_messages_with(account_id, query, &crate::model::SearchFilter::in_mailbox(mailbox_id), limit)
+    }
+
+    /// Like [`Store::search_messages`], narrowed by the sender, an attachment, a date and unread.
+    pub fn search_messages_with(
+        &self,
+        account_id: &str,
+        query: &str,
+        narrow: &crate::model::SearchFilter,
+        limit: u32,
+    ) -> Result<Vec<MessageHeader>> {
+        let mailbox_id = narrow.mailbox_id.as_deref();
+        let from = narrow.sender().map(like_pattern);
+        let after = narrow.after_secs;
         self.read(|c| {
             let sql = format!(
                 "SELECT {COLUMNS} FROM messages m
@@ -200,9 +214,27 @@ impl Store {
                         WHERE mm.account_id = m.account_id AND mm.message_id = m.id AND mm.mailbox_id = ?3))
                    AND (m.subject LIKE ?2 ESCAPE '\\' OR m.from_name LIKE ?2 ESCAPE '\\'
                         OR m.from_email LIKE ?2 ESCAPE '\\' OR m.preview LIKE ?2 ESCAPE '\\')
+                   AND (?5 IS NULL OR m.from_name LIKE ?5 ESCAPE '\\' OR m.from_email LIKE ?5 ESCAPE '\\')
+                   AND (?6 = 0 OR m.has_attachment = 1)
+                   AND (?7 IS NULL OR m.received_at >= ?7)
+                   AND (?8 = 0 OR m.is_unread = 1)
                  ORDER BY m.received_at DESC, m.id DESC LIMIT ?4"
             );
-            query_headers(c, &sql, params![account_id, like_pattern(query), mailbox_id, limit], account_id)
+            query_headers(
+                c,
+                &sql,
+                params![
+                    account_id,
+                    like_pattern(query),
+                    mailbox_id,
+                    limit,
+                    from,
+                    narrow.has_attachment,
+                    after,
+                    narrow.unread_only
+                ],
+                account_id,
+            )
         })
     }
 }

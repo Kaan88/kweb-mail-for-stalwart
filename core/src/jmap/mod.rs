@@ -336,11 +336,33 @@ impl Connection {
     /// Ids of the messages the server finds for `query` (it searches headers and bodies), in one
     /// mailbox or in all, newest first.
     pub async fn search_ids(&self, query: &str, mailbox_id: Option<&str>, limit: usize) -> Result<Vec<String>> {
-        let text = email::query::Filter::text(query);
-        let filter = match mailbox_id {
-            Some(mailbox) => Filter::and([text, email::query::Filter::in_mailbox(mailbox)]),
-            None => text.into(),
-        };
+        self.search_ids_with(query, &crate::model::SearchFilter::in_mailbox(mailbox_id), limit).await
+    }
+
+    /// Like [`Connection::search_ids`], narrowed by the sender, an attachment, a date and unread.
+    pub async fn search_ids_with(
+        &self,
+        query: &str,
+        narrow: &crate::model::SearchFilter,
+        limit: usize,
+    ) -> Result<Vec<String>> {
+        let mut conditions = vec![Filter::from(email::query::Filter::text(query))];
+        if let Some(mailbox) = &narrow.mailbox_id {
+            conditions.push(email::query::Filter::in_mailbox(mailbox.as_str()).into());
+        }
+        if let Some(from) = narrow.sender() {
+            conditions.push(email::query::Filter::from(from).into());
+        }
+        if narrow.has_attachment {
+            conditions.push(email::query::Filter::has_attachment(true).into());
+        }
+        if let Some(after) = narrow.after_secs {
+            conditions.push(email::query::Filter::after(after).into());
+        }
+        if narrow.unread_only {
+            conditions.push(email::query::Filter::not_keyword("$seen").into());
+        }
+        let filter = if conditions.len() == 1 { conditions.remove(0) } else { Filter::and(conditions) };
         self.query_ids(filter, 0, limit).await
     }
 

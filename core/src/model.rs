@@ -161,6 +161,33 @@ pub struct MessageBody {
     pub is_truncated: bool,
 }
 
+/// What narrows a search besides its words. Every field is optional; an empty filter is "all mail".
+#[derive(Debug, Clone, Default, PartialEq, uniffi::Record)]
+pub struct SearchFilter {
+    /// Only mail in this folder.
+    pub mailbox_id: Option<String>,
+    /// Only mail whose sender name or address contains this (blank counts as none).
+    pub from: Option<String>,
+    /// Only mail with a file attached.
+    pub has_attachment: bool,
+    /// Only mail received at or after this time (seconds).
+    pub after_secs: Option<i64>,
+    /// Only mail not read yet.
+    pub unread_only: bool,
+}
+
+impl SearchFilter {
+    /// The folder alone, which is what a search without chips asks for.
+    pub fn in_mailbox(mailbox_id: Option<&str>) -> Self {
+        Self { mailbox_id: mailbox_id.map(str::to_owned), ..Self::default() }
+    }
+
+    /// The sender part, trimmed; None when blank.
+    pub fn sender(&self) -> Option<&str> {
+        self.from.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    }
+}
+
 /// The answer to a search.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct SearchResult {

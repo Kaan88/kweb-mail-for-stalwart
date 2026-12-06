@@ -1178,6 +1178,7 @@ impl Mail {
                     let others = opt_strings(Some(value))?.unwrap_or_default();
                     e.mailbox_ids.iter().any(|m| !others.contains(m))
                 }
+                "hasAttachment" => e.has_attachment() == value.as_bool().unwrap_or(false),
                 "hasKeyword" => e.keywords.contains(&s.to_lowercase()),
                 "notKeyword" => !e.keywords.contains(&s.to_lowercase()),
                 "before" => parse_rfc3339(s).is_some_and(|t| e.received_at < t),

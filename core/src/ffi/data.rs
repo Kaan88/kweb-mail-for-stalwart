@@ -15,6 +15,12 @@ const NAME_KEY: &str = "account_name";
 /// The key of the folders the user wants shown with their subfolders (ids, one per line).
 const SUBFOLDERS_KEY: &str = "with_subfolders";
 
+/// The key of the last searches (one per line, newest first).
+const RECENT_SEARCHES_KEY: &str = "recent_searches";
+
+/// How many searches are kept.
+pub const RECENT_SEARCHES_MAX: usize = 10;
+
 /// The longest an account name is (in characters).
 pub const NAME_MAX: usize = 40;
 
@@ -32,6 +38,41 @@ fn parse_ids(value: &str) -> Vec<String> {
 
 #[uniffi::export]
 impl Core {
+    /// The last searches run in this account, newest first (at most 10). Kept on this phone only,
+    /// never logged.
+    pub fn recent_searches(&self) -> Result<Vec<String>> {
+        Ok(self.store.kv_get(&self.account_id()?, RECENT_SEARCHES_KEY)?.map(|v| parse_ids(&v)).unwrap_or_default())
+    }
+
+    /// Remembers a search the user ran: first in the list, an earlier copy dropped, ten kept. A search
+    /// too short to run, too long or holding a line break is not kept.
+    pub fn recent_search_add(&self, query: String) -> Result<()> {
+        let account_id = self.account_id()?;
+        let query = query.trim().to_string();
+        let length = query.chars().count();
+        if !(2..=200).contains(&length) || query.contains(['\n', '\r']) {
+            return Ok(());
+        }
+        let mut list = self.recent_searches()?;
+        list.retain(|q| *q != query);
+        list.insert(0, query);
+        list.truncate(RECENT_SEARCHES_MAX);
+        self.store.kv_set(&account_id, RECENT_SEARCHES_KEY, &list.join("\n"))
+    }
+
+    /// Forgets one remembered search, or all of them when `query` is None.
+    pub fn recent_search_remove(&self, query: Option<String>) -> Result<()> {
+        let account_id = self.account_id()?;
+        let Some(query) = query else { return self.store.kv_delete(&account_id, RECENT_SEARCHES_KEY) };
+        let mut list = self.recent_searches()?;
+        list.retain(|q| *q != query);
+        if list.is_empty() {
+            self.store.kv_delete(&account_id, RECENT_SEARCHES_KEY)
+        } else {
+            self.store.kv_set(&account_id, RECENT_SEARCHES_KEY, &list.join("\n"))
+        }
+    }
+
     /// How much mail each folder keeps on the phone.
     pub fn sync_window(&self) -> Result<SyncWindow> {
         sync::window::get(&self.store, &self.account_id()?)

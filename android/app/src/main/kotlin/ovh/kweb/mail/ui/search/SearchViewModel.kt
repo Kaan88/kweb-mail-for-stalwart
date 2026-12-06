@@ -19,6 +19,7 @@ import ovh.kweb.mail.ui.SessionState
 import ovh.kweb.mail.ui.mailextras.CoreMailExtrasBackend
 import ovh.kweb.mail.ui.mailextras.LabelStore
 import ovh.kweb.mail.ui.mailextras.SnippetController
+import uniffi.kweb_core.Mailbox
 import uniffi.kweb_core.MessageHeader
 
 /** What the results area shows. */
@@ -33,7 +34,17 @@ sealed interface SearchResults {
     data object Failed : SearchResults
 }
 
-data class SearchState(val query: String = "", val results: SearchResults = SearchResults.Idle)
+data class SearchState(
+    val query: String = "",
+    val results: SearchResults = SearchResults.Idle,
+    val filters: SearchFilters = SearchFilters(),
+    /** The folder the search was opened from, named by the "This folder" chip; null when it was opened from nowhere in particular. */
+    val folder: Mailbox? = null,
+    /** All the account's folders, to name the folder of each result. */
+    val mailboxes: List<Mailbox> = emptyList(),
+    /** The last searches, newest first; shown while the field is empty. */
+    val recents: List<String> = emptyList(),
+)
 
 /** Searches the mail 400 ms after the last key, and only the newest query counts. */
 class SearchViewModel(app: Application, private val session: AccountSession) : AndroidViewModel(app) {
@@ -51,12 +62,71 @@ class SearchViewModel(app: Application, private val session: AccountSession) : A
     val labels = LabelStore(viewModelScope, Dispatchers.IO, extras, onError = {})
 
     init {
-        viewModelScope.launch { SessionState.signedIn.collect { if (it == false) onQueryChange("") } }
+        viewModelScope.launch { SessionState.signedIn.collect { if (it == false) clear() } }
         viewModelScope.launch { session.cacheChanges.collect { refreshShown() } }
     }
 
-    /** Forget the query and the results (the Search screen was left for good). */
-    fun clear() = onQueryChange("")
+    /** Forget the query, the results, the chips and the folder (the Search screen was left for good). */
+    fun clear() {
+        onQueryChange("")
+        stateFlow.update { it.copy(filters = SearchFilters(), folder = null) }
+    }
+
+    /** The search is about to open from [folder] (null: from nowhere in particular); the scope starts as all mail. */
+    fun openFrom(folder: Mailbox?) {
+        stateFlow.update { it.copy(folder = folder, filters = SearchFilters()) }
+        loadRecents()
+    }
+
+    private fun loadRecents() {
+        viewModelScope.launch {
+            val recents = try {
+                withContext(Dispatchers.IO) { session.core.recentSearches() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(Background.TAG, "reading the recent searches failed: ${e.javaClass.simpleName}")
+                emptyList()
+            }
+            stateFlow.update { it.copy(recents = recents) }
+        }
+    }
+
+    /** Keeps the words of a search the user ran (the keyboard's Search key, or a tap on a result). */
+    fun remember(query: String) {
+        if (!SearchRules.isSearchable(query)) return
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { session.core.recentSearchAdd(query.trim()) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(Background.TAG, "keeping the search failed: ${e.javaClass.simpleName}")
+            }
+            loadRecents()
+        }
+    }
+
+    /** Forgets one recent search, or all of them (null). */
+    fun forgetRecent(query: String?) {
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { session.core.recentSearchRemove(query) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(Background.TAG, "forgetting the search failed: ${e.javaClass.simpleName}")
+            }
+            loadRecents()
+        }
+    }
+
+    /** A chip changed: the words are searched again with the new conditions. */
+    fun setFilters(filters: SearchFilters) {
+        stateFlow.update { it.copy(filters = filters) }
+        val query = stateFlow.value.query
+        if (SearchRules.isSearchable(query)) start(query, debounce = false)
+    }
 
     /** Brings the rows on screen up to date with the cache: read, flagged or moved mail changes, gone mail drops out. */
     private suspend fun refreshShown() {
@@ -78,23 +148,33 @@ class SearchViewModel(app: Application, private val session: AccountSession) : A
     }
 
     fun onQueryChange(query: String) {
-        job?.cancel()
-        snippets.clear()
         if (!SearchRules.isSearchable(query)) {
+            job?.cancel()
+            snippets.clear()
             job = null
-            stateFlow.value = SearchState(query)
+            stateFlow.update { it.copy(query = query, results = SearchResults.Idle) }
             if (query.isEmpty()) labels.reset()
             return
         }
-        stateFlow.value = SearchState(query, SearchResults.Searching)
+        start(query, debounce = true)
+    }
+
+    private fun start(query: String, debounce: Boolean) {
+        job?.cancel()
+        snippets.clear()
+        val now = stateFlow.value
+        val narrow = SearchRules.coreFilter(now.filters, now.folder?.id, System.currentTimeMillis() / 1000)
+        stateFlow.update { it.copy(query = query, results = SearchResults.Searching) }
         job = viewModelScope.launch {
-            delay(SearchRules.DEBOUNCE_MILLIS)
+            if (debounce) delay(SearchRules.DEBOUNCE_MILLIS)
             val results = try {
                 // A search that was replaced meanwhile still finishes, but withContext sees the
                 // cancellation when it returns, so its answer is never shown.
-                val found = withContext(Dispatchers.IO) {
-                    session.core.search(query.trim(), null, SearchRules.LIMIT)
+                val (found, folders) = withContext(Dispatchers.IO) {
+                    val core = session.core
+                    core.searchWith(query.trim(), narrow, SearchRules.LIMIT) to core.mailboxes()
                 }
+                stateFlow.update { it.copy(mailboxes = folders) }
                 SearchResults.Found(found.messages, found.fromCache)
             } catch (e: CancellationException) {
                 throw e
