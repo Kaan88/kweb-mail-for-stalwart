@@ -238,6 +238,47 @@ impl Reader for CoreReader<'_> {
             })
         })
     }
+
+    fn is_encrypted(&self, message_id: &str) -> Result<bool> {
+        self.check()?;
+        use crate::crypto::{analyze, types::CryptoKind};
+        let id = message_id;
+        let structure = self
+            .core
+            .with_connection_within(Some(TOOL_BUDGET), |conn| async move { conn.message_structure(id).await })?;
+        let kind = structure.as_ref().map_or(CryptoKind::None, |s| analyze::kind_from_types(&s.tree));
+        if matches!(kind, CryptoKind::PgpEncrypted | CryptoKind::SmimeOpaque) {
+            return Ok(true);
+        }
+        // Armored text in the body: an encrypted one is never quoted either.
+        let body = self.body(message_id)?;
+        Ok(body.text.as_deref().is_some_and(|t| t.contains("-----BEGIN PGP MESSAGE-----")))
+    }
+
+    fn address_books(&self) -> Result<Vec<crate::model::AddressBook>> {
+        self.check()?;
+        self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move { conn.address_books().await })
+    }
+
+    fn contacts(&self, query: &str) -> Result<Vec<(String, crate::model::Contact)>> {
+        let account_id = self.check()?.to_string();
+        let rows = self.core.contacts(query.to_string())?.rows;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            if let Some(contact) = self.core.store.contact_card_get(&account_id, &row.id)? {
+                out.push((row.id, contact));
+            }
+        }
+        Ok(out)
+    }
+
+    fn contact(&self, id: &str) -> Result<crate::model::Contact> {
+        let account_id = self.check()?.to_string();
+        let entry =
+            self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move { conn.contact_card(id).await })?;
+        self.core.store.contact_card_put(&account_id, &entry)?;
+        Ok(entry.contact)
+    }
 }
 
 /// What an approved suggestion is done with. Made by `ai_apply` and `ai_undo` only. It cannot
@@ -251,6 +292,19 @@ struct CoreWriter<'a> {
 impl CoreWriter<'_> {
     fn check(&self) -> Result<&str> {
         still_signed_in(self.core, &self.account_id)
+    }
+
+    /// The cached card of a contact the chat changed, read again (quiet on failure).
+    fn refresh_card(&self, id: &str) {
+        let Ok(account_id) = self.check() else { return };
+        match self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move { conn.contact_card(id).await }) {
+            Ok(entry) => {
+                let _ = self.core.store.contact_card_put(account_id, &entry);
+            }
+            Err(_) => {
+                let _ = self.core.store.contact_card_forget(account_id, id);
+            }
+        }
     }
 }
 
@@ -580,6 +634,130 @@ impl Writer for CoreWriter<'_> {
         self.check()?;
         // Without its mail: a folder that holds mail or folders now is refused by the server's check.
         self.core.delete_mailbox(id.to_string(), false)
+    }
+
+    fn save_chat_draft(&self, spec: &crate::assistant::drafts::DraftSpec) -> Result<crate::model::Draft> {
+        self.check()?;
+        let kind = match &spec.reply_to {
+            None => crate::model::DraftKind::New,
+            Some(id) if spec.reply_all => crate::model::DraftKind::ReplyAll { message_id: id.clone() },
+            Some(id) => crate::model::DraftKind::Reply { message_id: id.clone() },
+        };
+        let made = self.core.new_draft(kind, spec.zone.clone())?;
+        let id = made.id.clone();
+        let saved = (|| {
+            // Never a draft that quotes decrypted text or is to be encrypted: it would go to the server.
+            if made.protection.quotes_decrypted || made.protection.encrypt {
+                return Err(Error::invalid(crate::assistant::drafts::ENCRYPTED));
+            }
+            if !made.attachments.is_empty() {
+                return Err(Error::invalid("the assistant does not add files to a draft"));
+            }
+            let draft = crate::model::Draft {
+                to: spec.to.clone(),
+                cc: spec.cc.clone(),
+                bcc: Vec::new(),
+                subject: spec.subject.clone(),
+                body: crate::assistant::drafts::with_text(&made.body, &spec.text),
+                ..made.clone()
+            };
+            self.check()?;
+            self.core.save_draft(draft)
+        })();
+        if saved.is_err() {
+            let _ = self.core.discard_draft(id);
+        }
+        saved
+    }
+
+    fn discard_chat_draft(&self, saved: &crate::model::Draft) -> Result<()> {
+        let account_id = self.check()?;
+        let Some(row) = self.core.store.draft_get(account_id, &saved.id)? else { return Ok(()) };
+        if row.state != crate::store::DraftState::Draft {
+            return Err(Error::invalid("the draft is being sent; it is kept"));
+        }
+        if !crate::assistant::drafts::unchanged(&row.draft, saved) {
+            return Err(Error::invalid("the draft was changed since it was saved; it is kept"));
+        }
+        self.core.discard_draft(saved.id.clone())
+    }
+
+    fn add_contact(&self, contact: &crate::model::Contact) -> Result<String> {
+        self.check()?;
+        let id = self.core.save_contact(None, contact.clone())?;
+        self.check()?;
+        Ok(id)
+    }
+
+    fn change_contact(
+        &self,
+        id: &str,
+        before: &crate::model::AiContactFields,
+        after: &crate::model::AiContactFields,
+    ) -> Result<()> {
+        self.check()?;
+        self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move {
+            conn.chat_change_contact(id, before, after).await
+        })?;
+        self.refresh_card(id);
+        Ok(())
+    }
+
+    fn delete_contact_checked(
+        &self,
+        id: &str,
+        check: &dyn Fn(&crate::model::Contact) -> Result<()>,
+    ) -> std::result::Result<String, (Error, Option<String>)> {
+        let plain = |e: Error| (e, None);
+        self.check().map_err(plain)?;
+        let (raw, state) = self
+            .core
+            .with_connection_within(Some(TOOL_BUDGET), |conn| async move { conn.contact_card_raw(id).await })
+            .map_err(plain)?;
+        check(&crate::jmap::contact_from_card(&raw)).map_err(plain)?;
+        let state = state.as_deref();
+        let destroyed = self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move {
+            conn.destroy_contact_if_unchanged(id, state).await
+        });
+        match destroyed {
+            Ok(()) => {}
+            Err(e @ (Error::Invalid { .. } | Error::SignInNeeded { .. })) => return Err((e, None)),
+            // The answer was lost: gone is deleted, still there is not, not known keeps the copy.
+            Err(e) => {
+                match self
+                    .core
+                    .with_connection_within(Some(TOOL_BUDGET), |conn| async move { conn.contact_card_raw(id).await })
+                {
+                    Err(Error::Invalid { .. }) => {}
+                    Ok(_) => return Err((e, None)),
+                    Err(_) => return Err((e, Some(raw.to_string()))),
+                }
+            }
+        }
+        if let Ok(account_id) = self.check() {
+            let _ = self.core.store.contact_card_forget(account_id, id);
+        }
+        Ok(raw.to_string())
+    }
+
+    fn recreate_contact(&self, raw: &str) -> Result<String> {
+        self.check()?;
+        let made = self
+            .core
+            .with_connection_within(Some(TOOL_BUDGET), |conn| async move { conn.chat_recreate_contact(raw).await })?;
+        self.refresh_card(&made);
+        Ok(made)
+    }
+
+    fn remove_new_contact(&self, id: &str, fields: &crate::model::AiContactFields) -> Result<()> {
+        self.check()?;
+        self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move {
+            conn.chat_remove_new_contact(id, fields).await
+        })?;
+        if let Ok(account_id) = self.check() {
+            let _ = self.core.store.contact_card_forget(account_id, id);
+        }
+        Ok(())
     }
 }
 
@@ -1241,7 +1419,11 @@ impl Core {
     }
 }
 
-/// A change of the user's calendar (a task or an event): one write each, whose refusal closes its card.
+/// A change of the user's calendar (a task or an event), a draft or a contact: one write each,
+/// whose refusal closes its card.
 fn calendar_change(change: &AiChange) -> bool {
-    crate::assistant::tasks::is_own(change) || crate::assistant::events::is_own(change)
+    crate::assistant::tasks::is_own(change)
+        || crate::assistant::events::is_own(change)
+        || crate::assistant::drafts::is_own(change)
+        || crate::assistant::people::is_own(change)
 }

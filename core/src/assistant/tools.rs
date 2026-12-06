@@ -1,6 +1,7 @@
 //! The tools of the chat: what the model may look up, and what it may show or suggest. Every
-//! tool here reads; a change tool only builds a suggestion (see [`super::changes`]). There is no
-//! tool that sends, deletes, reports spam or reaches contacts, files or a shared account.
+//! tool here reads; a change tool only builds a suggestion (see [`super::changes`]). No tool sends
+//! mail or reaches files or a shared account; what deletes, reports spam, saves a draft or changes
+//! a contact is a card done only on the user's tap.
 //!
 //! No network code, no `Store` and no `Core` in this file: everything goes through [`Reader`].
 //!
@@ -24,8 +25,8 @@ use crate::{
     compose::rules,
     jmap::local_unix as unix,
     model::{
-        Address, Agenda, AiActionMode, AiChange, AiLink, AiRisk, AiStep, AiToolKind, AwayMessage, Calendar,
-        EventDetail, Label, Mailbox, MessageBody, MessageHeader, Occurrence, SearchResult,
+        Address, AddressBook, Agenda, AiActionMode, AiChange, AiLink, AiRisk, AiStep, AiToolKind, AwayMessage,
+        Calendar, Contact, EventDetail, Label, Mailbox, MessageBody, MessageHeader, Occurrence, SearchResult,
     },
     Error, Result,
 };
@@ -68,6 +69,23 @@ pub trait Reader {
     fn filter_scripts(&self) -> Result<changes::Scripts> {
         Ok(changes::Scripts::default())
     }
+    /// Whether a message is encrypted: a draft of the chat never quotes it.
+    fn is_encrypted(&self, _message_id: &str) -> Result<bool> {
+        Ok(false)
+    }
+    /// The address books of the signed-in account (never a shared one).
+    fn address_books(&self) -> Result<Vec<AddressBook>> {
+        Ok(Vec::new())
+    }
+    /// The user's own contacts whose name, address or number holds every word of `query` (all
+    /// for a blank one), with their ids.
+    fn contacts(&self, _query: &str) -> Result<Vec<(String, Contact)>> {
+        Ok(Vec::new())
+    }
+    /// One contact of the user's own address books, as the server has it now.
+    fn contact(&self, _id: &str) -> Result<Contact> {
+        Err(Error::invalid("there is no such contact"))
+    }
 }
 
 /// What a run knows beside the mail: the phone's IANA zone, the time (Unix seconds), whether
@@ -85,11 +103,13 @@ pub const RESULT_CHARS: usize = 12_000;
 pub const MESSAGES_PER_CHANGE: usize = 50;
 
 /// The longest id an argument may carry.
-const ID_CHARS: usize = 200;
+pub(super) const ID_CHARS: usize = 200;
 /// The longest search text.
 const QUERY_CHARS: usize = 300;
 /// The longest text of a reply draft.
-const DRAFT_CHARS: usize = 12_000;
+pub(super) const DRAFT_CHARS: usize = 12_000;
+/// The most addresses on a draft the chat suggests (To and Cc together).
+pub(super) const DRAFT_RECIPIENTS: usize = 20;
 /// The longest span of `list_events`, in days, and the most entries it lists.
 const SPAN_DAYS: i64 = 62;
 const EVENTS: usize = 50;
@@ -98,8 +118,8 @@ const THREAD_LINES: usize = 20;
 /// The longest step detail.
 const DETAIL_CHARS: usize = 80;
 /// Limits of the fields of a line.
-const FROM_CHARS: usize = 120;
-const LINE_TEXT_CHARS: usize = 200;
+pub(super) const FROM_CHARS: usize = 120;
+pub(super) const LINE_TEXT_CHARS: usize = 200;
 /// The preview of a line in a long search (more than 30 results).
 const SHORT_PREVIEW_CHARS: usize = 60;
 const DESCRIPTION_CHARS: usize = 4_000;
@@ -109,6 +129,7 @@ pub(super) const ACTIONS_OFF: &str = "suggesting changes is switched off in the 
 const OFFLINE: &str = "the server cannot be reached right now";
 pub(super) const NO_MESSAGE: &str = "there is no such message; use an id from a search or a list";
 pub(super) const NO_FOLDER: &str = "there is no such folder; use an id from list_folders";
+pub(super) const NO_CONTACT: &str = "there is no such contact; use an id from find_contacts";
 const NO_THREAD: &str = "there is no such conversation; use a thread id from a search or a list";
 const NO_ZONE: &str = "the time zone of the phone is not known";
 const SHOWN: &str = "Shown to the user as a button; nothing was opened or sent.";
@@ -119,7 +140,7 @@ const SUGGESTED: &str = "Suggested to the user as a card; nothing was changed. I
 const LEFT_OUT: &str = "[Part of this message was left out to fit.]";
 
 /// The closed list: every tool there is, by the name the model uses.
-const TOOLS: [(&str, AiToolKind); 37] = [
+const TOOLS: [(&str, AiToolKind); 42] = [
     ("search_mail", AiToolKind::SearchMail),
     ("list_messages", AiToolKind::ListMessages),
     ("read_message", AiToolKind::ReadMessage),
@@ -157,6 +178,11 @@ const TOOLS: [(&str, AiToolKind); 37] = [
     ("block_sender", AiToolKind::BlockSender),
     ("unsubscribe", AiToolKind::Unsubscribe),
     ("move_to_trash", AiToolKind::MoveToTrash),
+    ("find_contacts", AiToolKind::FindContacts),
+    ("save_draft", AiToolKind::SaveDraft),
+    ("add_contact", AiToolKind::AddContact),
+    ("change_contact", AiToolKind::ChangeContact),
+    ("delete_contact", AiToolKind::DeleteContact),
 ];
 
 /// The tools offered: read and ui always, change tools only with AskFirst.
@@ -195,6 +221,7 @@ pub fn risk_of(kind: AiToolKind) -> AiRisk {
         | AiToolKind::FindFreeTime
         | AiToolKind::ReadEvent
         | AiToolKind::ListFilters
+        | AiToolKind::FindContacts
         | AiToolKind::ReadAway => AiRisk::Read,
         AiToolKind::OpenMessage | AiToolKind::DraftReply => AiRisk::Ui,
         AiToolKind::Archive
@@ -219,7 +246,11 @@ pub fn risk_of(kind: AiToolKind) -> AiRisk {
         | AiToolKind::ReportSpam
         | AiToolKind::BlockSender
         | AiToolKind::Unsubscribe
-        | AiToolKind::MoveToTrash => AiRisk::Change,
+        | AiToolKind::MoveToTrash
+        | AiToolKind::SaveDraft
+        | AiToolKind::AddContact
+        | AiToolKind::ChangeContact
+        | AiToolKind::DeleteContact => AiRisk::Change,
     }
 }
 
@@ -370,6 +401,30 @@ fn description(kind: AiToolKind) -> &'static str {
             "Suggests moving messages to the Trash (not deleting them for good). Done only when the user taps \
              the card."
         }
+        AiToolKind::FindContacts => {
+            "Finds the user's own contacts whose name, mail address or phone number holds the words, with \
+             their ids, addresses, numbers and notes. Read only."
+        }
+        AiToolKind::SaveDraft => {
+            "Suggests saving a mail as a draft in Drafts; it is never sent. kind \"reply\" or \"reply_all\" \
+             answers one message (message_id; the app sets the recipients and quotes it), kind \"new\" is a new \
+             mail to the addresses in to and cc. No Bcc and no files. The user sees the recipients, subject and \
+             whole text on a card; on the user's tap the draft is saved and opened for the user to edit and \
+             send. Messages that were encrypted cannot be answered this way."
+        }
+        AiToolKind::AddContact => {
+            "Suggests a new contact in the user's own address book: a name, a mail address, a phone number \
+             and a note. With message_id, the name and address of that message's sender are taken when left \
+             out. The user sees a card and decides."
+        }
+        AiToolKind::ChangeContact => {
+            "Suggests changing one contact (by its id from find_contacts): its name, first mail address, first \
+             phone number or note; what is left out stays. The user sees a card and decides."
+        }
+        AiToolKind::DeleteContact => {
+            "Suggests deleting one contact (by its id from find_contacts). The user sees a card that says the \
+             contact is deleted, and it is done only if the user taps it."
+        }
         AiToolKind::DeleteTask => {
             "Suggests deleting one task (by its id from list_tasks). The user sees a card that says the task \
              is deleted, and it is done only if the user taps it. Repeating tasks cannot be deleted."
@@ -454,6 +509,52 @@ fn schema(kind: AiToolKind) -> Value {
             &["task_id", "due"],
         ),
         AiToolKind::DeleteTask => (json!({ "task_id": text("The id of the task, from list_tasks.") }), &["task_id"]),
+        AiToolKind::FindContacts => (
+            json!({ "query": text("Words of a name, a mail address or a phone number. Empty for all contacts.") }),
+            &["query"],
+        ),
+        AiToolKind::SaveDraft => {
+            let addresses = json!({
+                "type": "array",
+                "items": { "type": "string" },
+                "maxItems": DRAFT_RECIPIENTS,
+                "description": "Mail addresses, each \"name <address>\" or the address alone. Only for kind new.",
+            });
+            (
+                json!({
+                    "kind": { "type": "string", "enum": ["reply", "reply_all", "new"], "description": "reply: to the sender; reply_all: to everyone on it; new: a new mail." },
+                    "message_id": text("For reply and reply_all: the message answered, as a search, a list or a conversation gave it."),
+                    "to": addresses,
+                    "cc": addresses,
+                    "subject": text("The subject; for a reply left out, the app's own \"Re:\" subject."),
+                    "text": text("The text of the mail, plain text. A reply's quote is added by the app."),
+                }),
+                &["kind", "text"],
+            )
+        }
+        AiToolKind::AddContact => (
+            json!({
+                "name": text("The contact's name."),
+                "email": text("The mail address."),
+                "phone": text("The phone number."),
+                "note": text("A note."),
+                "message_id": text("A message whose sender this is, as a search or a list gave it."),
+            }),
+            &[],
+        ),
+        AiToolKind::ChangeContact => (
+            json!({
+                "contact_id": text("The id of the contact, from find_contacts."),
+                "name": text("The new name. Left out: unchanged."),
+                "email": text("The new first mail address. Left out: unchanged."),
+                "phone": text("The new first phone number; empty for none. Left out: unchanged."),
+                "note": text("The new note; empty for none. Left out: unchanged."),
+            }),
+            &["contact_id"],
+        ),
+        AiToolKind::DeleteContact => {
+            (json!({ "contact_id": text("The id of the contact, from find_contacts.") }), &["contact_id"])
+        }
         AiToolKind::AnswerInvitation => (
             json!({
                 "event_id": text("The id of the invitation, from list_events."),
@@ -669,6 +770,16 @@ fn detail_of(kind: AiToolKind, args: &Value) -> String {
             text("name")
         }
         AiToolKind::ToggleFilter => text("rule_id"),
+        AiToolKind::FindContacts => text("query"),
+        AiToolKind::SaveDraft => match text("subject") {
+            subject if subject.is_empty() => text("kind"),
+            subject => subject,
+        },
+        AiToolKind::AddContact => match text("name") {
+            name if name.is_empty() => text("email"),
+            name => name,
+        },
+        AiToolKind::ChangeContact | AiToolKind::DeleteContact => text("contact_id"),
         AiToolKind::MarkTask | AiToolKind::ChangeTaskDue | AiToolKind::DeleteTask => text("task_id"),
         AiToolKind::ChangeEvent | AiToolKind::DeleteEvent | AiToolKind::AnswerInvitation => text("event_id"),
         AiToolKind::BlockSender | AiToolKind::Unsubscribe => text("message_id"),
@@ -730,6 +841,7 @@ fn act(look: &Look<'_>, env: &Env<'_>, kind: AiToolKind, args: &Value) -> Result
         AiToolKind::ReadEvent => read_event(look, args)?,
         AiToolKind::ListFilters => list_filters(look)?,
         AiToolKind::ReadAway => read_away(look, zone)?,
+        AiToolKind::FindContacts => super::people::find(look, args)?,
         AiToolKind::OpenMessage => {
             let message = known_message(look, args)?;
             return Ok(Outcome::Link(AiLink::Message { message }, SHOWN.into()));
@@ -767,7 +879,11 @@ fn act(look: &Look<'_>, env: &Env<'_>, kind: AiToolKind, args: &Value) -> Result
         | AiToolKind::ReportSpam
         | AiToolKind::BlockSender
         | AiToolKind::Unsubscribe
-        | AiToolKind::MoveToTrash => {
+        | AiToolKind::MoveToTrash
+        | AiToolKind::SaveDraft
+        | AiToolKind::AddContact
+        | AiToolKind::ChangeContact
+        | AiToolKind::DeleteContact => {
             if env.actions != AiActionMode::AskFirst {
                 return Err(Error::invalid(ACTIONS_OFF));
             }
@@ -841,6 +957,24 @@ impl Look<'_> {
     }
     pub(super) fn filter_scripts(&self) -> Result<changes::Scripts> {
         fixed(self.0.filter_scripts(), "the filters could not be read")
+    }
+    pub(super) fn is_encrypted(&self, message_id: &str) -> Result<bool> {
+        fixed(self.0.is_encrypted(message_id), "that message could not be read")
+    }
+    pub(super) fn body_of(&self, id: &str) -> Result<MessageBody> {
+        self.body(id)
+    }
+    pub(super) fn thread_of(&self, thread_id: &str) -> Result<Vec<MessageHeader>> {
+        self.thread(thread_id)
+    }
+    pub(super) fn address_books(&self) -> Result<Vec<AddressBook>> {
+        fixed(self.0.address_books(), "the address books could not be read")
+    }
+    pub(super) fn contacts(&self, query: &str) -> Result<Vec<(String, Contact)>> {
+        fixed(self.0.contacts(query), "the contacts could not be read")
+    }
+    pub(super) fn contact(&self, id: &str) -> Result<Contact> {
+        fixed(self.0.contact(id), NO_CONTACT)
     }
 }
 
@@ -931,7 +1065,7 @@ fn date_arg(text: &str, key: &str) -> Result<NaiveDate> {
 // ---- lines ----
 
 /// One field of a line: one line itself, escaped, at most `max` characters.
-fn field(text: &str, max: usize) -> String {
+pub(super) fn field(text: &str, max: usize) -> String {
     prompts::escape_head(prompts::flatten(text).trim(), max).0
 }
 
@@ -1621,6 +1755,12 @@ pub(crate) mod fake {
         Trash(Vec<String>),
         Answer(String, String),
         Unsubscribe(String, Option<String>, Option<String>),
+        Draft(super::super::drafts::DraftSpec),
+        DiscardDraft(String),
+        AddContact(String),
+        ChangeContact(String),
+        DeleteContact(String),
+        RecreateContact(String),
     }
 
     /// How the reader fails, when it is to fail.
@@ -1669,6 +1809,26 @@ pub(crate) mod fake {
         pub unread_after: Cell<bool>,
         /// Message id -> the list's (one-click address, mail address).
         pub lists: RefCell<HashMap<String, List>>,
+        /// The drafts the writer saved.
+        pub drafts: RefCell<Vec<crate::model::Draft>>,
+        /// Messages that are encrypted.
+        pub encrypted: RefCell<std::collections::HashSet<String>>,
+        /// The own contacts: Zoë (`z1`) in the default book `b`.
+        pub contacts: RefCell<Vec<(String, Contact)>>,
+    }
+
+    pub(crate) fn zoe() -> Contact {
+        Contact {
+            address_book_id: "b".into(),
+            name: "Zoë".into(),
+            given_name: String::new(),
+            family_name: String::new(),
+            organization: String::new(),
+            emails: vec![crate::model::Labeled { label: String::new(), value: "zoe@x.test".into() }],
+            phones: vec![crate::model::Labeled { label: String::new(), value: "+49 30 1234".into() }],
+            addresses: vec![],
+            notes: "met at the fair".into(),
+        }
     }
 
     pub(crate) fn folder(id: &str, name: &str, role: Option<&str>) -> Mailbox {
@@ -1746,6 +1906,9 @@ pub(crate) mod fake {
                 fail_switch: Cell::new(false),
                 unread_after: Cell::new(false),
                 lists: RefCell::new(HashMap::new()),
+                drafts: RefCell::new(Vec::new()),
+                encrypted: RefCell::new(Default::default()),
+                contacts: RefCell::new(vec![("z1".into(), zoe())]),
                 away: RefCell::new(AwayMessage {
                     is_enabled: false,
                     from: None,
@@ -1866,6 +2029,36 @@ pub(crate) mod fake {
         }
         fn own_addresses(&self) -> Result<Vec<String>> {
             Ok(vec!["me@example.test".into()])
+        }
+        fn is_encrypted(&self, message_id: &str) -> Result<bool> {
+            Ok(self.encrypted.borrow().contains(message_id))
+        }
+        fn address_books(&self) -> Result<Vec<AddressBook>> {
+            self.up()?;
+            Ok(vec![
+                AddressBook { id: "ro".into(), name: "Company".into(), is_default: false, may_write: false },
+                AddressBook { id: "b".into(), name: "Contacts".into(), is_default: true, may_write: true },
+            ])
+        }
+        fn contacts(&self, query: &str) -> Result<Vec<(String, Contact)>> {
+            self.up()?;
+            let query = query.to_lowercase();
+            Ok(self
+                .contacts
+                .borrow()
+                .iter()
+                .filter(|(_, c)| {
+                    query.is_empty()
+                        || c.name.to_lowercase().contains(&query)
+                        || c.emails.iter().any(|e| e.value.to_lowercase().contains(&query))
+                })
+                .cloned()
+                .collect())
+        }
+        fn contact(&self, id: &str) -> Result<Contact> {
+            self.up()?;
+            let found = self.contacts.borrow().iter().find(|(i, _)| i == id).map(|(_, c)| c.clone());
+            found.ok_or_else(|| Error::invalid("no such card"))
         }
         fn filter_scripts(&self) -> Result<changes::Scripts> {
             Ok(self.scripts())
@@ -2148,6 +2341,94 @@ pub(crate) mod fake {
             self.statuses.borrow_mut().insert(id.to_string(), answer.to_string());
             Ok(())
         }
+        fn save_chat_draft(&self, spec: &super::super::drafts::DraftSpec) -> Result<crate::model::Draft> {
+            self.calls.borrow_mut().push(Call::Draft(spec.clone()));
+            let quote = if spec.reply_to.is_some() { "\n\nOn Monday Ann wrote:\n> Hello." } else { "" };
+            let draft = crate::model::Draft {
+                id: format!("d{}", self.drafts.borrow().len() + 1),
+                identity_id: "i1".into(),
+                to: spec.to.clone(),
+                cc: spec.cc.clone(),
+                bcc: vec![],
+                subject: spec.subject.clone(),
+                body: super::super::drafts::with_text(quote, &spec.text),
+                attachments: vec![],
+                source_message_id: spec.reply_to.clone(),
+                is_forward: false,
+                server_id: None,
+                send_error: None,
+                updated_at: 0,
+                protection: Default::default(),
+                formats: vec![],
+            };
+            self.drafts.borrow_mut().push(draft.clone());
+            Ok(draft)
+        }
+        fn discard_chat_draft(&self, saved: &crate::model::Draft) -> Result<()> {
+            let mut drafts = self.drafts.borrow_mut();
+            let Some(at) = drafts.iter().position(|d| d.id == saved.id) else { return Ok(()) };
+            if !super::super::drafts::unchanged(&drafts[at], saved) {
+                return Err(Error::invalid("the draft was changed since; it is kept"));
+            }
+            drafts.remove(at);
+            self.calls.borrow_mut().push(Call::DiscardDraft(saved.id.clone()));
+            Ok(())
+        }
+        fn add_contact(&self, contact: &Contact) -> Result<String> {
+            let id = format!("c{}", self.contacts.borrow().len() + 1);
+            self.calls.borrow_mut().push(Call::AddContact(id.clone()));
+            self.contacts.borrow_mut().push((id.clone(), contact.clone()));
+            Ok(id)
+        }
+        fn change_contact(
+            &self,
+            id: &str,
+            before: &crate::model::AiContactFields,
+            after: &crate::model::AiContactFields,
+        ) -> Result<()> {
+            let mut contacts = self.contacts.borrow_mut();
+            let (_, contact) = contacts.iter_mut().find(|(i, _)| i == id).ok_or_else(|| Error::invalid("gone"))?;
+            let now = super::super::people::fields_of(contact);
+            if now == *after {
+                return Ok(());
+            }
+            if now != *before {
+                return Err(Error::invalid(super::super::people::CHANGED));
+            }
+            *contact = super::super::people::with_fields(contact, before, after);
+            self.calls.borrow_mut().push(Call::ChangeContact(id.to_string()));
+            Ok(())
+        }
+        fn delete_contact_checked(
+            &self,
+            id: &str,
+            check: &dyn Fn(&Contact) -> Result<()>,
+        ) -> std::result::Result<String, (Error, Option<String>)> {
+            let mut contacts = self.contacts.borrow_mut();
+            let at = contacts.iter().position(|(i, _)| i == id).ok_or((Error::invalid("gone"), None))?;
+            check(&contacts[at].1).map_err(|e| (e, None))?;
+            let raw = json!({ "id": id, "uid": format!("urn:uuid:{id}"), "contact": serde_json::to_value(&contacts[at].1).unwrap() })
+                .to_string();
+            contacts.remove(at);
+            self.calls.borrow_mut().push(Call::DeleteContact(id.to_string()));
+            Ok(raw)
+        }
+        fn recreate_contact(&self, raw: &str) -> Result<String> {
+            self.calls.borrow_mut().push(Call::RecreateContact(raw.to_string()));
+            let raw: Value = serde_json::from_str(raw).map_err(|_| Error::invalid("bad"))?;
+            let contact: Contact = serde_json::from_value(raw["contact"].clone()).map_err(|_| Error::invalid("bad"))?;
+            self.contacts.borrow_mut().push(("z9".into(), contact));
+            Ok("z9".into())
+        }
+        fn remove_new_contact(&self, id: &str, fields: &crate::model::AiContactFields) -> Result<()> {
+            let mut contacts = self.contacts.borrow_mut();
+            let Some(at) = contacts.iter().position(|(i, _)| i == id) else { return Ok(()) };
+            if super::super::people::fields_of(&contacts[at].1) != *fields {
+                return Err(Error::invalid("the contact was changed since; it is kept"));
+            }
+            contacts.remove(at);
+            Ok(())
+        }
         fn unsubscribe(&self, message_id: &str, expected: &changes::ListWay) -> Result<()> {
             let now = super::super::mail_acts::list_way(&Reader::unsubscribe_options(self, message_id)?)?;
             if now != *expected {
@@ -2317,7 +2598,7 @@ mod tests {
         }
     }
 
-    const ALL: [AiToolKind; 37] = [
+    const ALL: [AiToolKind; 42] = [
         AiToolKind::SearchMail,
         AiToolKind::ListMessages,
         AiToolKind::ReadMessage,
@@ -2355,21 +2636,31 @@ mod tests {
         AiToolKind::BlockSender,
         AiToolKind::Unsubscribe,
         AiToolKind::MoveToTrash,
+        AiToolKind::FindContacts,
+        AiToolKind::SaveDraft,
+        AiToolKind::AddContact,
+        AiToolKind::ChangeContact,
+        AiToolKind::DeleteContact,
     ];
 
     #[test]
     fn the_registry_is_closed() {
         let offered = specs(AiActionMode::AskFirst);
         let kinds: Vec<AiToolKind> = offered.iter().map(|s| kind_of(s.name).expect("a tool")).collect();
-        assert_eq!(kinds, ALL, "the names are exactly the thirty-seven kinds, once each");
+        assert_eq!(kinds, ALL, "the names are exactly the forty-two kinds, once each");
         for spec in &offered {
             let kind = kind_of(spec.name).unwrap();
             assert_ne!(risk_of(kind), AiRisk::Confirm, "{}", spec.name);
             // Deleting is a card done only on the user's own tap (owner, 2026-12-06): the named
             // exceptions only, each tested where it is built.
-            let tap_only = ["delete_task", "delete_event", "report_spam", "move_to_trash", "block_sender"];
+            let tap_only =
+                ["delete_task", "delete_event", "report_spam", "move_to_trash", "block_sender", "delete_contact"];
+            // Contacts are reached through their own tools (stage 5), each a card on the user's tap.
+            let contact_tools = ["find_contacts", "add_contact", "change_contact", "delete_contact"];
             for word in ["send", "delete", "destroy", "spam", "contact", "trash", "junk", "forward", "remove"] {
-                assert!(tap_only.contains(&spec.name) || !spec.name.contains(word), "{} must not be a tool", spec.name);
+                let allowed =
+                    tap_only.contains(&spec.name) || (word == "contact" && contact_tools.contains(&spec.name));
+                assert!(allowed || !spec.name.contains(word), "{} must not be a tool", spec.name);
             }
             assert_eq!(spec.schema["type"], "object", "{}", spec.name);
             assert!(spec.schema["properties"].is_object(), "{}", spec.name);
@@ -2384,11 +2675,18 @@ mod tests {
         for odd in ["send_mail", "delete_message", "Archive", "archive ", "", "send_reply"] {
             assert_eq!(kind_of(odd), None, "{odd}");
         }
-        // The model cannot choose recipients: no tool takes an address.
+        // The model chooses recipients only for a new mail saved as a draft (each unknown one is
+        // flagged on its card) and an address only for a contact; never a Bcc.
         for spec in &offered {
             for key in ["to", "cc", "bcc", "recipients", "recipient", "email", "address", "addresses"] {
                 let dates = ["list_events", "list_tasks", "find_free_time"].contains(&spec.name) && key == "to";
-                assert!(dates || spec.schema["properties"].get(key).is_none(), "{} takes '{key}'", spec.name);
+                let draft = spec.name == "save_draft" && ["to", "cc"].contains(&key);
+                let contact = ["add_contact", "change_contact"].contains(&spec.name) && key == "email";
+                assert!(
+                    dates || draft || contact || spec.schema["properties"].get(key).is_none(),
+                    "{} takes '{key}'",
+                    spec.name
+                );
             }
         }
     }
@@ -2396,7 +2694,7 @@ mod tests {
     #[test]
     fn off_offers_and_runs_no_change_tool() {
         let offered = specs(AiActionMode::Off);
-        assert_eq!(offered.len(), 14);
+        assert_eq!(offered.len(), 15);
         assert!(offered.iter().all(|s| matches!(risk_of(kind_of(s.name).unwrap()), AiRisk::Read | AiRisk::Ui)));
         let fake = Fake::with_mail(2);
         let calls = [

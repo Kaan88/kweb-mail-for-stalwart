@@ -735,6 +735,18 @@ impl Reader for NoJunk<'_> {
     fn folders(&self) -> Result<Vec<crate::model::Mailbox>> {
         self.inner.folders()
     }
+    fn is_encrypted(&self, message_id: &str) -> Result<bool> {
+        self.inner.is_encrypted(message_id)
+    }
+    fn address_books(&self) -> Result<Vec<crate::model::AddressBook>> {
+        self.inner.address_books()
+    }
+    fn contacts(&self, query: &str) -> Result<Vec<(String, crate::model::Contact)>> {
+        self.inner.contacts(query)
+    }
+    fn contact(&self, id: &str) -> Result<crate::model::Contact> {
+        self.inner.contact(id)
+    }
     fn list(&self, mailbox_id: &str, limit: u32) -> Result<Vec<crate::model::MessageHeader>> {
         if self.hidden.contains(mailbox_id) {
             return Ok(Vec::new());
@@ -785,4 +797,6 @@ fn one_at_a_time(change: &crate::model::AiChange) -> bool {
         || crate::assistant::tasks::one_at_a_time(change)
         || crate::assistant::events::one_at_a_time(change)
         || crate::assistant::mail_acts::is_own(change)
+        || crate::assistant::drafts::one_at_a_time(change)
+        || crate::assistant::people::one_at_a_time(change)
 }

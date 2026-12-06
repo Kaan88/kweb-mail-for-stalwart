@@ -240,7 +240,7 @@ pub(super) fn propose(look: &Look<'_>, env: &Env<'_>, kind: AiToolKind, args: &V
 /// Acts once, checked again by the writer on the copy it reads.
 pub(super) fn apply(writer: &dyn Writer, change: &AiChange) -> Applied {
     let done = |undo: Option<Undo>| Applied {
-        result: Ok(AiApplied { can_undo: undo.is_some(), event_id: None, notice: String::new() }),
+        result: Ok(AiApplied { can_undo: undo.is_some(), event_id: None, notice: String::new(), draft_id: None }),
         undo,
     };
     match change {

@@ -871,7 +871,7 @@ pub enum AiRisk {
     Confirm,
 }
 
-/// The closed list of tools. There is none that sends, deletes, reports spam, or touches contacts.
+/// The closed list of tools. None sends mail; what deletes or reports is a card done only on the user's tap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum AiToolKind {
     SearchMail,
@@ -933,6 +933,16 @@ pub enum AiToolKind {
     Unsubscribe,
     /// Suggests moving messages to the Trash; done only on the user's tap.
     MoveToTrash,
+    /// Finds the user's own contacts by name or address, read only.
+    FindContacts,
+    /// Suggests saving a reply or a new mail as a draft (never sent); done only on the user's tap.
+    SaveDraft,
+    /// Suggests a new contact in the user's own address book.
+    AddContact,
+    /// Suggests changing a contact's name, address, phone or note.
+    ChangeContact,
+    /// Suggests deleting a contact; done only on the user's tap.
+    DeleteContact,
 }
 
 /// A tool the model is using now. `detail` is plain text of at most 80 characters (the query, a subject,
@@ -1137,6 +1147,61 @@ pub enum AiChange {
     MoveToTrash {
         messages: Vec<AiMessageRef>,
     },
+    /// A draft saved in Drafts, never sent: a reply (or a reply to everyone) to `reply_to`, or a
+    /// new mail without it. Exactly these recipients, subject and text; no Bcc and no files. A
+    /// reply's recipients come from the app's reply rules. Done only by its own tap; it opens in
+    /// Compose for the user, and its Undo deletes that draft while it is unchanged. Never automatic.
+    SaveDraft {
+        reply_to: Option<AiMessageRef>,
+        reply_all: bool,
+        to: Vec<AiRecipient>,
+        cc: Vec<AiRecipient>,
+        subject: String,
+        text: String,
+        /// The phone's zone when it was suggested (for the quote's date).
+        zone: String,
+    },
+    /// A new contact in the user's own address book `book_name`, perhaps from the sender of
+    /// `from_message`. Never automatic; its Undo deletes it while it is unchanged.
+    AddContact {
+        fields: AiContactFields,
+        book_name: String,
+        from_message: Option<AiMessageRef>,
+    },
+    /// A contact of the user's own address book changed from `before` to `after`; only the fields
+    /// that differ are written. Never automatic.
+    ChangeContact {
+        contact_id: String,
+        book_name: String,
+        before: AiContactFields,
+        after: AiContactFields,
+    },
+    /// A contact deleted. Done only by its own tap: never automatic, never in a batch. Its Undo
+    /// makes it again from the server's own copy (the same uid).
+    DeleteContact {
+        contact_id: String,
+        book_name: String,
+        fields: AiContactFields,
+    },
+}
+
+/// A recipient on a draft card. `known`: the address is in the conversation, the user's
+/// contacts or the user's own addresses; an unknown one is flagged on the card.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct AiRecipient {
+    pub name: String,
+    pub email: String,
+    pub known: bool,
+}
+
+/// What a contact card of the chat shows and writes: the name, the first mail address, the
+/// first phone number and the note (empty: none).
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize, uniffi::Record)]
+pub struct AiContactFields {
+    pub name: String,
+    pub email: String,
+    pub phone: String,
+    pub note: String,
 }
 
 /// What a card of the chat shows of an event, and what a change of it writes.
@@ -1296,6 +1361,9 @@ pub struct AiApplied {
     /// filters could not be put right); empty otherwise.
     #[uniffi(default = "")]
     pub notice: String,
+    /// The draft a SaveDraft made, to open in Compose.
+    #[uniffi(default = None)]
+    pub draft_id: Option<String>,
 }
 
 /// What a task would send, for the user to see before it is sent.

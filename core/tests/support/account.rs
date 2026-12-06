@@ -420,7 +420,15 @@ impl Account {
     fn contact_query(&self, args: &Value) -> Value {
         let position = args["position"].as_u64().unwrap_or(0) as usize;
         let limit = args["limit"].as_u64().map_or(usize::MAX, |l| l as usize).min(self.query_limit);
-        let ids: Vec<&String> = self.order.iter().skip(position).take(limit).collect();
+        // The one filter the app uses: `uid` (to find a card it made again).
+        let uid = args["filter"]["uid"].as_str();
+        let ids: Vec<&String> = self
+            .order
+            .iter()
+            .filter(|id| uid.is_none_or(|uid| self.contacts.get(*id).is_some_and(|c| c["uid"] == uid)))
+            .skip(position)
+            .take(limit)
+            .collect();
         let mut answer = json!({
             "accountId": ACCOUNT_ID, "queryState": self.card_state(), "canCalculateChanges": true,
             "position": position, "ids": ids

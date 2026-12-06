@@ -686,6 +686,11 @@ fn tool_name(kind: AiToolKind) -> &'static str {
         AiToolKind::EndAway => "suggest ending the away message",
         AiToolKind::CreateLabel => "suggest a new label",
         AiToolKind::CreateFolder => "suggest a new folder",
+        AiToolKind::FindContacts => "find contacts",
+        AiToolKind::SaveDraft => "suggest a draft",
+        AiToolKind::AddContact => "suggest a new contact",
+        AiToolKind::ChangeContact => "suggest changing a contact",
+        AiToolKind::DeleteContact => "suggest deleting a contact",
     }
 }
 
@@ -857,6 +862,76 @@ pub fn proposal_text(n: usize, proposal: &AiProposal) -> String {
         | AiChange::BlockSender { .. }
         | AiChange::Unsubscribe { .. }
         | AiChange::MoveToTrash { .. } => (String::new(), None),
+        AiChange::SaveDraft { reply_to, reply_all, to, cc, subject, text, .. } => {
+            let who = |list: &[kweb_core::model::AiRecipient]| {
+                list.iter()
+                    .map(|r| if r.known { line(&r.email) } else { format!("{} (UNKNOWN ADDRESS)", line(&r.email)) })
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let what = match (reply_to, reply_all) {
+                (Some(m), true) => format!("a reply to everyone on \"{}\"", line(&m.subject)),
+                (Some(m), false) => format!("a reply to \"{}\"", line(&m.subject)),
+                (None, _) => "a new mail".to_string(),
+            };
+            let cc = if cc.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "
+  Cc: {}",
+                    who(cc)
+                )
+            };
+            let text = text.lines().map(|l| format!("    {l}")).collect::<Vec<_>>().join(
+                "
+",
+            );
+            (
+                format!(
+                    "save {what} as a draft (not sent)
+  To: {}{cc}
+  Subject: {}
+  Text:
+{text}",
+                    who(to),
+                    line(subject)
+                ),
+                None,
+            )
+        }
+        AiChange::AddContact { fields, book_name, .. } => (
+            format!(
+                "add the contact {} <{}> phone {} to {}",
+                line(&fields.name),
+                line(&fields.email),
+                line(&fields.phone),
+                line(book_name)
+            ),
+            None,
+        ),
+        AiChange::ChangeContact { contact_id, before, after, .. } => (
+            format!(
+                "change the contact {} ({}): {} <{}> {} \"{}\"",
+                line(&before.name),
+                line(contact_id),
+                line(&after.name),
+                line(&after.email),
+                line(&after.phone),
+                line(&after.note)
+            ),
+            None,
+        ),
+        AiChange::DeleteContact { contact_id, fields, book_name } => (
+            format!(
+                "DELETE the contact {} <{}> ({}) from {}",
+                line(&fields.name),
+                line(&fields.email),
+                line(contact_id),
+                line(book_name)
+            ),
+            None,
+        ),
         AiChange::DeleteEvent { event_id, recurrence_id, series, fields, role, guests, .. } => {
             let which = match (recurrence_id, series) {
                 (Some(rid), _) => format!("the occurrence {} of ", line(rid)),
@@ -920,6 +995,7 @@ pub fn proposal_text(n: usize, proposal: &AiProposal) -> String {
             | AiChange::BlockSender { .. }
             | AiChange::Unsubscribe { .. }
             | AiChange::MoveToTrash { .. }
+            | AiChange::DeleteContact { .. }
     ) {
         out.push_str("\n  Careful: only done when you say yes to this one suggestion.");
     } else if matches!(proposal.change, AiChange::DeleteEvent { .. }) {

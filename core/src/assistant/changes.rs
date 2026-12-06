@@ -1,7 +1,7 @@
 //! What a suggestion of the chat is and does. The loop only builds one ([`propose`]); it is
 //! applied ([`apply`]) and taken back ([`undo`]) through a [`Writer`], which only `ai_apply` and
-//! `ai_undo` hold, called by the host when the user taps. Nothing here sends; deleting is only
-//! `tasks::DeleteTask`, done by its own tap.
+//! `ai_undo` hold, called by the host when the user taps. Nothing here sends mail (a draft is only
+//! saved, `drafts`); deleting is a card done by its own tap (`tasks`, `events`, `people`).
 //!
 //! No network code, no `Store` and no `Core` in this file.
 //!
@@ -15,7 +15,7 @@ use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime};
 use serde_json::Value;
 
 use super::{
-    abilities, events, mail_acts, prompts, tasks,
+    abilities, drafts, events, mail_acts, people, prompts, tasks,
     tools::{
         bool_arg, check_id, id_arg, int_arg, optional_id, text_arg, zone_of, Env, Look, Reader, ACTIONS_OFF,
         MESSAGES_PER_CHANGE, NO_FOLDER, NO_MESSAGE,
@@ -24,8 +24,8 @@ use super::{
 use crate::{
     compose::rules,
     model::{
-        Action, Address, AiActionMode, AiApplied, AiChange, AiMessageRef, AiRisk, AiToolKind, AwayMessage, Calendar,
-        EventInput, Mailbox, MessageHeader,
+        Action, Address, AiActionMode, AiApplied, AiChange, AiContactFields, AiMessageRef, AiRisk, AiToolKind,
+        AwayMessage, Calendar, EventInput, Mailbox, MessageHeader,
     },
     Error, Result,
 };
@@ -116,6 +116,43 @@ pub trait Writer {
     /// Leaves the list that sent the message, only while it still offers exactly what the card
     /// showed (the one-click host and the mail address).
     fn unsubscribe(&self, message_id: &str, expected: &ListWay) -> Result<()>;
+    /// Makes a draft as `spec` says through the app's own compose path and stores it (it goes to
+    /// Drafts on the server with the next pass). Never sends. Returns the draft as stored.
+    fn save_chat_draft(&self, _spec: &super::drafts::DraftSpec) -> Result<crate::model::Draft> {
+        Err(Error::invalid("drafts cannot be saved here"))
+    }
+    /// Throws away a draft the chat saved, only while it is still exactly `saved`; one that is
+    /// gone already is as good as thrown away.
+    fn discard_chat_draft(&self, _saved: &crate::model::Draft) -> Result<()> {
+        Err(Error::invalid("drafts cannot be thrown away here"))
+    }
+    /// Makes a contact in the user's own address book; returns its id.
+    fn add_contact(&self, _contact: &crate::model::Contact) -> Result<String> {
+        Err(Error::invalid("contacts cannot be changed here"))
+    }
+    /// Changes a contact from `before` to `after` (the fields the chat shows), only what differs and
+    /// only while it is still `before`, as of the state it was read at; already `after` is done.
+    fn change_contact(&self, _id: &str, _before: &AiContactFields, _after: &AiContactFields) -> Result<()> {
+        Err(Error::invalid("contacts cannot be changed here"))
+    }
+    /// Reads the contact, lets `check` refuse it, and deletes it as of that read. Returns the
+    /// card as the server had it (JSON), to make it again with; when it is not known whether it
+    /// was deleted, the error comes with that copy.
+    fn delete_contact_checked(
+        &self,
+        _id: &str,
+        _check: &dyn Fn(&crate::model::Contact) -> Result<()>,
+    ) -> std::result::Result<String, (Error, Option<String>)> {
+        Err((Error::invalid("contacts cannot be changed here"), None))
+    }
+    /// Makes a contact again from the server's JSON of it (its uid kept); returns the new id.
+    fn recreate_contact(&self, _raw: &str) -> Result<String> {
+        Err(Error::invalid("contacts cannot be changed here"))
+    }
+    /// Deletes a contact the chat made, only while it still shows `fields`.
+    fn remove_new_contact(&self, _id: &str, _fields: &AiContactFields) -> Result<()> {
+        Err(Error::invalid("contacts cannot be changed here"))
+    }
 }
 
 /// The scripts as the server has them: the one it runs and the filters' own.
@@ -219,6 +256,25 @@ pub enum Undo {
         /// The answer the change sent: the Undo goes only while it is still that one.
         expect: String,
     },
+    /// A draft the chat saved, thrown away while it is still as it was saved.
+    Draft {
+        saved: Box<crate::model::Draft>,
+    },
+    /// A contact the chat made, deleted while it still shows `fields`.
+    NewContact {
+        id: String,
+        fields: AiContactFields,
+    },
+    /// A contact's fields set back from `from` to `to`, only while they are still `from`.
+    ContactFields {
+        id: String,
+        from: AiContactFields,
+        to: AiContactFields,
+    },
+    /// A deleted contact made again from the server's JSON of it (a new id, the same uid).
+    RecreateContact {
+        raw: String,
+    },
 }
 
 /// More messages than this in one change and its card warns ([`AiRisk::Confirm`]).
@@ -293,6 +349,10 @@ pub fn propose(reader: &dyn Reader, env: &Env<'_>, kind: AiToolKind, args: &serd
         | AiToolKind::BlockSender
         | AiToolKind::Unsubscribe
         | AiToolKind::MoveToTrash => return mail_acts::propose(&look, env, kind, args),
+        AiToolKind::SaveDraft => return drafts::propose(&look, env, args),
+        AiToolKind::AddContact | AiToolKind::ChangeContact | AiToolKind::DeleteContact => {
+            return people::propose(&look, kind, args)
+        }
         _ => return refuse(NOT_A_CHANGE),
     }
     let ids = ids_arg(args)?;
@@ -553,6 +613,12 @@ pub fn risk(change: &AiChange) -> AiRisk {
     if mail_acts::is_own(change) {
         return AiRisk::Confirm;
     }
+    if drafts::is_own(change) {
+        return AiRisk::Change;
+    }
+    if people::is_own(change) {
+        return people::risk(change);
+    }
     if messages_of(change).len() > CONFIRM_ABOVE {
         AiRisk::Confirm
     } else {
@@ -575,6 +641,7 @@ pub fn risk(change: &AiChange) -> AiRisk {
 ///
 /// A filter rule, the away message, a new label and a new folder (`abilities`) are never named
 /// (owner, 2026-12-06): they change what happens to mail still to come, or what others receive.
+/// Neither is a draft nor any change of a contact (`drafts`, `people`; owner, 2026-12-06).
 pub fn automatic(change: &AiChange, risk: AiRisk) -> bool {
     risk == AiRisk::Change
         && matches!(
@@ -633,7 +700,7 @@ enum Plan {
 /// Reads the state now, validates again, acts once.
 pub fn apply(reader: &dyn Reader, writer: &dyn Writer, change: &AiChange) -> Applied {
     let done = |event_id: Option<String>, undo: Option<Undo>| Applied {
-        result: Ok(AiApplied { can_undo: undo.is_some(), event_id, notice: String::new() }),
+        result: Ok(AiApplied { can_undo: undo.is_some(), event_id, notice: String::new(), draft_id: None }),
         undo,
     };
     if abilities::is_own(change) {
@@ -647,6 +714,12 @@ pub fn apply(reader: &dyn Reader, writer: &dyn Writer, change: &AiChange) -> App
     }
     if mail_acts::is_own(change) {
         return mail_acts::apply(&Look(reader), writer, change);
+    }
+    if drafts::is_own(change) {
+        return drafts::apply(&Look(reader), writer, change);
+    }
+    if people::is_own(change) {
+        return people::apply(&Look(reader), writer, change);
     }
     // The inverse is complete before anything is done.
     match plan(&Look(reader), change) {
@@ -775,6 +848,10 @@ pub fn undo(writer: &dyn Writer, undo: &Undo) -> Result<()> {
             writer.submit_all(back)
         }
         Undo::Answer { id, answer, expect } => writer.respond_to_event(id, answer, Some(expect)),
+        Undo::Draft { saved } => writer.discard_chat_draft(saved),
+        Undo::NewContact { id, fields } => writer.remove_new_contact(id, fields),
+        Undo::ContactFields { id, from, to } => writer.change_contact(id, from, to),
+        Undo::RecreateContact { raw } => writer.recreate_contact(raw).map(|_| ()),
         Undo::Unblock { before, after, previous_active, filters_id, away_was_on } => {
             mail_acts::unblock_rules(writer, before, after)?;
             match filters_id {
@@ -813,6 +890,10 @@ pub fn may_retry(undo: &Undo) -> bool {
             | Undo::EventFields { .. }
             | Undo::RestoreEvent { .. }
             | Undo::Unblock { .. }
+            | Undo::Draft { .. }
+            | Undo::NewContact { .. }
+            | Undo::ContactFields { .. }
+            | Undo::RecreateContact { .. }
     )
 }
 
@@ -1077,7 +1158,10 @@ mod tests {
         let before = fake.mail.borrow().clone();
         let change = AiChange::MarkRead { messages: refs(&fake, &["m1", "m2"]), read: true };
         let Applied { result, undo: record } = apply(&fake, &fake, &change);
-        assert_eq!(result.unwrap(), AiApplied { can_undo: true, event_id: None, notice: String::new() });
+        assert_eq!(
+            result.unwrap(),
+            AiApplied { can_undo: true, event_id: None, notice: String::new(), draft_id: None }
+        );
         assert_eq!(submitted(&fake), [Call::Submit(vec![Action::MarkRead { message_id: m("m1") }])]);
         assert_eq!(record, Some(Undo::Actions(vec![Action::MarkUnread { message_id: m("m1") }])));
         assert!(!fake.get("m1").is_unread);
@@ -1164,7 +1248,7 @@ mod tests {
             let Applied { result, undo } = apply(&fake, &fake, &change);
             assert_eq!(
                 result.unwrap(),
-                AiApplied { can_undo: false, event_id: None, notice: String::new() },
+                AiApplied { can_undo: false, event_id: None, notice: String::new(), draft_id: None },
                 "{change:?}"
             );
             assert_eq!(undo, None);
@@ -1391,7 +1475,7 @@ mod tests {
         let Applied { result, undo: record } = apply(&fake, &fake, &change);
         assert_eq!(
             result.unwrap(),
-            AiApplied { can_undo: true, event_id: Some("ev-new".into()), notice: String::new() }
+            AiApplied { can_undo: true, event_id: Some("ev-new".into()), notice: String::new(), draft_id: None }
         );
         assert_eq!(submitted(&fake), [Call::SaveEvent(input.clone())]);
         assert_eq!(record, Some(Undo::Event { id: "ev-new".into() }));

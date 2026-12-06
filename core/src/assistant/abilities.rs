@@ -646,7 +646,7 @@ fn edited(change: &AiChange, now: &FilterRules, folders: &[Mailbox]) -> Result<O
 /// takes it back.
 pub(super) fn apply(look: &Look<'_>, writer: &dyn Writer, change: &AiChange) -> Applied {
     let done = |undo: Option<Undo>| Applied {
-        result: Ok(AiApplied { can_undo: undo.is_some(), event_id: None, notice: String::new() }),
+        result: Ok(AiApplied { can_undo: undo.is_some(), event_id: None, notice: String::new(), draft_id: None }),
         undo,
     };
     let failed = |e: Error| Applied { result: Err(e), undo: None };
@@ -688,7 +688,7 @@ pub(super) fn apply(look: &Look<'_>, writer: &dyn Writer, change: &AiChange) -> 
                 Ok(()) => done(Some(Undo::Away { before, set: target })),
                 // Saved, but the filters could not be put right: done, with Undo, and the sentence shown.
                 Err(Error::Temporary { msg }) if msg == FILTERS_NOT_BACK || msg == AWAY_NOT_ENDED => Applied {
-                    result: Ok(AiApplied { can_undo: true, event_id: None, notice: msg }),
+                    result: Ok(AiApplied { can_undo: true, event_id: None, notice: msg, draft_id: None }),
                     undo: Some(Undo::Away { before, set: target }),
                 },
                 Err(e @ Error::Invalid { .. }) => failed(e),

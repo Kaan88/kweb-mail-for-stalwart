@@ -153,13 +153,12 @@ fn the_model_searches_reads_and_answers_and_what_it_read_is_framed_and_escaped()
     assert!(last.body.to_string().contains("What is the budget?"));
     let offered = last.tool_names();
     assert!(offered.iter().any(|t| t == "search_mail") && offered.iter().any(|t| t == "archive"));
-    // Deleting, reporting and blocking are only the tap-only cards named here (owner, 2026-12-06); nothing else
-    // sends, and nothing reaches contacts.
-    let tap_only = ["delete_task", "delete_event", "report_spam", "move_to_trash", "block_sender"];
-    assert!(!offered
-        .iter()
-        .any(|t| ((t.contains("send") || t.contains("delete")) && !tap_only.contains(&t.as_str()))
-            || t.contains("contact")));
+    // Deleting, reporting and blocking are only the tap-only cards named here (owner, 2026-12-06); nothing
+    // sends, and contacts are reached only through their own tools (stage 5).
+    let tap_only = ["delete_task", "delete_event", "report_spam", "move_to_trash", "block_sender", "delete_contact"];
+    let contact_tools = ["find_contacts", "add_contact", "change_contact", "delete_contact"];
+    assert!(!offered.iter().any(|t| ((t.contains("send") || t.contains("delete")) && !tap_only.contains(&t.as_str()))
+        || (t.contains("contact") && !contact_tools.contains(&t.as_str()))));
     // The key went to the service it was entered for and is in no request body.
     assert!(rig.ai.seen().iter().all(|s| !s.body.to_string().contains(KEY)));
 }
@@ -284,7 +283,7 @@ fn an_archive_is_done_on_approval_only_and_can_be_taken_back() {
     assert_eq!(rig.server.roles_of(&id), ["inbox"]);
 
     let applied = rig.core.ai_apply(proposal.id.clone()).unwrap();
-    assert_eq!(applied, AiApplied { can_undo: true, event_id: None, notice: String::new() });
+    assert_eq!(applied, AiApplied { can_undo: true, event_id: None, notice: String::new(), draft_id: None });
     settle(&rig);
     assert_eq!(rig.server.roles_of(&id), ["archive"]);
 
@@ -341,7 +340,7 @@ fn marking_starring_tagging_and_a_new_event_are_done_on_approval() {
     for proposal in &ids[..3] {
         assert_eq!(
             rig.core.ai_apply(proposal.clone()).unwrap(),
-            AiApplied { can_undo: true, event_id: None, notice: String::new() }
+            AiApplied { can_undo: true, event_id: None, notice: String::new(), draft_id: None }
         );
     }
     settle(&rig);
@@ -1185,7 +1184,7 @@ fn a_filter_rule_is_written_on_approval_only_and_taken_back() {
 
     assert_eq!(
         rig.core.ai_apply(proposal.id.clone()).unwrap(),
-        AiApplied { can_undo: true, event_id: None, notice: String::new() }
+        AiApplied { can_undo: true, event_id: None, notice: String::new(), draft_id: None }
     );
     let state = rig.core.filters_state().unwrap();
     assert!(state.rules_json.contains("Newsletters"), "{}", state.rules_json);
@@ -1978,4 +1977,116 @@ fn a_one_click_way_is_the_only_way_used_when_the_card_shows_no_mail() {
     let _ = rig.core.ai_apply(card.id);
     settle(&rig);
     assert!(rig.server.submissions().is_empty(), "no mail the card did not show");
+}
+
+// ---- stage 5: drafts and contacts ---------------------------------------------------------
+
+#[test]
+fn a_draft_is_saved_on_approval_only_never_sent_and_the_undo_throws_it_away() {
+    let rig = ready();
+    let id = rig.mail("Lunch?", "Friday at noon?");
+    let turn = one_tool(&rig, "save_draft", json!({"kind": "reply", "message_id": id, "text": "Friday works."}));
+    let proposal = &turn.proposals[0];
+    assert_eq!(proposal.risk, AiRisk::Change);
+    let AiChange::SaveDraft { to, subject, text, .. } = &proposal.change else { panic!("{:?}", proposal.change) };
+    assert_eq!(
+        (to[0].email.as_str(), to[0].known, subject.as_str(), text.as_str()),
+        ("maria@example.test", true, "Re: Lunch?", "Friday works.")
+    );
+    // Suggested is not saved.
+    assert!(rig.core.drafts().unwrap().is_empty());
+    let applied = rig.core.ai_apply(proposal.id.clone()).unwrap();
+    let draft_id = applied.draft_id.clone().expect("the draft to open");
+    assert!(applied.can_undo);
+    let draft = rig.core.draft(draft_id.clone()).unwrap().unwrap();
+    assert!(draft.body.starts_with("Friday works.\n") && draft.bcc.is_empty() && draft.attachments.is_empty());
+    assert_eq!(draft.to[0].email, "maria@example.test");
+    settle(&rig);
+    assert!(rig.core.pending_sends().unwrap().is_empty(), "nothing is sent");
+    rig.core.ai_undo(proposal.id.clone()).unwrap();
+    assert!(rig.core.draft(draft_id).unwrap().is_none());
+}
+
+#[test]
+fn a_draft_the_user_changed_is_kept_by_the_undo_and_unknown_addresses_are_flagged() {
+    let rig = ready();
+    let turn = one_tool(
+        &rig,
+        "save_draft",
+        json!({"kind": "new", "to": ["Someone <someone@else.test>"], "subject": "Hello", "text": "Hi there."}),
+    );
+    let proposal = &turn.proposals[0];
+    let AiChange::SaveDraft { to, reply_to: None, .. } = &proposal.change else { panic!() };
+    assert!(!to[0].known, "an address from nowhere is flagged");
+    let applied = rig.core.ai_apply(proposal.id.clone()).unwrap();
+    let mut draft = rig.core.draft(applied.draft_id.unwrap()).unwrap().unwrap();
+    draft.body.push_str("\nP.S.");
+    rig.core.save_draft(draft.clone()).unwrap();
+    assert!(refused(rig.core.ai_undo(proposal.id.clone())).contains("changed since"));
+    assert!(rig.core.draft(draft.id).unwrap().is_some());
+}
+
+fn zoe(rig: &Rig) -> String {
+    rig.server.add_contact(json!({
+        "uid": "urn:uuid:zoe",
+        "name": { "@type": "Name", "full": "Zoë" },
+        "emails": { "e1": { "@type": "EmailAddress", "address": "zoe@x.test" } },
+        "phones": { "p1": { "@type": "Phone", "number": "+49 30 1234" } },
+        "nicknames": { "k1": { "@type": "Nickname", "name": "Z" } },
+    }))
+}
+
+#[test]
+fn a_contact_is_found_changed_and_changed_back_with_only_its_fields_written() {
+    let rig = ready();
+    let id = zoe(&rig);
+    let turn = one_tool(&rig, "find_contacts", json!({"query": "zoe"}));
+    assert!(turn.proposals.is_empty());
+    assert!(result_of(&rig, "c1").contains(&format!("id={id} | Zoë | mail: zoe@x.test")));
+    let turn = one_tool(&rig, "change_contact", json!({"contact_id": id, "phone": "+49 30 999"}));
+    let proposal = &turn.proposals[0];
+    assert!(matches!(&proposal.change, AiChange::ChangeContact { after, .. } if after.phone == "+49 30 999"));
+    assert_eq!(rig.server.contact_card(&id).unwrap()["phones"]["p1"]["number"], "+49 30 1234", "not before the tap");
+    rig.core.ai_apply(proposal.id.clone()).unwrap();
+    let card = rig.server.contact_card(&id).unwrap();
+    assert_eq!(card["phones"]["p1"]["number"], "+49 30 999");
+    assert_eq!(card["nicknames"]["k1"]["name"], "Z", "what the app does not show stays");
+    rig.core.ai_undo(proposal.id.clone()).unwrap();
+    assert_eq!(rig.server.contact_card(&id).unwrap()["phones"]["p1"]["number"], "+49 30 1234");
+    // Changed elsewhere between the card and the tap: nothing is written.
+    let turn = one_tool(&rig, "change_contact", json!({"contact_id": id, "note": "hello"}));
+    rig.server.set_contact_property(&id, "notes", json!({ "n1": { "@type": "Note", "note": "other" } }));
+    assert_eq!(refused(rig.core.ai_apply(turn.proposals[0].id.clone())), "the contact changed since it was suggested");
+}
+
+#[test]
+fn a_contact_is_added_from_a_sender_and_deleted_only_on_its_own_tap_and_made_again_with_its_uid() {
+    let rig = ready();
+    let message = rig.mail("Hi", "Hello.");
+    let turn = one_tool(&rig, "add_contact", json!({"message_id": message}));
+    let proposal = &turn.proposals[0];
+    let AiChange::AddContact { fields, .. } = &proposal.change else { panic!() };
+    assert_eq!((fields.name.as_str(), fields.email.as_str()), ("Maria", "maria@example.test"));
+    rig.core.ai_apply(proposal.id.clone()).unwrap();
+    assert_eq!(rig.server.contact_cards().len(), 1);
+    rig.core.ai_undo(proposal.id.clone()).unwrap();
+    assert!(rig.server.contact_cards().is_empty());
+
+    let id = zoe(&rig);
+    let turn = one_tool(&rig, "delete_contact", json!({"contact_id": id}));
+    let proposal = &turn.proposals[0];
+    assert_eq!(proposal.risk, AiRisk::Confirm);
+    // Never in a batch.
+    let all = rig.core.ai_apply_all(vec![proposal.id.clone()]);
+    assert!(all.is_err() || rig.server.contact_card(&id).is_some());
+    assert!(rig.server.contact_card(&id).is_some());
+    rig.core.ai_apply(proposal.id.clone()).unwrap();
+    assert!(rig.server.contact_card(&id).is_none());
+    rig.core.ai_undo(proposal.id.clone()).unwrap();
+    let back = rig.server.contact_cards();
+    assert_eq!(back.len(), 1);
+    assert_eq!(
+        (back[0]["uid"].as_str(), back[0]["nicknames"]["k1"]["name"].as_str()),
+        (Some("urn:uuid:zoe"), Some("Z"))
+    );
 }

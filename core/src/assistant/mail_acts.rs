@@ -312,7 +312,7 @@ pub(crate) fn unblock_rules(writer: &dyn Writer, before: &str, after: &str) -> R
 /// Reads again, checks against the card, acts once.
 pub(super) fn apply(look: &Look<'_>, writer: &dyn Writer, change: &AiChange) -> Applied {
     let done = |undo: Option<Undo>| Applied {
-        result: Ok(AiApplied { can_undo: undo.is_some(), event_id: None, notice: String::new() }),
+        result: Ok(AiApplied { can_undo: undo.is_some(), event_id: None, notice: String::new(), draft_id: None }),
         undo,
     };
     if let AiChange::BlockSender { .. } = change {
@@ -462,7 +462,7 @@ fn block(look: &Look<'_>, writer: &dyn Writer, change: &AiChange) -> Applied {
                 false => BLOCK_NOT_READ,
             };
             return Applied {
-                result: Ok(AiApplied { can_undo: false, event_id: None, notice: notice.to_string() }),
+                result: Ok(AiApplied { can_undo: false, event_id: None, notice: notice.to_string(), draft_id: None }),
                 undo: None,
             };
         }
@@ -471,7 +471,7 @@ fn block(look: &Look<'_>, writer: &dyn Writer, change: &AiChange) -> Applied {
             Ok(now) if starts_filters.is_some() => (now.rules.clone(), now.rules),
             Ok(_) => {
                 return Applied {
-                    result: Ok(AiApplied { can_undo: false, event_id: None, notice: String::new() }),
+                    result: Ok(AiApplied { can_undo: false, event_id: None, notice: String::new(), draft_id: None }),
                     undo: None,
                 }
             }
@@ -489,7 +489,7 @@ fn block(look: &Look<'_>, writer: &dyn Writer, change: &AiChange) -> Applied {
         away_was_on: scripts.away_on,
     };
     let ok = |notice: &str| Applied {
-        result: Ok(AiApplied { can_undo: true, event_id: None, notice: notice.to_string() }),
+        result: Ok(AiApplied { can_undo: true, event_id: None, notice: notice.to_string(), draft_id: None }),
         undo: Some(undo.clone()),
     };
     if starts_filters.is_none() {

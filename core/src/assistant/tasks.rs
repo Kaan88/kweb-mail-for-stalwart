@@ -158,7 +158,7 @@ pub(super) fn propose(look: &Look<'_>, env: &Env<'_>, kind: AiToolKind, args: &V
 /// Reads the task again, checks that it is still what the card showed, acts once.
 pub(super) fn apply(look: &Look<'_>, writer: &dyn Writer, change: &AiChange) -> Applied {
     let done = |undo: Option<Undo>| Applied {
-        result: Ok(AiApplied { can_undo: undo.is_some(), event_id: None, notice: String::new() }),
+        result: Ok(AiApplied { can_undo: undo.is_some(), event_id: None, notice: String::new(), draft_id: None }),
         undo,
     };
     let failed = |e: Error, undo: Option<Undo>| Applied { result: Err(e), undo };

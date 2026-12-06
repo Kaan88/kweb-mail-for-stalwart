@@ -78,6 +78,7 @@ pub use features::RawSnippet;
 pub use files::UploadResume;
 pub use jscal::validate as validate_event;
 pub use jscal::{check_span, sort as sort_agenda};
+pub use jscontact::contact_from as contact_from_card;
 pub use manage::{
     check_prefix as check_masked_prefix, is_security_refusal, new_two_step, AccountInfo, CredentialKind,
     SECURITY_NOT_ALLOWED, SECURITY_SIGN_IN_AGAIN,

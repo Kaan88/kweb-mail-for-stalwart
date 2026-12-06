@@ -11,8 +11,9 @@ use super::{
     Connection,
 };
 use crate::{
+    assistant::people,
     contacts::Entry,
-    model::{AddressBook, Contact},
+    model::{AddressBook, AiContactFields, Contact},
     Error, Result,
 };
 
@@ -181,6 +182,118 @@ impl Connection {
             }
         }
         Err(Error::temporary("the contact was changed elsewhere while it was being saved; try again"))
+    }
+}
+
+// ---- the assistant's changes (`assistant::people`), own address books only ----
+
+impl Connection {
+    /// Changes the fields a card of the chat shows from `before` to `after`: only what differs,
+    /// only while the contact still shows `before`, as of the state it was read at (a change in
+    /// between is refused, not merged). Already `after` is done.
+    pub async fn chat_change_contact(&self, id: &str, before: &AiContactFields, after: &AiContactFields) -> Result<()> {
+        let account = self.contacts_account_id();
+        let books = self.address_books_in(&account).await?;
+        let (card, state) = self.card_get_in(&account, id).await?;
+        let now = jscontact::contact_from(&card);
+        let shown = people::fields_of(&now);
+        if shown == *after {
+            return Ok(());
+        }
+        if shown != *before {
+            return Err(Error::invalid(people::CHANGED));
+        }
+        let wanted = people::with_fields(&now, before, after);
+        let clean = jscontact::validate(&wanted, &books, Some(&now))?;
+        let patch = jscontact::update_patch(&card, &clean, &now);
+        if patch.as_object().is_some_and(|fields| fields.is_empty()) {
+            return Ok(());
+        }
+        let mut args = json!({ "accountId": account, "update": { id: patch } });
+        if let Some(state) = state {
+            args["ifInState"] = json!(state);
+        }
+        match self.contacts_call(&[("ContactCard/set", args)]).await {
+            Err(e) if is_state_mismatch(&e) => Err(Error::invalid(people::CHANGED)),
+            Err(e) => Err(e),
+            Ok(responses) => updated(response(&responses, "ContactCard/set")?, id, NO_SUCH_CONTACT),
+        }
+    }
+
+    /// One of the user's own cards whole, as the server has it now, with the state it was read at.
+    pub async fn contact_card_raw(&self, id: &str) -> Result<(Value, Option<String>)> {
+        self.card_get_in(&self.contacts_account_id(), id).await
+    }
+
+    /// Deletes one of the user's own contacts only while the cards are still in `state` (a change
+    /// in between is refused). One that is gone already is as good as deleted.
+    pub async fn destroy_contact_if_unchanged(&self, id: &str, state: Option<&str>) -> Result<()> {
+        let mut args = json!({ "accountId": self.contacts_account_id(), "destroy": [id] });
+        if let Some(state) = state {
+            args["ifInState"] = json!(state);
+        }
+        match self.contacts_call(&[("ContactCard/set", args)]).await {
+            Err(e) if is_state_mismatch(&e) => Err(Error::invalid(people::CHANGED)),
+            Err(e) => Err(e),
+            Ok(responses) => destroyed(response(&responses, "ContactCard/set")?, id),
+        }
+    }
+
+    /// Makes a contact again from the server's JSON of it, with its uid; one that is there
+    /// already (an earlier try that went through) is not made twice. Returns its id.
+    pub async fn chat_recreate_contact(&self, raw: &str) -> Result<String> {
+        let raw: Value = serde_json::from_str(raw).map_err(|_| Error::invalid("there is nothing to make again"))?;
+        let mut object = raw.as_object().cloned().ok_or_else(|| Error::invalid("there is nothing to make again"))?;
+        object.remove("id");
+        let uid = object.get("uid").and_then(Value::as_str).map(str::to_string);
+        if let Some(found) = self.contact_with_uid(uid.as_deref()).await? {
+            return Ok(found);
+        }
+        let account = self.contacts_account_id();
+        let args = json!({ "accountId": account, "create": { CREATE_ID: Value::Object(object) } });
+        let made = match self.contacts_call(&[("ContactCard/set", args)]).await {
+            Ok(responses) => created_id(response(&responses, "ContactCard/set")?),
+            Err(e) => Err(e),
+        };
+        match made {
+            Ok(id) => Ok(id),
+            Err(e) => match self.contact_with_uid(uid.as_deref()).await {
+                Ok(Some(found)) => Ok(found),
+                _ => Err(e),
+            },
+        }
+    }
+
+    /// Deletes a contact the chat made, only while it still shows `fields`; one that is gone is
+    /// as good as deleted.
+    pub async fn chat_remove_new_contact(&self, id: &str, fields: &AiContactFields) -> Result<()> {
+        let account = self.contacts_account_id();
+        let (card, state) = match self.card_get_in(&account, id).await {
+            Err(e) if is_no_such_contact(&e) => return Ok(()),
+            other => other?,
+        };
+        if people::fields_of(&jscontact::contact_from(&card)) != *fields {
+            return Err(Error::invalid("the contact was changed since it was made; it is kept"));
+        }
+        let mut args = json!({ "accountId": account, "destroy": [id] });
+        if let Some(state) = state {
+            args["ifInState"] = json!(state);
+        }
+        match self.contacts_call(&[("ContactCard/set", args)]).await {
+            Err(e) if is_state_mismatch(&e) => {
+                Err(Error::invalid("the contact was changed since it was made; it is kept"))
+            }
+            Err(e) => Err(e),
+            Ok(responses) => destroyed(response(&responses, "ContactCard/set")?, id),
+        }
+    }
+
+    /// The id of the user's own contact with this uid, if there is one.
+    async fn contact_with_uid(&self, uid: Option<&str>) -> Result<Option<String>> {
+        let Some(uid) = uid.filter(|u| !u.is_empty()) else { return Ok(None) };
+        let args = json!({ "accountId": self.contacts_account_id(), "filter": { "uid": uid } });
+        let responses = self.contacts_call(&[("ContactCard/query", args)]).await?;
+        Ok(response(&responses, "ContactCard/query")?["ids"].get(0).and_then(Value::as_str).map(str::to_string))
     }
 }
 
