@@ -64,6 +64,10 @@ pub trait Reader {
     fn own_addresses(&self) -> Result<Vec<String>> {
         Ok(Vec::new())
     }
+    /// Which script the server runs and which one is the filters.
+    fn filter_scripts(&self) -> Result<changes::Scripts> {
+        Ok(changes::Scripts::default())
+    }
 }
 
 /// What a run knows beside the mail: the phone's IANA zone, the time (Unix seconds), whether
@@ -834,6 +838,9 @@ impl Look<'_> {
     }
     pub(super) fn own_addresses(&self) -> Result<Vec<String>> {
         fixed(self.0.own_addresses(), "the user's addresses could not be read")
+    }
+    pub(super) fn filter_scripts(&self) -> Result<changes::Scripts> {
+        fixed(self.0.filter_scripts(), "the filters could not be read")
     }
 }
 
@@ -1654,8 +1661,10 @@ pub(crate) mod fake {
         pub dues: RefCell<HashMap<String, (String, bool)>>,
         /// Entry id -> the user's answer to it, where it is an invitation (organiser "Org").
         pub statuses: RefCell<HashMap<String, String>>,
-        /// The filters run.
-        pub running: Cell<bool>,
+        /// The script the server runs: "filters", "vacation" or none.
+        pub active_script: RefCell<Option<String>>,
+        /// Switching the filters on fails.
+        pub fail_switch: Cell<bool>,
         /// Message id -> the list's (one-click address, mail address).
         pub lists: RefCell<HashMap<String, List>>,
     }
@@ -1731,7 +1740,8 @@ pub(crate) mod fake {
                 away_notice: Cell::new(None),
                 dues: RefCell::new(HashMap::new()),
                 statuses: RefCell::new(HashMap::new()),
-                running: Cell::new(false),
+                active_script: RefCell::new(None),
+                fail_switch: Cell::new(false),
                 lists: RefCell::new(HashMap::new()),
                 away: RefCell::new(AwayMessage {
                     is_enabled: false,
@@ -1744,6 +1754,18 @@ pub(crate) mod fake {
         }
 
         /// With the messages `m1`..`m<n>` in the Inbox.
+        pub(crate) fn scripts(&self) -> changes::Scripts {
+            changes::Scripts {
+                active: self.active_script.borrow().clone(),
+                filters: Some("filters".into()),
+                away_on: self.away.borrow().is_enabled,
+            }
+        }
+
+        pub(crate) fn running(&self) -> bool {
+            self.active_script.borrow().as_deref() == Some("filters")
+        }
+
         pub(crate) fn with_mail(n: usize) -> Fake {
             let fake = Fake::new();
             *fake.mail.borrow_mut() = (1..=n).map(|i| message(&format!("m{i}"), "in")).collect();
@@ -1840,6 +1862,9 @@ pub(crate) mod fake {
         }
         fn own_addresses(&self) -> Result<Vec<String>> {
             Ok(vec!["me@example.test".into()])
+        }
+        fn filter_scripts(&self) -> Result<changes::Scripts> {
+            Ok(self.scripts())
         }
         fn labels_of(&self, ids: &[String]) -> Result<HashMap<String, Vec<String>>> {
             self.up()?;
@@ -2073,11 +2098,31 @@ pub(crate) mod fake {
             }
             Ok(Some(snapshot))
         }
-        fn filters_running(&self) -> Result<bool> {
-            Ok(self.running.get())
+        fn filter_scripts(&self) -> Result<changes::Scripts> {
+            Ok(self.scripts())
+        }
+        fn activate_script_while(&self, id: Option<&str>, while_active: &str) -> Result<bool> {
+            if self.active_script.borrow().as_deref() != Some(while_active) {
+                return Ok(false);
+            }
+            *self.active_script.borrow_mut() = id.map(str::to_string);
+            Ok(true)
         }
         fn set_filters_running(&self, on: bool) -> Result<bool> {
-            Ok(self.running.replace(on))
+            if self.fail_switch.get() {
+                return Err(Error::temporary("offline"));
+            }
+            let was = self.running();
+            match (on, was) {
+                (true, false) => {
+                    // As on Stalwart: another script running stops the away message's own one.
+                    *self.active_script.borrow_mut() = Some("filters".into());
+                    self.away.borrow_mut().is_enabled = false;
+                }
+                (false, true) => *self.active_script.borrow_mut() = None,
+                _ => {}
+            }
+            Ok(was)
         }
         fn report_spam(&self, ids: &[String], is_spam: bool) -> Result<()> {
             self.calls.borrow_mut().push(Call::Spam(ids.to_vec(), is_spam));
@@ -2094,16 +2139,23 @@ pub(crate) mod fake {
             }
             Ok(())
         }
-        fn respond_to_event(&self, id: &str, answer: &str) -> Result<()> {
+        fn respond_to_event(&self, id: &str, answer: &str, expect: Option<&str>) -> Result<()> {
+            if expect.is_some_and(|e| self.statuses.borrow().get(id).map(String::as_str) != Some(e)) {
+                return Err(Error::invalid("the answer changed since"));
+            }
             self.calls.borrow_mut().push(Call::Answer(id.to_string(), answer.to_string()));
             self.statuses.borrow_mut().insert(id.to_string(), answer.to_string());
             Ok(())
         }
-        fn unsubscribe(&self, message_id: &str, one_click_host: Option<&str>, mail_to: Option<&str>) -> Result<()> {
+        fn unsubscribe(&self, message_id: &str, expected: &changes::ListWay) -> Result<()> {
+            let now = super::super::mail_acts::list_way(&Reader::unsubscribe_options(self, message_id)?)?;
+            if now != *expected {
+                return Err(Error::invalid("the way to leave this list changed since it was suggested"));
+            }
             self.calls.borrow_mut().push(Call::Unsubscribe(
                 message_id.to_string(),
-                one_click_host.map(str::to_string),
-                mail_to.map(str::to_string),
+                expected.one_click_host.clone(),
+                expected.mail_to.clone(),
             ));
             Ok(())
         }
@@ -2180,6 +2232,10 @@ pub(crate) mod fake {
             }
             self.calls.borrow_mut().push(Call::Away(away.clone()));
             *self.away.borrow_mut() = away.clone();
+            // As on Stalwart: the away message on is its own script running.
+            if away.is_enabled {
+                *self.active_script.borrow_mut() = Some("vacation".into());
+            }
             match self.away_notice.get() {
                 Some(sentence) => Err(Error::temporary(sentence)),
                 None => Ok(()),

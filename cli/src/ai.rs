@@ -882,15 +882,29 @@ pub fn proposal_text(n: usize, proposal: &AiProposal) -> String {
             None,
         ),
         AiChange::ReportSpam { messages } => (format!("REPORT {} as spam (to Junk)", count(messages)), Some(messages)),
-        AiChange::BlockSender { address, messages } => (
-            format!("BLOCK {}: a filter rule sends their mail to the Trash from now on", line(address)),
-            Some(messages),
-        ),
-        AiChange::Unsubscribe { messages, one_click_host, mail_to } => {
+        AiChange::BlockSender { address, messages, starts_filters } => {
+            let on = match starts_filters {
+                Some(n) => format!("\n  Your filters are switched on too ({n} other rules start running)."),
+                None => String::new(),
+            };
+            (
+                format!("BLOCK {}: a filter rule sends their mail to the Trash from now on{on}", line(address)),
+                Some(messages),
+            )
+        }
+        AiChange::Unsubscribe { messages, one_click_host, mail_to, mail_subject, mail_body } => {
+            let mail = |to: &str| {
+                format!(
+                    "a mail to {} from your default address, subject \"{}\", text \"{}\"",
+                    line(to),
+                    line(mail_subject.as_deref().unwrap_or("")),
+                    line(mail_body.as_deref().unwrap_or(""))
+                )
+            };
             let how = match (one_click_host, mail_to) {
-                (Some(host), Some(to)) => format!("a request to {}; if refused, a mail to {}", line(host), line(to)),
+                (Some(host), Some(to)) => format!("a request to {}; if refused, {}", line(host), mail(to)),
                 (Some(host), None) => format!("a request to {}", line(host)),
-                (None, Some(to)) => format!("a mail to {} from your default address", line(to)),
+                (None, Some(to)) => mail(to),
                 (None, None) => "nothing".to_string(),
             };
             (format!("LEAVE the list: sends {how}"), Some(messages))

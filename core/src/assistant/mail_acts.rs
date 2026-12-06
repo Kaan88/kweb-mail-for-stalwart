@@ -3,19 +3,20 @@
 //! leaving a mailing list (a request goes out) and moving mail to the Trash. Each is a Confirm card
 //! that says what is sent or removed and to whom, done only by its own tap: never automatic, never
 //! in a batch. Each uses the app's own path (`respond_to_event`, `report_spam`, the filter editor's
-//! rules, `unsubscribe`, the Trash action). Own account only. No network code here.
+//! rules, `unsubscribe`, the Trash action) and is checked again at the tap against what the card
+//! showed. Own account only. No network code here.
 
 use serde_json::Value;
 
 use super::{
     abilities,
-    changes::{ids_arg, message_ref, movable, role_of, Applied, Undo, Writer},
+    changes::{ids_arg, message_ref, movable, role_of, Applied, ListWay, Undo, Writer},
     tasks::{other_zone, shown},
     tools::{id_arg, text_arg, Env, Look, MESSAGES_PER_CHANGE, NO_MESSAGE},
 };
 use crate::{
-    filters::bulwark::Rule,
-    model::{Action, AiApplied, AiChange, AiMessageRef, AiToolKind, Mailbox, MessageHeader},
+    filters::bulwark::{store::rules_to_json, Rule},
+    model::{Action, AiApplied, AiChange, AiMessageRef, AiToolKind, EventDetail, Mailbox, MessageHeader},
     Error, Result,
 };
 
@@ -24,13 +25,22 @@ const NOT_INVITED: &str = "that entry is not an invitation from someone else; th
 const BAD_ANSWER: &str = "the argument 'answer' must be accept, maybe or decline";
 const SAME_ANSWER: &str = "that is the answer already";
 const REPEATS: &str = "the assistant answers a whole invitation only; that one repeats";
-const CHANGED: &str = "it changed since it was suggested";
+pub(crate) const CHANGED: &str = "it changed since it was suggested";
 const NO_TRASH: &str = "the account has no Trash folder";
 const NO_JUNK: &str = "the account has no Junk folder";
 const IN_TRASH: &str = "one of these messages is in the Trash already";
 const NO_SENDER: &str = "that message has no sender address to block";
 const OWN_ADDRESS: &str = "that is one of the user's own addresses; blocking it would send their own mail to the Trash";
 const NO_LIST: &str = "this message offers no way to leave its list that the app can use (only a web page, or none)";
+const LIST_IN_JUNK: &str =
+    "mail in Junk or the Trash is not answered: leaving its list would tell the sender the address works";
+const ODD_MAIL: &str = "the list asks for a mail the assistant does not send (a long text or one with a link); leave it from the message itself";
+/// The longest text of an unsubscribe mail the assistant sends.
+const MAIL_BODY_CHARS: usize = 200;
+/// Shown when the rule was written but the filters could not be switched on.
+pub(crate) const BLOCK_NOT_RUNNING: &str =
+    "The sender's rule was added, but the filters could not be switched on, so it blocks nothing yet. Switch them on in \
+     the mail filters, or take it back.";
 
 fn refuse<T>(sentence: &str) -> Result<T> {
     Err(Error::invalid(sentence))
@@ -58,13 +68,20 @@ fn answer_of(text: &str) -> Option<&'static str> {
     }
 }
 
-/// The organiser of an invitation the user is a guest on, as the card names them.
-fn organiser_of(detail: &crate::model::EventDetail) -> Option<String> {
-    detail.participants.iter().find(|p| p.is_organizer && !p.is_me).map(|p| match (p.name.trim(), p.email.trim()) {
-        ("", email) => email.to_string(),
-        (name, "") => name.to_string(),
-        (name, email) => format!("{name} <{email}>"),
+/// The organiser of an invitation the user is a guest on, as the card names them: the address the
+/// reply goes to first, then the name.
+fn organiser_of(detail: &EventDetail) -> Option<String> {
+    detail.participants.iter().find(|p| p.is_organizer && !p.is_me).map(|p| match (p.email.trim(), p.name.trim()) {
+        (email, "") => email.to_string(),
+        ("", name) => name.to_string(),
+        (email, name) => format!("{email} ({name})"),
     })
+}
+
+/// What of an invitation the card shows and the tap checks again: title, time, length, zone.
+fn when_of(detail: &EventDetail, env: &Env<'_>) -> (String, String, bool, u64, Option<String>) {
+    let i = &detail.input;
+    (shown(&i.title), i.start.clone(), i.all_day, i.duration_secs, other_zone(i, env))
 }
 
 /// The headers of the messages named, from the cache.
@@ -79,6 +96,31 @@ fn folder_with_role<'a>(folders: &'a [Mailbox], role: &str) -> Option<&'a Mailbo
 /// The host of an https address, for a card (the rest may carry the user's identity).
 fn host_of(url: &str) -> Option<String> {
     url::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_string))
+}
+
+/// The way out of a list as the card shows it. A mail with a long text or a link is not sent.
+pub(crate) fn list_way(options: &crate::unsubscribe::Options) -> Result<ListWay> {
+    let way = ListWay {
+        one_click_host: options.one_click.as_deref().and_then(host_of),
+        mail_to: options.mail.as_ref().map(|m| m.to.clone()),
+        mail_subject: options.mail.as_ref().map(|m| m.subject.clone()),
+        mail_body: options.mail.as_ref().map(|m| m.body.clone()),
+    };
+    if let Some(body) = &way.mail_body {
+        let text = format!("{} {body}", way.mail_subject.as_deref().unwrap_or("")).to_lowercase();
+        let link = ["http:", "https:", "www.", "mailto:"].iter().any(|l| text.contains(l));
+        if body.chars().count() > MAIL_BODY_CHARS || link {
+            return refuse(ODD_MAIL);
+        }
+    }
+    Ok(way)
+}
+
+/// How many rules start running when the filters are switched on with a block: None when they
+/// run already.
+fn starts_with_block(writer_scripts: &super::changes::Scripts, rules: usize) -> Option<u32> {
+    let running = writer_scripts.active.is_some() && writer_scripts.active == writer_scripts.filters;
+    (!running).then_some(rules as u32)
 }
 
 pub(super) fn propose(look: &Look<'_>, env: &Env<'_>, kind: AiToolKind, args: &Value) -> Result<AiChange> {
@@ -101,12 +143,14 @@ pub(super) fn propose(look: &Look<'_>, env: &Env<'_>, kind: AiToolKind, args: &V
             if detail.my_status.as_deref() == Some(answer) {
                 return refuse(SAME_ANSWER);
             }
+            let (title, start, all_day, duration_secs, zone) = when_of(&detail, env);
             Ok(AiChange::AnswerInvitation {
                 event_id: id,
-                title: shown(&detail.input.title),
-                start: detail.input.start.clone(),
-                all_day: detail.input.all_day,
-                zone: other_zone(&detail.input, env),
+                title,
+                start,
+                all_day,
+                zone,
+                duration_secs,
                 answer: answer.to_string(),
                 previous: detail.my_status.clone(),
                 organiser,
@@ -149,27 +193,39 @@ pub(super) fn propose(look: &Look<'_>, env: &Env<'_>, kind: AiToolKind, args: &V
                 return refuse(OWN_ADDRESS);
             }
             let folders = look.folders()?;
-            folder_with_role(&folders, "trash").ok_or_else(|| Error::invalid(NO_TRASH))?;
+            let trash = folder_with_role(&folders, "trash").ok_or_else(|| Error::invalid(NO_TRASH))?;
             let rules = look.filters()?;
             if let Some(why) = rules.blocked {
                 return refuse(why);
             }
-            if blocked_already(&rules.rules, &address) {
+            if blocked_already(&rules.rules, &address, &trash.id) {
                 return refuse("that sender is blocked already");
             }
-            Ok(AiChange::BlockSender { address, messages: vec![message_ref(&header, &folders)] })
+            let starts_filters = starts_with_block(&look.filter_scripts()?, rules.rules.len());
+            Ok(AiChange::BlockSender { address, messages: vec![message_ref(&header, &folders)], starts_filters })
         }
         AiToolKind::Unsubscribe => {
             let id = id_arg(args, "message_id")?;
             let header = look.header(&id)?.ok_or_else(|| Error::invalid(NO_MESSAGE))?;
-            let options = look.unsubscribe_options(&id)?;
-            let one_click_host = options.one_click.as_deref().and_then(host_of);
-            let mail_to = options.mail.as_ref().map(|m| m.to.clone());
-            if one_click_host.is_none() && mail_to.is_none() {
+            let folders = look.folders()?;
+            let kept_away = header
+                .mailbox_ids
+                .iter()
+                .any(|m| folders.iter().any(|f| &f.id == m && matches!(role_of(f).as_deref(), Some("junk" | "trash"))));
+            if kept_away {
+                return refuse(LIST_IN_JUNK);
+            }
+            let way = list_way(&look.unsubscribe_options(&id)?)?;
+            if way.one_click_host.is_none() && way.mail_to.is_none() {
                 return refuse(NO_LIST);
             }
-            let folders = look.folders()?;
-            Ok(AiChange::Unsubscribe { messages: vec![message_ref(&header, &folders)], one_click_host, mail_to })
+            Ok(AiChange::Unsubscribe {
+                messages: vec![message_ref(&header, &folders)],
+                one_click_host: way.one_click_host,
+                mail_to: way.mail_to,
+                mail_subject: way.mail_subject,
+                mail_body: way.mail_body,
+            })
         }
         _ => refuse("that tool suggests no change"),
     }
@@ -191,8 +247,8 @@ fn block_rule(address: &str, trash: &Mailbox, path: &str) -> Result<Rule> {
     abilities::rule_from_json(&json.to_string())
 }
 
-/// Whether an enabled rule already stops mail from exactly this address.
-fn blocked_already(rules: &[Rule], address: &str) -> bool {
+/// Whether an enabled rule already sends mail from exactly this address to the Trash.
+fn blocked_already(rules: &[Rule], address: &str, trash_id: &str) -> bool {
     rules.iter().any(|rule| {
         let j: Value = serde_json::from_str(&abilities::json_of(rule)).unwrap_or_default();
         let conditions = j["conditions"].as_array().cloned().unwrap_or_default();
@@ -203,8 +259,26 @@ fn blocked_already(rules: &[Rule], address: &str) -> bool {
             && conditions[0]["field"] == "from"
             && conditions[0]["comparator"] == "address_is"
             && conditions[0]["value"].as_str().is_some_and(|v| v.eq_ignore_ascii_case(address))
-            && actions.iter().any(|a| a["type"] == "discard" || a["type"] == "move")
+            && actions.iter().any(|a| a["type"] == "move" && a["mailboxId"] == trash_id)
     })
+}
+
+/// The rules put back from `after` to `before`: done when they are `before` already (a second try),
+/// refused when they are neither.
+pub(crate) fn unblock_rules(writer: &dyn Writer, before: &str, after: &str) -> Result<()> {
+    let back = crate::filters::bulwark::store::rules_from_json(before)?;
+    writer
+        .edit_filters(&|now| {
+            let now_json = rules_to_json(&now.rules);
+            if now_json == before {
+                Ok(None)
+            } else if now_json == after {
+                Ok(Some(back.clone()))
+            } else {
+                refuse("the filters changed since; take the rule out in the mail filters")
+            }
+        })
+        .map(|_| ())
 }
 
 /// Reads again, checks against the card, acts once.
@@ -213,6 +287,9 @@ pub(super) fn apply(look: &Look<'_>, writer: &dyn Writer, change: &AiChange) -> 
         result: Ok(AiApplied { can_undo: undo.is_some(), event_id: None, notice: String::new() }),
         undo,
     };
+    if let AiChange::BlockSender { .. } = change {
+        return block(look, writer, change);
+    }
     match act(look, writer, change) {
         Ok(undo) => done(undo),
         Err(e) => Applied { result: Err(e), undo: None },
@@ -239,9 +316,23 @@ fn back_moves(look: &Look<'_>, messages: &[AiMessageRef]) -> Result<(Vec<String>
 
 fn act(look: &Look<'_>, writer: &dyn Writer, change: &AiChange) -> Result<Option<Undo>> {
     match change {
-        AiChange::AnswerInvitation { event_id, title, answer, previous, organiser, .. } => {
+        AiChange::AnswerInvitation {
+            event_id,
+            title,
+            start,
+            all_day,
+            duration_secs,
+            zone,
+            answer,
+            previous,
+            organiser,
+        } => {
             let now = look.event(event_id, None)?;
-            if shown(&now.input.title) != *title || organiser_of(&now).as_deref() != Some(organiser.as_str()) {
+            // The same invitation at the same time, as the card showed it (zone as the phone sees it).
+            let card = (title.clone(), start.clone(), *all_day, *duration_secs, zone.clone());
+            let same_when = when_matches(&now, &card);
+            let repeats = now.input.repeat.is_some() || now.has_complex_repeat;
+            if !same_when || repeats || organiser_of(&now).as_deref() != Some(organiser.as_str()) {
                 return refuse(CHANGED);
             }
             if now.my_status.as_deref() == Some(answer.as_str()) {
@@ -250,12 +341,12 @@ fn act(look: &Look<'_>, writer: &dyn Writer, change: &AiChange) -> Result<Option
             if now.my_status != *previous {
                 return refuse(CHANGED);
             }
-            writer.respond_to_event(event_id, answer)?;
+            writer.respond_to_event(event_id, answer, None)?;
             // An Undo sends the earlier answer again, when there was one the server takes.
             Ok(previous
                 .as_deref()
                 .filter(|p| matches!(*p, "accepted" | "tentative" | "declined"))
-                .map(|p| Undo::Answer { id: event_id.clone(), answer: p.to_string() }))
+                .map(|p| Undo::Answer { id: event_id.clone(), answer: p.to_string(), expect: answer.clone() }))
         }
         AiChange::ReportSpam { messages } => {
             let (ids, back) = back_moves(look, messages)?;
@@ -267,45 +358,94 @@ fn act(look: &Look<'_>, writer: &dyn Writer, change: &AiChange) -> Result<Option
             writer.move_to_trash(&ids)?;
             Ok(Some(Undo::Actions(back)))
         }
-        AiChange::BlockSender { address, .. } => {
-            let folders = look.folders()?;
-            let trash = folder_with_role(&folders, "trash").ok_or_else(|| Error::invalid(NO_TRASH))?.clone();
-            let path = abilities::folder_path(&folders, &trash.id).unwrap_or_else(|| trash.name.clone());
-            if look.own_addresses()?.iter().any(|own| own.trim().eq_ignore_ascii_case(address)) {
-                return refuse(OWN_ADDRESS);
-            }
-            let edit = |now: &abilities::FilterRules| -> Result<Option<Vec<Rule>>> {
-                if let Some(why) = now.blocked {
-                    return refuse(why);
-                }
-                if blocked_already(&now.rules, address) {
-                    return Ok(None);
-                }
-                let mut rules = vec![block_rule(address, &trash, &path)?];
-                rules.extend(now.rules.iter().cloned());
-                Ok(Some(rules))
-            };
-            // Read before the write: saving the first filters may switch them on by itself.
-            let was_running = writer.filters_running()?;
-            let written = writer.edit_filters(&edit)?;
-            // A rule only blocks when the filters run: they are switched on, as the filter screen's
-            // Block does, and switched off again by the Undo when they were off.
-            writer.set_filters_running(true)?;
-            match written {
-                Some(abilities::FiltersDone { before, after: Some(after) }) => Ok(Some(Undo::Unblock {
-                    before: crate::filters::bulwark::store::rules_to_json(&before),
-                    after: crate::filters::bulwark::store::rules_to_json(&after),
-                    was_running,
-                })),
-                _ => Ok(None),
-            }
-        }
-        AiChange::Unsubscribe { messages, one_click_host, mail_to } => {
+        AiChange::Unsubscribe { messages, one_click_host, mail_to, mail_subject, mail_body } => {
             let [message] = messages.as_slice() else { return refuse(CHANGED) };
-            writer.unsubscribe(&message.id, one_click_host.as_deref(), mail_to.as_deref())?;
+            let way = ListWay {
+                one_click_host: one_click_host.clone(),
+                mail_to: mail_to.clone(),
+                mail_subject: mail_subject.clone(),
+                mail_body: mail_body.clone(),
+            };
+            writer.unsubscribe(&message.id, &way)?;
             Ok(None)
         }
         _ => refuse("that is no change of this kind"),
+    }
+}
+
+/// The title as shown and the time as the card has them, compared field by field.
+fn when_matches(now: &EventDetail, card: &(String, String, bool, u64, Option<String>)) -> bool {
+    shown(&now.input.title) == card.0
+        && now.input.start == card.1
+        && now.input.all_day == card.2
+        && now.input.duration_secs == card.3
+        // The card names the event's zone only when it is not the phone's; then it must be the same.
+        && card.4.as_ref().is_none_or(|z| now.input.time_zone.as_ref() == Some(z))
+}
+
+/// Blocking: the rule first in the filters, and the filters switched on when they did not run.
+fn block(look: &Look<'_>, writer: &dyn Writer, change: &AiChange) -> Applied {
+    let failed = |e: Error| Applied { result: Err(e), undo: None };
+    let AiChange::BlockSender { address, starts_filters, .. } = change else { return failed(Error::invalid(CHANGED)) };
+    let prepared = (|| -> Result<(Mailbox, String, super::changes::Scripts)> {
+        let folders = look.folders()?;
+        let trash = folder_with_role(&folders, "trash").ok_or_else(|| Error::invalid(NO_TRASH))?.clone();
+        let path = abilities::folder_path(&folders, &trash.id).unwrap_or_else(|| trash.name.clone());
+        if look.own_addresses()?.iter().any(|own| own.trim().eq_ignore_ascii_case(address)) {
+            return refuse(OWN_ADDRESS);
+        }
+        Ok((trash, path, writer.filter_scripts()?))
+    })();
+    let (trash, path, scripts) = match prepared {
+        Ok(p) => p,
+        Err(e) => return failed(e),
+    };
+    let edit = |now: &abilities::FilterRules| -> Result<Option<Vec<Rule>>> {
+        if let Some(why) = now.blocked {
+            return refuse(why);
+        }
+        if blocked_already(&now.rules, address, &trash.id) {
+            return Ok(None);
+        }
+        // Whether the filters run, and how many rules would start running, is what the card said.
+        if starts_with_block(&scripts, now.rules.len()) != *starts_filters {
+            return refuse(CHANGED);
+        }
+        let mut rules = vec![block_rule(address, &trash, &path)?];
+        rules.extend(now.rules.iter().cloned());
+        Ok(Some(rules))
+    };
+    let (before, after) = match writer.edit_filters(&edit) {
+        Ok(Some(abilities::FiltersDone { before, after: Some(after) })) => (before, after),
+        // Nothing written (blocked already): nothing to switch on and nothing to take back.
+        Ok(_) => {
+            return Applied {
+                result: Ok(AiApplied { can_undo: false, event_id: None, notice: String::new() }),
+                undo: None,
+            }
+        }
+        Err(e) => return failed(e),
+    };
+    // The filters' own id, also when this write made the script.
+    let filters_id = writer.filter_scripts().ok().and_then(|s| s.filters).or(scripts.filters.clone());
+    let undo = Undo::Unblock {
+        before: rules_to_json(&before),
+        after: rules_to_json(&after),
+        previous_active: scripts.active.clone(),
+        filters_id,
+        away_was_on: scripts.away_on,
+    };
+    let ok = |notice: &str| Applied {
+        result: Ok(AiApplied { can_undo: true, event_id: None, notice: notice.to_string() }),
+        undo: Some(undo.clone()),
+    };
+    if starts_filters.is_none() {
+        return ok("");
+    }
+    // A rule only blocks when the filters run: switched on, as the filter screen's Block does.
+    match writer.set_filters_running(true) {
+        Ok(_) => ok(""),
+        Err(_) => ok(BLOCK_NOT_RUNNING),
     }
 }
 
@@ -338,6 +478,28 @@ mod tests {
         assert!(is_own(change) && !automatic(change, changes::risk(change)));
     }
 
+    fn refused(fake: &Fake, change: &AiChange) -> String {
+        changes::apply(fake, fake, change).result.unwrap_err().to_string()
+    }
+
+    fn invitation(fake: &Fake, status: &str) {
+        fake.entries.borrow_mut().push(Occurrence {
+            event_id: "e1".into(),
+            recurrence_id: None,
+            calendar_id: "home".into(),
+            title: "Party".into(),
+            location: String::new(),
+            starts_at: 1_794_000_000,
+            ends_at: 1_794_003_600,
+            all_day: false,
+            is_task: false,
+            is_done: false,
+            is_recurring: false,
+            my_status: None,
+        });
+        fake.statuses.borrow_mut().insert("e1".into(), status.into());
+    }
+
     #[test]
     fn spam_and_trash_move_and_come_back_where_they_were() {
         let fake = Fake::with_mail(2);
@@ -355,45 +517,43 @@ mod tests {
 
         let trash = suggest(&fake, AiToolKind::MoveToTrash, json!({ "message_ids": ["m2"] })).unwrap();
         every_one_asks(&trash);
+        // Moved elsewhere between the card and the tap: refused, nothing moved.
+        fake.edit("m2", |m| m.mailbox_ids = vec!["dr".into()]);
+        assert_eq!(refused(&fake, &trash), CHANGED);
+        fake.edit("m2", |m| m.mailbox_ids = vec!["work".into()]);
         let applied = changes::apply(&fake, &fake, &trash);
         applied.result.unwrap();
         assert_eq!(fake.get("m2").mailbox_ids, ["bin"]);
         assert!(matches!(fake.calls.borrow().last(), Some(Call::Trash(ids)) if ids == &["m2"]));
-        assert!(
-            suggest(&fake, AiToolKind::MoveToTrash, json!({ "message_ids": ["m2"] })).is_err(),
-            "in the Trash already"
-        );
+        assert!(suggest(&fake, AiToolKind::MoveToTrash, json!({ "message_ids": ["m2"] })).is_err(), "in the Trash");
         changes::undo(&fake, &applied.undo.unwrap()).unwrap();
         assert_eq!(fake.get("m2").mailbox_ids, ["work"]);
+        // A message the cache does not have is no card.
+        assert!(suggest(&fake, AiToolKind::ReportSpam, json!({ "message_ids": ["elsewhere"] })).is_err());
     }
 
     #[test]
-    fn an_invitation_is_answered_and_the_earlier_answer_sent_again() {
+    fn an_invitation_is_answered_as_the_card_showed_and_the_earlier_answer_sent_again() {
         let fake = Fake::new();
-        fake.entries.borrow_mut().push(Occurrence {
-            event_id: "e1".into(),
-            recurrence_id: None,
-            calendar_id: "home".into(),
-            title: "Party".into(),
-            location: String::new(),
-            starts_at: 1_794_000_000,
-            ends_at: 1_794_003_600,
-            all_day: false,
-            is_task: false,
-            is_done: false,
-            is_recurring: false,
-            my_status: None,
-        });
-        fake.statuses.borrow_mut().insert("e1".into(), "tentative".into());
+        invitation(&fake, "tentative");
         let card =
             suggest(&fake, AiToolKind::AnswerInvitation, json!({ "event_id": "e1", "answer": "decline" })).unwrap();
         every_one_asks(&card);
         assert!(matches!(&card, AiChange::AnswerInvitation { answer, organiser, previous, .. }
-            if answer == "declined" && organiser == "Org <org@example.test>" && previous.as_deref() == Some("tentative")));
+            if answer == "declined" && organiser == "org@example.test (Org)" && previous.as_deref() == Some("tentative")));
+        // Moved in between: refused.
+        fake.entries.borrow_mut()[0].ends_at += 1_800;
+        assert_eq!(refused(&fake, &card), CHANGED);
+        fake.entries.borrow_mut()[0].ends_at -= 1_800;
         let applied = changes::apply(&fake, &fake, &card);
         applied.result.unwrap();
         assert_eq!(fake.statuses.borrow()["e1"], "declined");
-        changes::undo(&fake, &applied.undo.unwrap()).unwrap();
+        let undo = applied.undo.unwrap();
+        // Answered again elsewhere since: the Undo sends nothing.
+        fake.statuses.borrow_mut().insert("e1".into(), "accepted".into());
+        assert!(changes::undo(&fake, &undo).is_err());
+        fake.statuses.borrow_mut().insert("e1".into(), "declined".into());
+        changes::undo(&fake, &undo).unwrap();
         assert_eq!(fake.statuses.borrow()["e1"], "tentative");
         assert_eq!(
             suggest(&fake, AiToolKind::AnswerInvitation, json!({ "event_id": "e1", "answer": "soon" }))
@@ -405,52 +565,122 @@ mod tests {
 
     #[test]
     fn a_list_is_left_only_as_the_card_says_and_never_without_a_way() {
-        let fake = Fake::with_mail(2);
+        let fake = Fake::with_mail(3);
+        let one_click = Some("https://lists.example.org/u?id=me".to_string());
+        fake.lists.borrow_mut().insert("m1".into(), (one_click, Some("leave@lists.example.org".into())));
+        let card = suggest(&fake, AiToolKind::Unsubscribe, json!({ "message_id": "m1" })).unwrap();
+        every_one_asks(&card);
+        assert!(
+            matches!(&card, AiChange::Unsubscribe { one_click_host: Some(h), mail_to: Some(t), mail_subject: Some(s), .. }
+            if h == "lists.example.org" && t == "leave@lists.example.org" && s == "unsubscribe"),
+            "the host only, never the address with the user in it"
+        );
+        // The list changed its address in between: nothing is sent.
+        fake.lists.borrow_mut().insert("m1".into(), (Some("https://other.example.net/u".into()), None));
+        assert!(refused(&fake, &card).contains("changed"));
+        assert!(!fake.calls.borrow().iter().any(|c| matches!(c, Call::Unsubscribe(..))));
         fake.lists.borrow_mut().insert(
             "m1".into(),
             (Some("https://lists.example.org/u?id=me".into()), Some("leave@lists.example.org".into())),
         );
-        let card = suggest(&fake, AiToolKind::Unsubscribe, json!({ "message_id": "m1" })).unwrap();
-        every_one_asks(&card);
-        assert!(
-            matches!(&card, AiChange::Unsubscribe { one_click_host: Some(h), mail_to: Some(t), .. }
-            if h == "lists.example.org" && t == "leave@lists.example.org"),
-            "the host only, never the address with the user in it"
-        );
         let applied = changes::apply(&fake, &fake, &card);
         assert!(!applied.result.unwrap().can_undo);
+        // The one-click way is what reaches the writer: the host the card named.
+        assert!(matches!(fake.calls.borrow().last(),
+            Some(Call::Unsubscribe(id, Some(host), Some(to))) if id == "m1" && host == "lists.example.org" && to == "leave@lists.example.org"));
         assert_eq!(
             suggest(&fake, AiToolKind::Unsubscribe, json!({ "message_id": "m2" })).unwrap_err().to_string(),
             NO_LIST
         );
+        // Mail in Junk is not answered.
+        fake.lists.borrow_mut().insert("m3".into(), (None, Some("leave@lists.example.org".into())));
+        fake.edit("m3", |m| m.mailbox_ids = vec!["junk".into()]);
+        assert_eq!(
+            suggest(&fake, AiToolKind::Unsubscribe, json!({ "message_id": "m3" })).unwrap_err().to_string(),
+            LIST_IN_JUNK
+        );
     }
 
     #[test]
-    fn a_sender_is_blocked_with_the_editors_rule_and_taken_back() {
+    fn an_unsubscribe_mail_with_a_link_or_a_long_text_is_not_sent() {
+        let options = |body: &str| crate::unsubscribe::Options {
+            one_click: None,
+            web: None,
+            mail: Some(crate::unsubscribe::MailRequest {
+                to: "l@x.test".into(),
+                subject: "unsubscribe".into(),
+                body: body.into(),
+            }),
+        };
+        assert!(list_way(&options("please remove me")).is_ok());
+        assert_eq!(list_way(&options("see https://x.test/confirm")).unwrap_err().to_string(), ODD_MAIL);
+        assert_eq!(list_way(&options(&"x".repeat(201))).unwrap_err().to_string(), ODD_MAIL);
+    }
+
+    #[test]
+    fn a_sender_is_blocked_with_the_editors_rule_the_filters_switched_on_and_all_taken_back() {
         let fake = Fake::with_mail(1);
         let card = suggest(&fake, AiToolKind::BlockSender, json!({ "message_id": "m1" })).unwrap();
         every_one_asks(&card);
-        assert!(matches!(&card, AiChange::BlockSender { address, .. } if address == "ann@example.test"));
         let before = fake.filters.borrow().clone().unwrap().rules.len();
+        assert!(
+            matches!(&card, AiChange::BlockSender { address, starts_filters: Some(n), .. }
+            if address == "ann@example.test" && *n as usize == before),
+            "the card says the filters start running"
+        );
         let applied = changes::apply(&fake, &fake, &card);
         applied.result.unwrap();
         let rules = fake.filters.borrow().clone().unwrap().rules;
         assert_eq!(rules.len(), before + 1);
         assert_eq!(rules[0].name, "Blocked: ann@example.test");
-        assert!(blocked_already(&rules, "ann@example.test"));
-        assert!(fake.running.get(), "the filters run, or the rule would block nothing");
+        assert!(blocked_already(&rules, "ann@example.test", "bin"));
+        assert!(!blocked_already(&rules, "ann@example.test", "work"), "only a rule to the Trash counts");
+        assert!(fake.running(), "the filters run, or the rule would block nothing");
         assert_eq!(
             suggest(&fake, AiToolKind::BlockSender, json!({ "message_id": "m1" })).unwrap_err().to_string(),
             "that sender is blocked already"
         );
-        changes::undo(&fake, &applied.undo.unwrap()).unwrap();
+        let undo = applied.undo.unwrap();
+        changes::undo(&fake, &undo).unwrap();
         assert_eq!(fake.filters.borrow().clone().unwrap().rules.len(), before);
-        assert!(!fake.running.get(), "they did not run before, so they stop again");
+        assert!(!fake.running(), "they did not run before, so they stop again");
+        // A second try after the first went half way does no harm.
+        changes::undo(&fake, &undo).unwrap();
+        assert!(changes::may_retry(&undo));
         // The user's own address is never blocked.
         fake.edit("m1", |m| m.from_email = "Me@Example.test".into());
         assert_eq!(
             suggest(&fake, AiToolKind::BlockSender, json!({ "message_id": "m1" })).unwrap_err().to_string(),
             OWN_ADDRESS
         );
+    }
+
+    #[test]
+    fn with_the_away_message_on_the_undo_puts_it_back_running() {
+        let fake = Fake::with_mail(1);
+        *fake.active_script.borrow_mut() = Some("vacation".into());
+        fake.away.borrow_mut().is_enabled = true;
+        let card = suggest(&fake, AiToolKind::BlockSender, json!({ "message_id": "m1" })).unwrap();
+        let applied = changes::apply(&fake, &fake, &card);
+        applied.result.unwrap();
+        assert!(fake.running());
+        changes::undo(&fake, &applied.undo.unwrap()).unwrap();
+        assert_eq!(fake.active_script.borrow().as_deref(), Some("vacation"), "the away message answers again");
+    }
+
+    #[test]
+    fn a_change_of_the_filters_between_card_and_tap_is_refused_and_a_failed_switch_keeps_the_undo() {
+        let fake = Fake::with_mail(1);
+        let card = suggest(&fake, AiToolKind::BlockSender, json!({ "message_id": "m1" })).unwrap();
+        // Switched on by the user in between: the card's "switched on too" no longer holds.
+        *fake.active_script.borrow_mut() = Some("filters".into());
+        assert_eq!(refused(&fake, &card), CHANGED);
+        *fake.active_script.borrow_mut() = None;
+        fake.fail_switch.set(true);
+        let applied = changes::apply(&fake, &fake, &card);
+        let done = applied.result.unwrap();
+        assert!(done.can_undo && done.notice == BLOCK_NOT_RUNNING, "{}", done.notice);
+        changes::undo(&fake, &applied.undo.unwrap()).unwrap();
+        assert!(!fake.filters.borrow().clone().unwrap().rules.iter().any(|r| r.name.starts_with("Blocked:")));
     }
 }

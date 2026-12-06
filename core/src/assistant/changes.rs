@@ -101,17 +101,39 @@ pub trait Writer {
     /// Makes the filters run (`on`) or stop, as the filter screen's switch does. Returns whether
     /// they ran before.
     fn set_filters_running(&self, on: bool) -> Result<bool>;
-    /// Whether the filters run now.
-    fn filters_running(&self) -> Result<bool>;
+    /// Which script the server runs now and which one is the filters (their ids).
+    fn filter_scripts(&self) -> Result<Scripts>;
+    /// Makes `id` the script the server runs (None: none), only while `while_active` is the one
+    /// that runs; when another one runs (the user changed it), nothing is done.
+    fn activate_script_while(&self, id: Option<&str>, while_active: &str) -> Result<bool>;
     /// Reports the messages as spam (`is_spam`) or as not spam.
     fn report_spam(&self, ids: &[String], is_spam: bool) -> Result<()>;
     /// Moves the messages to the Trash (never destroys one).
     fn move_to_trash(&self, ids: &[String]) -> Result<()>;
-    /// Answers an invitation; the server sends the reply to the organiser.
-    fn respond_to_event(&self, id: &str, answer: &str) -> Result<()>;
+    /// Answers an invitation; the server sends the reply to the organiser. With `expect`, only
+    /// while the user's answer is still that one.
+    fn respond_to_event(&self, id: &str, answer: &str, expect: Option<&str>) -> Result<()>;
     /// Leaves the list that sent the message, only while it still offers exactly what the card
     /// showed (the one-click host and the mail address).
-    fn unsubscribe(&self, message_id: &str, one_click_host: Option<&str>, mail_to: Option<&str>) -> Result<()>;
+    fn unsubscribe(&self, message_id: &str, expected: &ListWay) -> Result<()>;
+}
+
+/// The scripts as the server has them: the one it runs and the filters' own.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Scripts {
+    pub active: Option<String>,
+    pub filters: Option<String>,
+    /// The away message answers (on its own, or inside the filters).
+    pub away_on: bool,
+}
+
+/// The way out of a list as a card showed it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ListWay {
+    pub one_click_host: Option<String>,
+    pub mail_to: Option<String>,
+    pub mail_subject: Option<String>,
+    pub mail_body: Option<String>,
 }
 
 /// How an applied change is taken back.
@@ -182,12 +204,18 @@ pub enum Undo {
     Unblock {
         before: String,
         after: String,
-        was_running: bool,
+        /// The script that ran before the block (None: none), put back while the filters still run.
+        previous_active: Option<String>,
+        filters_id: Option<String>,
+        /// The away message answered before the block: it answers again after the Undo.
+        away_was_on: bool,
     },
     /// The answer to an invitation sent again as it was (another reply to the organiser).
     Answer {
         id: String,
         answer: String,
+        /// The answer the change sent: the Undo goes only while it is still that one.
+        expect: String,
     },
 }
 
@@ -744,13 +772,27 @@ pub fn undo(writer: &dyn Writer, undo: &Undo) -> Result<()> {
             writer.report_spam(ids, false)?;
             writer.submit_all(back)
         }
-        Undo::Answer { id, answer } => writer.respond_to_event(id, answer),
-        Undo::Unblock { before, after, was_running } => {
-            abilities::undo_filters(writer, before, after)?;
-            if !*was_running {
-                writer.set_filters_running(false)?;
+        Undo::Answer { id, answer, expect } => writer.respond_to_event(id, answer, Some(expect)),
+        Undo::Unblock { before, after, previous_active, filters_id, away_was_on } => {
+            mail_acts::unblock_rules(writer, before, after)?;
+            match filters_id {
+                // What ran before (other filters or nothing) runs again, unless the user switched
+                // something else on since; and the away message answers again when it did.
+                Some(filters) if previous_active.as_deref() != Some(filters.as_str()) => {
+                    // The away message is switched on through its own path (which activates its
+                    // script), not by naming its script.
+                    let target = if *away_was_on { None } else { previous_active.as_deref() };
+                    let switched = writer.activate_script_while(target, filters)?;
+                    if switched && *away_was_on {
+                        let away = writer.away()?;
+                        if !away.is_enabled {
+                            writer.set_away(&AwayMessage { is_enabled: true, ..away }, false)?;
+                        }
+                    }
+                    Ok(())
+                }
+                _ => Ok(()),
             }
-            Ok(())
         }
     }
 }
@@ -766,6 +808,7 @@ pub fn may_retry(undo: &Undo) -> bool {
             | Undo::Recreate { .. }
             | Undo::EventFields { .. }
             | Undo::RestoreEvent { .. }
+            | Undo::Unblock { .. }
     )
 }
 

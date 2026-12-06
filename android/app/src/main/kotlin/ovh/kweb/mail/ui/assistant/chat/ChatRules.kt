@@ -528,10 +528,13 @@ object ChatRules {
             is AiChange.BlockSender -> {
                 add(DetailLine(DetailField.SENDER, change.address))
                 add(DetailLine(DetailField.ACTION, words.blockAction()))
+                change.startsFilters?.let { add(DetailLine(DetailField.STATE, words.filtersStart(it.toInt()))) }
             }
             is AiChange.Unsubscribe -> {
                 change.oneClickHost?.let { add(DetailLine(DetailField.SENT_TO, words.unsubscribeRequest(it))) }
                 change.mailTo?.let { add(DetailLine(DetailField.SENT_TO, words.unsubscribeMail(it))) }
+                change.mailSubject?.let { add(DetailLine(DetailField.SUBJECT, it)) }
+                change.mailBody?.takeIf { it.isNotBlank() }?.let { add(DetailLine(DetailField.TEXT, it)) }
             }
             is AiChange.DeleteEvent -> {
                 which(change.recurrenceId, change.series, words)?.let { add(DetailLine(DetailField.WHICH, it)) }

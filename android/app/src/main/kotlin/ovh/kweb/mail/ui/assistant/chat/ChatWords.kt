@@ -115,6 +115,9 @@ interface ChatWords {
     fun unsubscribeWarning(): String
 
     fun trashWarning(count: Int): String
+
+    /** "Your filters are switched on too: 3 other rules start running". */
+    fun filtersStart(rules: Int): String
 }
 
 /** The chat's wording from the string resources. */
@@ -277,6 +280,8 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
     override fun blockWarning(address: String): String = resources.getString(R.string.chat_block_warning, address)
 
     override fun unsubscribeWarning(): String = resources.getString(R.string.chat_unsubscribe_warning)
+
+    override fun filtersStart(rules: Int): String = resources.getQuantityString(R.plurals.chat_block_filters_on, rules, rules)
 
     override fun trashWarning(count: Int): String = resources.getQuantityString(R.plurals.chat_trash_warning, count, count)
 

@@ -1088,8 +1088,11 @@ pub enum AiChange {
         start: String,
         all_day: bool,
         zone: Option<String>,
+        /// The length of the event, checked again at the tap with the rest of its time.
+        duration_secs: u64,
         answer: String,
         previous: Option<String>,
+        /// The address the reply goes to, then the organiser's name: "boss@example.org (Boss)".
         organiser: String,
     },
     /// Messages reported as spam: moved to Junk and marked so (the server learns from it). Done
@@ -1103,6 +1106,9 @@ pub enum AiChange {
     BlockSender {
         address: String,
         messages: Vec<AiMessageRef>,
+        /// The filters do not run yet: they are switched on with the block, and this many other
+        /// rules start running too. None: they run already.
+        starts_filters: Option<u32>,
     },
     /// Leaving the list that sent `messages` (one message): a one-click request to the host
     /// `one_click_host` when the list takes one, else (or when that is refused) a mail to
@@ -1111,6 +1117,9 @@ pub enum AiChange {
         messages: Vec<AiMessageRef>,
         one_click_host: Option<String>,
         mail_to: Option<String>,
+        /// Exactly the subject and text of the mail, when one is sent.
+        mail_subject: Option<String>,
+        mail_body: Option<String>,
     },
     /// Messages moved to the Trash (not destroyed). Done only by its own tap; its Undo moves them
     /// back.

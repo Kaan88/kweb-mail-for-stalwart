@@ -1872,3 +1872,63 @@ fn a_list_is_left_by_mail_only_as_the_card_said() {
     let other = rig.mail("Plain", "Hello.");
     assert!(one_tool(&rig, "unsubscribe", json!({"message_id": other})).proposals.is_empty());
 }
+
+#[test]
+fn a_block_with_the_away_message_on_leaves_it_answering_after_the_undo() {
+    let rig = ready();
+    rig.sync();
+    // Filters with one rule that do not run, and the away message on.
+    running_filters(&rig);
+    rig.core.filters_state().unwrap();
+    rig.core.filters_set_enabled(false).unwrap();
+    let away = kweb_core::model::AwayMessage {
+        is_enabled: true,
+        from: None,
+        until: None,
+        subject: String::new(),
+        text: "Away.".into(),
+    };
+    rig.core.set_away_message(away).unwrap();
+    assert_eq!(rig.server.sieve_active().as_deref(), Some("vacation"));
+    let id = rig.mail("Offer", "Buy now.");
+    let card = one_tool(&rig, "block_sender", json!({"message_id": id})).proposals[0].clone();
+    assert!(
+        matches!(card.change, AiChange::BlockSender { starts_filters: Some(1), .. }),
+        "the card says one rule starts"
+    );
+    rig.core.ai_apply(card.id.clone()).unwrap();
+    assert_ne!(rig.server.sieve_active().as_deref(), Some("vacation"), "the filters run, the away message inside them");
+    rig.core.ai_undo(card.id).unwrap();
+    assert_eq!(rig.server.sieve_active().as_deref(), Some("vacation"), "the away message answers on its own again");
+}
+
+#[test]
+fn every_mail_card_is_refused_in_a_batch_and_unknown_or_junk_mail_gets_none() {
+    let rig = ready();
+    let id = rig.mail("Weekly news", "News.");
+    rig.server.set_unsubscribe_headers(&id, Some("<mailto:leave@lists.example.test?subject=unsubscribe>"), None);
+    let mut invite = with_guests(an_event("Their party"), false);
+    invite["participants"]["me"]["participationStatus"] = json!("needs-action");
+    let event = rig.server.add_event(invite);
+    rig.core.calendars().unwrap();
+    let cards: Vec<String> = [
+        ("report_spam", json!({"message_ids": [id]})),
+        ("move_to_trash", json!({"message_ids": [id]})),
+        ("block_sender", json!({"message_id": id})),
+        ("unsubscribe", json!({"message_id": id})),
+        ("answer_invitation", json!({"event_id": event, "answer": "accept"})),
+    ]
+    .into_iter()
+    .map(|(name, args)| one_tool(&rig, name, args).proposals[0].id.clone())
+    .collect();
+    let batch = rig.core.ai_apply_all(cards).unwrap();
+    assert!(batch.applied.is_empty() && batch.failed.len() == 5);
+    assert!(batch.failed.iter().all(|f| f.message.contains("one at a time")));
+    assert!(rig.server.submissions().is_empty() && rig.server.scheduled_events().is_empty());
+    // A message the phone does not have is no card; nor is leaving a list from Junk.
+    assert!(one_tool(&rig, "move_to_trash", json!({"message_ids": ["not-here"]})).proposals.is_empty());
+    let spam = one_tool(&rig, "report_spam", json!({"message_ids": [id]})).proposals[0].clone();
+    rig.core.ai_apply(spam.id).unwrap();
+    settle(&rig);
+    assert!(one_tool(&rig, "unsubscribe", json!({"message_id": id})).proposals.is_empty());
+}
