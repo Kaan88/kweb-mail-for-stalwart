@@ -38,9 +38,23 @@ class ScreenStores(private val app: Application) {
         }
     }
 
-    /** Clears the stores of routes that are not in [stack] any more. */
+    private var held: Set<Route> = emptySet()
+    private var lastStack: List<Route> = emptyList()
+
+    /**
+     * The routes on screen right now: a route that left the stack keeps its store while it is still
+     * animating away, so that its screen does not build a new view model (and read again) in a store
+     * nobody clears. Called again once the change has ended, which clears it.
+     */
+    fun hold(routes: Set<Route>) {
+        held = routes
+        retain(lastStack)
+    }
+
+    /** Clears the stores of routes that are not in [stack] any more (and not still on screen). */
     fun retain(stack: List<Route>) {
-        val gone = stores.keys.filter { it !in stack }
+        lastStack = stack
+        val gone = stores.keys.filter { it !in stack && it !in held }
         for (route in gone) stores.remove(route)?.clear()
     }
 

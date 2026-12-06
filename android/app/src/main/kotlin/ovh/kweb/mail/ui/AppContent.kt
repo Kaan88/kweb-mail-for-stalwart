@@ -1,6 +1,5 @@
 package ovh.kweb.mail.ui
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -155,7 +154,6 @@ private fun BrokenAccount(app: AppViewModel, snackbar: SnackbarHostState) {
 private fun SignedInContent(app: AppViewModel, snackbar: SnackbarHostState) {
     val stack by app.stack.collectAsStateWithLifecycle()
     Box(Modifier.fillMaxSize()) {
-            BackHandler(enabled = stack.size > 1) { app.back() }
             // The search is forgotten once its screen is gone from the stack, not when a thread opens over it.
             val search: SearchViewModel = viewModel()
             val searchOpen = Route.Search in stack
@@ -194,7 +192,7 @@ private fun SignedInContent(app: AppViewModel, snackbar: SnackbarHostState) {
                     }),
                 )
             }
-            val bottomBar: @Composable () -> Unit = { MainNavBar(stack.last(), badge, app::switchTo, homeOn) }
+            val bottomBar: @Composable () -> Unit = { MainNavBar(RouteMotionRules.tab(stack), badge, app::switchTo, homeOn) }
             // What a finding of the attention layer can open: a conversation, or the editor (the user saves it himself).
             val attentionNav = remember(app) {
                 AttentionNav(
@@ -212,8 +210,9 @@ private fun SignedInContent(app: AppViewModel, snackbar: SnackbarHostState) {
                 RouteStateRules.gone(keptKeys[0], account, stack).forEach { stateHolder.removeState(it) }
                 keptKeys[0] = RouteStateRules.keys(account, stack)
             }
-            val route = stack.last()
             CompositionLocalProvider(LocalOpenShare provides openShare) {
+            // Animated, with the back gesture's preview; each screen's own back handlers still come first.
+            RouteHost(stack, account, onBack = app::back, onShowing = app.stores::hold) { route ->
             stateHolder.SaveableStateProvider(RouteStateRules.key(account, route)) {
             when (route) {
                 Route.MailList -> MailListScreen(
@@ -513,6 +512,7 @@ private fun SignedInContent(app: AppViewModel, snackbar: SnackbarHostState) {
                 Route.AddAccount -> key(route) {
                     CompositionLocalProvider(LocalViewModelStoreOwner provides app.stores.owner(route)) { AddAccount(app) }
                 }
+            }
             }
             }
             }
