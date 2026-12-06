@@ -43,4 +43,11 @@ class EventRulesTest {
         assertEquals("a@example.org", EventRules.label(person("  ", "a@example.org")))
         assertEquals("Ayşe", EventRules.label(person(" Ayşe ", "a@example.org")))
     }
+
+    @Test fun theUpdateQuestionNamesTenGuestsAndCountsTheRest() {
+        val few = listOf("A", "B")
+        assertEquals("A, B", EventRules.guestNames(few) { "and $it more" })
+        val many = (1..13).map { "g$it" }
+        assertEquals((1..10).joinToString(", ") { "g$it" } + ", and 3 more", EventRules.guestNames(many) { "and $it more" })
+    }
 }

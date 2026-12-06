@@ -67,4 +67,11 @@
         <item quantity="other">%d loaded entries chosen</item>
     </plurals>
     <string name="cal_sel_roles_failed">Could not check who is invited. Try again.</string>
+    <string name="cal_update_title">Send an update?</string>
+    <string name="cal_update_text">You organise this meeting. Your change is sent to your guests: %1$s.</string>
+    <string name="cal_update_send">Save and send</string>
+    <plurals name="cal_update_more">
+        <item quantity="one">and %d more</item>
+        <item quantity="other">and %d more</item>
+    </plurals>
 </resources>

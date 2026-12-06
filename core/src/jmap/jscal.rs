@@ -344,6 +344,23 @@ pub fn organises_with_guests(event: &Value, me: &[String]) -> bool {
     delete_role(event, me) == DeleteRole::Organiser
 }
 
+/// Who hears of a change the user makes to this event: each guest's name and address, in the form of the assistant's
+/// cards. Empty unless the user organises it with guests (the same decision as [`organises_with_guests`]).
+pub fn guests_to_tell(event: &Value, me: &[String]) -> Vec<String> {
+    if !organises_with_guests(event, me) {
+        return Vec::new();
+    }
+    participants(event, me)
+        .iter()
+        .filter(|p| !p.is_me)
+        .map(|p| match (p.name.trim(), p.email.trim()) {
+            ("", email) => email.to_string(),
+            (name, "") => name.to_string(),
+            (name, email) => format!("{name} <{email}>"),
+        })
+        .collect()
+}
+
 /// What the app can show and edit of an event, with whether the rest is left alone.
 pub fn detail(event: &Value, calendars: &[Calendar], me: &[String]) -> Option<EventDetail> {
     let event_id = text(event, "id")?.to_string();

@@ -1413,6 +1413,24 @@ impl Core {
         Ok(saved)
     }
 
+    /// Changes an event like [`Core::save_event`], and when the user organises it with guests the server also sends
+    /// them an update (network). Anything else is saved as [`Core::save_event`] does; an invitation is not changed
+    /// by this. Ask [`Core::event_update_guests`] first to name who is told.
+    pub fn save_event_telling(&self, event_id: String, input: EventInput) -> Result<String> {
+        let account_id = self.account_id()?;
+        let (id, input) = (&event_id, &input);
+        let saved = self.with_connection(|conn| async move { conn.save_event_telling(id, input).await })?;
+        self.store.agenda_forget_event(&account_id, &saved)?;
+        Ok(saved)
+    }
+
+    /// Who an update goes to if the user changes this event (network): each guest as "Name <address>", empty unless
+    /// the user organises it with guests.
+    pub fn event_update_guests(&self, event_id: String) -> Result<Vec<String>> {
+        let id = &event_id;
+        self.with_connection(|conn| async move { conn.event_update_guests(id).await })
+    }
+
     /// Deletes an event or task: the whole series, or with `recurrence_id` (the `recurrence_id`
     /// of the [`Occurrence`]) that one occurrence only (network). When the user organises the event and has guests,
     /// the server sends them a cancellation; otherwise nobody is told (an invitation declined with

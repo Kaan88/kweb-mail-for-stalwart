@@ -221,8 +221,27 @@ impl Connection {
         self.save_event_in(&self.calendar_account_id(), id, input).await
     }
 
+    /// Like [`Connection::save_event`], but a change to a meeting the user organises with guests also sends them an
+    /// update (`sendSchedulingMessages`). That is decided here, from the event as it is read just before the write; an
+    /// invitation from someone else, or an event nobody else is on, is saved as [`Connection::save_event`] does.
+    pub async fn save_event_telling(&self, id: &str, input: &EventInput) -> Result<String> {
+        self.save_event_with(&self.calendar_account_id(), Some(id), input, true).await
+    }
+
+    /// Who would get an update if the user saved a change to this event now: each guest's name and address, empty
+    /// when the user does not organise it with guests.
+    pub async fn event_update_guests(&self, id: &str) -> Result<Vec<String>> {
+        let (event, _) = self.event_get_in(&self.calendar_account_id(), id).await?;
+        Ok(jscal::guests_to_tell(&event, &self.my_addresses().await?))
+    }
+
     /// Like [`Connection::save_event`], in the calendars of the account `account`.
     pub(super) async fn save_event_in(&self, account: &str, id: Option<&str>, input: &EventInput) -> Result<String> {
+        self.save_event_with(account, id, input, false).await
+    }
+
+    async fn save_event_with(&self, account: &str, id: Option<&str>, input: &EventInput, tell: bool) -> Result<String> {
+        let me = if tell { self.my_addresses().await? } else { Vec::new() };
         let calendars = self.calendars_in(account).await?;
         let Some(id) = id else {
             jscal::validate(input, &calendars, None)?;
@@ -233,10 +252,15 @@ impl Connection {
             let responses = self.calendar_call(&[("CalendarEvent/set", args)]).await?;
             return created_id(response(&responses, "CalendarEvent/set")?);
         };
-        self.change(account, id, false, |event| {
-            jscal::validate(input, &calendars, jscal::current_input(event).as_ref())?;
-            jscal::update_patch(event, input)
-        })
+        self.change_by(
+            account,
+            id,
+            |event| tell && jscal::organises_with_guests(event, &me),
+            |event| {
+                jscal::validate(input, &calendars, jscal::current_input(event).as_ref())?;
+                jscal::update_patch(event, input)
+            },
+        )
         .await?;
         Ok(id.to_string())
     }
@@ -411,8 +435,20 @@ impl Connection {
         notify: bool,
         build: impl Fn(&Value) -> Result<Value>,
     ) -> Result<()> {
+        self.change_by(account, id, |_| notify, build).await
+    }
+
+    /// Like [`Connection::change`], with `notify` decided from the event as it was read for this try.
+    pub(super) async fn change_by(
+        &self,
+        account: &str,
+        id: &str,
+        notify: impl Fn(&Value) -> bool,
+        build: impl Fn(&Value) -> Result<Value>,
+    ) -> Result<()> {
         for _ in 0..2 {
             let (event, state) = self.event_get_in(account, id).await?;
+            let notify = notify(&event);
             let patch = build(&event)?;
             if patch.as_object().is_some_and(|fields| fields.is_empty()) {
                 return Ok(());

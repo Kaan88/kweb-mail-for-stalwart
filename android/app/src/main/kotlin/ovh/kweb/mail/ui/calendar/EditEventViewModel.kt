@@ -36,6 +36,8 @@ data class EditState(
     val creating: Boolean = true,
     val saving: Boolean = false,
     val error: CalendarMessage? = null,
+    /** The guests an update goes to, while the user is asked whether to send it; null when not asking. */
+    val confirmGuests: List<String>? = null,
 ) {
     val dirty: Boolean get() = form != initial
 }
@@ -122,7 +124,18 @@ class EditEventViewModel(
 
     fun dismissError() = stateFlow.update { it.copy(error = null) }
 
-    fun save() {
+    /** Saves. A change to a meeting the user organises first asks, naming who is told (see [confirmSave]). */
+    fun save() = startSave(confirmed = false)
+
+    /** The user agreed to send the update: saves and tells the guests. */
+    fun confirmSave() {
+        stateFlow.update { it.copy(confirmGuests = null) }
+        startSave(confirmed = true)
+    }
+
+    fun cancelConfirm() = stateFlow.update { it.copy(confirmGuests = null) }
+
+    private fun startSave(confirmed: Boolean) {
         val state = stateFlow.value
         val form = state.form ?: return
         if (state.saving) return
@@ -135,7 +148,12 @@ class EditEventViewModel(
         viewModelScope.launch {
             try {
                 val input = EventForms.toInput(form)
-                withContext(Dispatchers.IO) { backend.save(eventId, input) }
+                val guests = if (eventId == null || confirmed || !state.dirty) emptyList() else withContext(Dispatchers.IO) { backend.updateGuests(eventId) }
+                if (guests.isNotEmpty()) {
+                    stateFlow.update { it.copy(saving = false, confirmGuests = guests) }
+                    return@launch
+                }
+                withContext(Dispatchers.IO) { if (eventId != null) backend.saveTelling(eventId, input) else backend.save(null, input) }
                 doneChannel.send(Unit)
             } catch (e: CancellationException) {
                 throw e

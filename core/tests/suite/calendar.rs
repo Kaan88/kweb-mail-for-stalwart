@@ -608,6 +608,33 @@ fn deleting_an_event_that_is_already_gone_is_done_and_changing_it_is_not() {
 }
 
 #[test]
+fn saving_from_the_editor_tells_the_guests_only_of_an_event_the_user_organises() {
+    let rig = Rig::new();
+    let mut mine = invitation();
+    mine["participants"]["m"]["roles"] = json!({"attendee": true, "owner": true});
+    mine["participants"]["o"]["roles"] = json!({"attendee": true});
+    let organised = rig.server.add_event(mine);
+    let invited = rig.server.add_event(invitation());
+    let alone = rig.server.add_event(timed());
+    // Who hears of it: the guests of an organised meeting, nobody otherwise.
+    assert_eq!(rig.core.event_update_guests(organised.clone()).unwrap().len(), 1);
+    assert!(rig.core.event_update_guests(invited.clone()).unwrap().is_empty());
+    assert!(rig.core.event_update_guests(alone.clone()).unwrap().is_empty());
+    for id in [&invited, &alone, &organised] {
+        let mut edited = rig.core.event(id.clone(), None).unwrap().input;
+        edited.title = "Retitled".into();
+        rig.core.save_event_telling(id.clone(), edited).unwrap();
+        assert_eq!(rig.server.event(id).unwrap()["title"], "Retitled");
+    }
+    assert_eq!(rig.server.scheduled_events(), vec![organised.clone()]);
+    // The plain save tells nobody, as before.
+    let mut edited = rig.core.event(organised.clone(), None).unwrap().input;
+    edited.title = "Again".into();
+    rig.core.save_event(Some(organised), edited).unwrap();
+    assert_eq!(rig.server.scheduled_events().len(), 1);
+}
+
+#[test]
 fn deleting_tells_the_guests_only_of_an_event_the_user_organises() {
     let rig = Rig::new();
     let mut mine = invitation();

@@ -4,6 +4,16 @@ import uniffi.kweb_core.Participant
 
 /** Small decisions of the event screen. */
 object EventRules {
+    /** At most this many guests are named in the question before an update is sent; the rest are counted. */
+    const val MAX_NAMED_GUESTS = 10
+
+    /** The guests as one line: up to [MAX_NAMED_GUESTS] names, then [more] of how many are left. */
+    fun guestNames(guests: List<String>, more: (Int) -> String): String {
+        val shown = guests.take(MAX_NAMED_GUESTS).joinToString(", ")
+        val rest = guests.size - MAX_NAMED_GUESTS
+        return if (rest > 0) "$shown, ${more(rest)}" else shown
+    }
+
     /** The user was invited by someone else and can answer. */
     fun isInvitation(participants: List<Participant>, myStatus: String?): Boolean =
         myStatus != null && participants.any { it.isMe && !it.isOrganizer }
