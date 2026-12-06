@@ -17,14 +17,17 @@ pub mod folders;
 pub mod jmap;
 pub mod labels;
 pub mod model;
+pub mod notices;
 pub mod notify;
 pub mod push;
 pub mod reading;
 pub mod secrets;
+pub mod sender_check;
 pub mod snippets;
 pub mod store;
 pub mod sync;
 pub mod unsubscribe;
+pub mod update;
 pub mod webpush;
 
 pub use error::{Error, Result};

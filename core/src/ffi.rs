@@ -8,6 +8,7 @@ mod admin;
 mod admin_link;
 mod ai_chat;
 mod attention;
+mod catchup;
 mod crypto;
 mod crypto_send;
 mod crypto_trust;
@@ -16,6 +17,7 @@ mod devcal;
 mod download;
 mod enterprise;
 mod filter_rules;
+mod notices;
 mod sparkle;
 
 pub use admin::{
@@ -56,9 +58,9 @@ use crate::{
         AiProvider, AiSettings, AiTask, Attachment, AwayMessage, Calendar, ConnectionStatus, Contact, ContactDetail,
         ContactList, ContactRow, Draft, DraftKind, EventDetail, EventInput, FileEntry, FileListing, FileSpace,
         FilterRule, Filters, Identity, IdentityDetail, Label, ListFilter, Mailbox, MaskedAddress, MaskedAddresses,
-        MessageBody, MessageHeader, MessageLabels, NewSecret, PendingSend, Person, Quota, RefusedRecipient, Reminder,
-        ScheduledSend, SearchResult, Share, ShareKind, ShareLevel, SharedAccount, SharedAction, SharedMailbox,
-        SharedMessage, SharedMessages, Snippet, ThreadRow, TwoStepSetup, Unsubscribe,
+        MessageBody, MessageHeader, MessageLabels, NewSecret, Notice, PendingSend, Person, Quota, RefusedRecipient,
+        Reminder, ScheduledSend, SearchResult, Share, ShareKind, ShareLevel, SharedAccount, SharedAction,
+        SharedMailbox, SharedMessage, SharedMessages, Snippet, ThreadRow, TwoStepSetup, Unsubscribe,
     },
     notify::{self, OnScreen, Plan},
     push::{self, Deps, Listener, Timing},
@@ -1147,6 +1149,9 @@ struct Silent;
 
 impl Listener for Silent {
     fn calendar_changed(&self) {}
+    fn notices(&self, _: Vec<Notice>) -> bool {
+        false
+    }
     fn status(&self, _: ConnectionStatus) {}
     fn notifications(&self, _: Plan) {}
     fn cache_changed(&self) {}
@@ -1508,6 +1513,8 @@ impl Core {
             .map_err(|_| Error::invalid("the assistant is working on something: stop it first"))?;
         let after = assistant::reset(&self.store, &*self.secrets, &account_id)?;
         self.ai_chat_forget();
+        // The earlier chats go with the rest of the assistant's settings.
+        self.store.chat_delete_all(&account_id)?;
         Ok(after)
     }
 }
@@ -2154,6 +2161,16 @@ impl Core {
     pub fn unsubscribe_info(&self, message_id: String) -> Result<Option<Unsubscribe>> {
         self.account_id()?;
         Ok(self.unsubscribe_options(&message_id)?.info())
+    }
+
+    /// What the user's own server found out about the sender of `message_id`: its SPF, DKIM and
+    /// DMARC results, read from the header the server wrote (never one the sender wrote). Asks
+    /// the server for the headers each time and keeps nothing. Not for shared mail.
+    pub fn sender_check(&self, message_id: String) -> Result<crate::model::SenderCheck> {
+        self.account_id()?;
+        let message_id = &message_id;
+        let (headers, from) = self.with_connection(|conn| async move { conn.check_headers(message_id).await })?;
+        Ok(crate::sender_check::evaluate(&headers, &from))
     }
 
     /// Leaves the list: the one-click request when the list takes one (an https POST from the

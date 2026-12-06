@@ -23,9 +23,11 @@ object Channels {
     const val MAIL = "mail"
     const val QUIET = "mail_quiet"
     const val REMINDERS = "reminders"
+    const val NOTICES = "notices"
     const val CONNECTION = "connection"
     const val DOWNLOADS = "downloads"
     const val SYNC_PROBLEMS = "sync_problems"
+    const val UPDATES = "updates"
 
     /**
      * Creates the device's channels and those of every account the app knows. Creating an existing channel
@@ -38,6 +40,8 @@ object Channels {
             listOf(
                 NotificationChannel(REMINDERS, context.getString(R.string.channel_reminders), NotificationManager.IMPORTANCE_HIGH)
                     .apply { description = context.getString(R.string.channel_reminders_description) },
+                NotificationChannel(NOTICES, context.getString(R.string.channel_notices), NotificationManager.IMPORTANCE_DEFAULT)
+                    .apply { description = context.getString(R.string.channel_notices_description) },
                 NotificationChannel(CONNECTION, context.getString(R.string.channel_connection), NotificationManager.IMPORTANCE_MIN)
                     .apply {
                         description = context.getString(R.string.channel_connection_description)
@@ -58,6 +62,13 @@ object Channels {
         manager.createNotificationChannel(
             NotificationChannel(SYNC_PROBLEMS, context.getString(R.string.channel_sync_problems), NotificationManager.IMPORTANCE_DEFAULT)
                 .apply { description = context.getString(R.string.channel_sync_problems_description) },
+        )
+        manager.createNotificationChannel(
+            NotificationChannel(UPDATES, context.getString(R.string.channel_updates), NotificationManager.IMPORTANCE_LOW)
+                .apply {
+                    description = context.getString(R.string.channel_updates_description)
+                    setShowBadge(false)
+                },
         )
         val records = Accounts.records.value
         if (records.isEmpty()) {

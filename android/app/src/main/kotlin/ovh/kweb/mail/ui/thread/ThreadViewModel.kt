@@ -39,6 +39,7 @@ import uniffi.kweb_core.DraftKind
 import uniffi.kweb_core.Mailbox
 import uniffi.kweb_core.MessageBody
 import uniffi.kweb_core.MessageHeader
+import uniffi.kweb_core.RefusedRecipient
 import uniffi.kweb_core.Exception as CoreException
 
 /** The body of one message as the card shows it. */
@@ -66,6 +67,8 @@ data class ThreadState(
     val refreshed: Boolean = false,
     /** Nothing is cached and the server could not be asked. */
     val offline: Boolean = false,
+    /** The recipients the server refused for a message of the thread the user sent to the others, by message id. */
+    val refused: Map<String, List<RefusedRecipient>> = emptyMap(),
 ) {
     /** The subject of the oldest message that has one (the newest is often "Re: …"). */
     /** What Archive, Delete, Move and Spam act on, for a thread opened from [mailboxId]. */
@@ -128,6 +131,9 @@ class ThreadViewModel(app: Application, private val acct: AccountSession, privat
     /** The status of signed and encrypted messages among the opened ones (nothing is asked while the feature is off). */
     val crypto = ovh.kweb.mail.ui.crypto.CryptoController(viewModelScope, Dispatchers.IO) { acct.core }
 
+    /** What the server found out about the sender of each opened message (its own results, asked live, never kept). */
+    val senders = ovh.kweb.mail.ui.sender.SenderController(viewModelScope, Dispatchers.IO) { acct.core }
+
     /** The Unsubscribe chips of the opened messages. */
     val unsubscribe = UnsubscribeController(viewModelScope, Dispatchers.IO, extras, onError = { eventChannel.trySend(ThreadEvent.Text(it)) })
 
@@ -180,6 +186,7 @@ class ThreadViewModel(app: Application, private val acct: AccountSession, privat
         pendingSave = null
         labels.reset()
         unsubscribe.reset()
+        senders.reset()
         crypto.reset()
         stateFlow.value = ThreadState()
         // Nothing queued for the last visit may reach the next one.
@@ -212,6 +219,7 @@ class ThreadViewModel(app: Application, private val acct: AccountSession, privat
             val header = s.messages.firstOrNull { it.id == id } ?: continue
             if (s.myAddress != null && header.fromEmail.equals(s.myAddress, ignoreCase = true)) continue
             unsubscribe.check(id)
+            senders.check(id)
         }
     }
 
@@ -394,9 +402,12 @@ class ThreadViewModel(app: Application, private val acct: AccountSession, privat
                 // Conversation view off: the thread screen holds the one message that was opened.
                 val all = core.threadMessages(route.threadId)
                 val shown = if (route.single && route.messageId != null) all.filter { it.id == route.messageId } else all
-                Triple(shown, core.mailboxes(), core.account()?.username)
+                // What the server refused for mail the user sent: from the cache, and only a message of the user's has any.
+                val refused = shown.associate { it.id to core.refusedRecipients(it.id) }.filterValues { it.isNotEmpty() }
+                Triple(shown, core.mailboxes(), core.account()?.username) to refused
             }
-            val (messages, mailboxes, me) = read
+            val (triple, refusedNow) = read
+            val (messages, mailboxes, me) = triple
             val before = stateFlow.value.messages
             val knownIds = before.map { it.id }.toSet()
             // Messages that arrive while the thread is open; the first set is the initial one.
@@ -413,6 +424,7 @@ class ThreadViewModel(app: Application, private val acct: AccountSession, privat
                     mailboxes = mailboxes,
                     myAddress = me?.takeIf { '@' in it },
                     loaded = true,
+                    refused = refusedNow,
                 )
             }
             if (active) {

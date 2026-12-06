@@ -801,6 +801,76 @@ pub struct AiAutoResult {
     pub message: String,
 }
 
+/// One earlier chat in the list (`ai_chats`).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct AiChatSummary {
+    pub id: String,
+    /// The first line of its first message.
+    pub title: String,
+    /// Unix seconds of its last message.
+    pub updated_at: i64,
+    pub provider: AiProvider,
+    /// The service it was last held with (`host` or `host:port`) and the model.
+    pub service: String,
+    pub model: String,
+    /// The subject of the conversation it was opened about, when it was.
+    pub about_subject: Option<String>,
+    /// It was held with the service and model that are set now.
+    pub current_service: bool,
+}
+
+/// One message of an earlier chat.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct AiChatMessage {
+    pub from_user: bool,
+    pub text: String,
+}
+
+/// An earlier chat opened again (`ai_chat_open`).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct AiChatOpened {
+    pub messages: Vec<AiChatMessage>,
+    pub about_subject: Option<String>,
+    /// The service and model the chat was held with.
+    pub service: String,
+    pub model: String,
+    /// They are not the ones set now: the next message goes to the current ones.
+    pub service_changed: bool,
+}
+
+/// One mail in a catch-up, with the sentence the assistant gave it.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct AiCatchUpItem {
+    pub message: AiMessageRef,
+    pub line: String,
+    /// The sender expects an answer or an action.
+    pub needs_answer: bool,
+}
+
+/// The catch-up items of one sender, newest first.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct AiCatchUpGroup {
+    /// The name, else the address.
+    pub sender: String,
+    pub items: Vec<AiCatchUpItem>,
+}
+
+/// The result of "Catch me up".
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct AiCatchUp {
+    pub groups: Vec<AiCatchUpGroup>,
+    /// Mails that were sent.
+    pub mails: u32,
+    /// Unread mail since then that was left out (the most is 30).
+    pub more: u32,
+    /// The time it looked back to (Unix seconds).
+    pub since: i64,
+    pub usage: Option<AiUsage>,
+    pub host: String,
+    pub model: String,
+    pub characters: u32,
+}
+
 /// The conversation a chat is about (`ai_chat_about`).
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct AiAbout {
@@ -964,6 +1034,59 @@ pub struct Unsubscribe {
     /// A web page of the list (https only), for the host to open when neither of the above is
     /// there, or as the user's other choice.
     pub web_url: Option<String>,
+}
+
+/// How far the From address of a message can be trusted, from the server's own checks
+/// (`Authentication-Results`, see [`crate::sender_check`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum SenderStatus {
+    /// The server checked and the message is from the domain it says.
+    Verified,
+    /// The server wrote no checks for this message (it did not arrive from outside).
+    NotChecked,
+    /// Checked, but nothing proves the From domain.
+    Unverified,
+    /// A check failed: the From address is probably forged.
+    Failed,
+}
+
+/// What one method (DMARC, DKIM, SPF) said about the From domain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum MethodResult {
+    NotRun,
+    Pass,
+    Fail,
+    Other,
+}
+
+/// Why the status is what it is, for the sheet's one plain sentence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum SenderReason {
+    DmarcPass,
+    DkimPass,
+    SpfPass,
+    DmarcFail,
+    DkimFail,
+    SpfFail,
+    /// Something passed, but for a domain other than the one in the From line.
+    NotAligned,
+    NoResults,
+    NotFromThisServer,
+    NoSender,
+}
+
+/// The sender check of one message.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct SenderCheck {
+    pub status: SenderStatus,
+    pub reason: SenderReason,
+    /// The domain of the From address, lower case.
+    pub from_domain: String,
+    pub dmarc: MethodResult,
+    pub dkim: MethodResult,
+    pub spf: MethodResult,
+    /// The domain that signed the message when a signature for the From domain passed, else empty.
+    pub signed_by: String,
 }
 
 /// A recipient the server refused while it took a message that went to the others: the thread
@@ -1314,6 +1437,56 @@ pub struct Reminder {
     /// wherever the phone is.
     pub time_zone: Option<String>,
     pub all_day: bool,
+}
+
+/// What the server's record of another person's action is about (a `CalendarEventNotification` or a
+/// `ShareNotification`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum NoticeKind {
+    /// Someone invited the user to an event (the event has guests).
+    EventInvited,
+    /// Someone put an event into one of the user's calendars.
+    EventAdded,
+    EventChanged,
+    EventCancelled,
+    /// Someone shared a mailbox, calendar, address book or folder with the user.
+    ShareNew,
+    /// What the user may do with something already shared was changed.
+    ShareChanged,
+    /// Someone stopped sharing it.
+    ShareEnded,
+}
+
+/// What a share notice is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum NoticeThing {
+    Event,
+    Mailbox,
+    Calendar,
+    AddressBook,
+    /// A folder of the files, or anything this version does not name.
+    Other,
+}
+
+/// One notice of the server for the user: another person invited, changed, cancelled, shared. The
+/// words are the host's (it has the language): the core gives who, what and when as the server did.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct Notice {
+    /// Stable and unique in the account (`ce:` or `sh:` and the server's id); the host's notification id comes from it.
+    pub id: String,
+    pub kind: NoticeKind,
+    pub thing: NoticeThing,
+    /// The name of the person (or, for a share, the account that gives it); never empty.
+    pub who: String,
+    /// The event's title; empty for a share and when the event has none.
+    pub title: String,
+    /// For an event: when it starts, as a JSCalendar local date-time (`2026-11-12T10:00:00`); `None` when unknown.
+    pub local_start: Option<String>,
+    /// IANA zone `local_start` is in; `None` is a floating time.
+    pub time_zone: Option<String>,
+    pub all_day: bool,
+    /// When the server made the record (Unix seconds).
+    pub at: i64,
 }
 
 /// The state of the live connection, for the "Connected" entry and the Delivery check screen.
