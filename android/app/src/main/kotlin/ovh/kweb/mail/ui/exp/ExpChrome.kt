@@ -125,7 +125,7 @@ fun Modifier.expPane(backdrop: Backdrop?, shape: Shape, tint: Color, chrome: Chr
                 blur(blurPx)
                 lens(a, b, chromaticAberration = true)
             },
-            onDrawSurface = { drawRect(tint.copy(alpha = 0.34f)) },
+            onDrawSurface = { drawRect(tint.copy(alpha = 0.55f)) },
         )
     }
 }
@@ -162,7 +162,7 @@ fun ExpSheet(
                     Modifier.align(Alignment.CenterHorizontally).padding(vertical = 10.dp).size(32.dp, 4.dp)
                         .clip(RoundedCornerShape(2.dp)).background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)),
                 )
-                content()
+                androidx.compose.runtime.CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) { content() }
             }
         }
     }
@@ -256,7 +256,7 @@ fun GlassTabBar(selected: Route, mailUnread: Int, onSelect: (Route) -> Unit, hom
     val selectedIndex = tabs.indexOfFirst { it.route == selected }.coerceAtLeast(0)
     val colors = MaterialTheme.colorScheme
     val accent = colors.primary
-    val containerColor = colors.surfaceContainer.copy(alpha = 0.42f)
+    val containerColor = colors.surfaceContainer.copy(alpha = 0.56f)
     val onSurface = colors.onSurface
     val tabsBackdrop = rememberLayerBackdrop()
     val currentSelected by androidx.compose.runtime.rememberUpdatedState(selectedIndex)

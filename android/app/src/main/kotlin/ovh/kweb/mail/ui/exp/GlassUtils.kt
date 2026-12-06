@@ -90,6 +90,7 @@ private suspend inline fun AwaitPointerEventScope.awaitDragOrUp(pointerId: Point
 }
 
 /** The light that follows a finger on the glass: a soft spot of white under the touch, and the press and drag offsets. */
+@android.annotation.SuppressLint("NewApi") // the shader exists only from Android 13; every use is behind its null check
 class InteractiveHighlight(
     val animationScope: CoroutineScope,
     val position: (size: Size, offset: Offset) -> Offset = { _, offset -> offset },

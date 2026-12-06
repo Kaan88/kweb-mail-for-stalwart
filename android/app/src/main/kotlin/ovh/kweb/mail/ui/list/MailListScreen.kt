@@ -604,6 +604,7 @@ fun MailListScreen(
                                     selected = SelectionRules.key(row, state.byMessage) in state.selection,
                                     onToggleSelect = { vm.toggleSelected(SelectionRules.key(row, state.byMessage)) },
                                     onOpen = {
+                                        ovh.kweb.mail.ui.exp.ExpOpening.set(row.newest.threadId, row.newest.subject)
                                         current?.let {
                                             // A label's mail is in any folder: a draft among it opens for editing, as in Drafts.
                                             val rowRole = if (state.selectedLabelId != null) state.mailboxes.firstOrNull { m -> m.id == row.newest.mailboxIds.firstOrNull() }?.role else it.role

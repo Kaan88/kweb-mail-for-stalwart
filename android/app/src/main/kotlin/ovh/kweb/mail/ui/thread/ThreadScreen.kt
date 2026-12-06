@@ -660,7 +660,7 @@ fun ThreadScreen(
         LazyColumn(Modifier.fillMaxSize(), state = listState) {
             item(key = "subject", contentType = "subject") {
             Text(
-                state.subject.ifEmpty { stringResource(R.string.list_no_subject) },
+                state.subject.ifEmpty { ovh.kweb.mail.ui.exp.ExpOpening.subjectFor(route.threadId) ?: stringResource(R.string.list_no_subject) },
                 modifier = Modifier
                     .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 12.dp)
                     .semantics { customActions = stepActions }

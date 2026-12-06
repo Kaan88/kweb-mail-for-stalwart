@@ -36,7 +36,10 @@ object ExpState {
 
     fun load(context: Context) {
         val p = UiPrefs(context)
-        state.value = ExpSettings(p.expFlag("frost"), p.expFlag("shared"), p.expFlag("expressive"), p.expFlag("glass"))
+        // For checks from a computer: files/exp_flags.txt lists the effects to switch on (words: frost shared expressive glass).
+        val forced = java.io.File(context.filesDir, "exp_flags.txt").takeIf { it.isFile }?.readText()?.trim()?.split(Regex("[ ,]+"))?.toSet()
+        fun flag(key: String) = if (forced != null) key in forced else p.expFlag(key)
+        state.value = ExpSettings(flag("frost"), flag("shared"), flag("expressive"), flag("glass"))
     }
 
     fun set(context: Context, key: String, on: Boolean) {

@@ -152,7 +152,7 @@ fun MailRow(
                     },
                     label = "row avatar",
                 ) { chosen ->
-                    if (chosen) CheckAvatar(44.dp) else Avatar(row.initial, size = 44.dp, strong = row.unread)
+                    if (chosen) CheckAvatar(44.dp) else Box(Modifier.expShared("avatar")) { Avatar(row.initial, size = 44.dp, strong = row.unread) }
                 }
             }
         }

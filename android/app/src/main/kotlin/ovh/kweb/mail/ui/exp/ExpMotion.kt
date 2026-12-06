@@ -28,6 +28,20 @@ val LocalSharedScope = compositionLocalOf<SharedTransitionScope?> { null }
 val LocalAnimScope = compositionLocalOf<AnimatedVisibilityScope?> { null }
 
 /** The conversation a list row or a thread screen stands for (its thread id); null where nothing is shared. */
+/** The conversation whose row was tapped last: only it shares its avatar and subject with the conversation screen. */
+object ExpOpening {
+    val threadId = androidx.compose.runtime.mutableStateOf<String?>(null)
+    private var subject: String? = null
+
+    fun set(id: String, subjectText: String) {
+        subject = subjectText
+        threadId.value = id
+    }
+
+    /** The subject of the row that was tapped, to show until the conversation has loaded its own. */
+    fun subjectFor(id: String): String? = if (id == threadId.value) subject?.takeIf { it.isNotEmpty() } else null
+}
+
 val LocalShareId = compositionLocalOf<String?> { null }
 
 /**
@@ -40,12 +54,17 @@ fun Modifier.expShared(part: String, bounds: Boolean = false, id: String? = Loca
     val exp = LocalExp.current
     val scope = LocalSharedScope.current
     val anim = LocalAnimScope.current
-    if (!exp.shared || scope == null || anim == null || id == null) return this
+    // Only the row that was tapped takes part: the other rows' texts must not fly about in the overlay.
+    if (!exp.shared || scope == null || anim == null || id == null || id != ExpOpening.threadId.value) return this
     return with(scope) {
+        val state = rememberSharedContentState("$part:$id")
         if (bounds) {
-            this@expShared.sharedBounds(rememberSharedContentState("$part:$id"), anim, enter = fadeIn(), exit = fadeOut())
+            this@expShared.sharedBounds(
+                state, anim, enter = fadeIn(), exit = fadeOut(),
+                resizeMode = SharedTransitionScope.ResizeMode.scaleToBounds(androidx.compose.ui.layout.ContentScale.FillWidth, androidx.compose.ui.Alignment.CenterStart),
+            )
         } else {
-            this@expShared.sharedElement(rememberSharedContentState("$part:$id"), anim)
+            this@expShared.sharedElement(state, anim)
         }
     }
 }
