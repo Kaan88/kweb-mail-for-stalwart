@@ -43,6 +43,9 @@ struct Members {
     senders: Vec<String>,
 }
 
+/// How many cached rows an offline search with a sender is read through before the sender is matched.
+const SENDER_PREREAD: u32 = 5000;
+
 /// Escapes `%`, `_` and `\` so the text is matched literally by `LIKE ... ESCAPE '\'`.
 fn like_pattern(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
@@ -192,17 +195,57 @@ impl Store {
         mailbox_id: Option<&str>,
         limit: u32,
     ) -> Result<Vec<MessageHeader>> {
-        self.read(|c| {
+        self.search_messages_with(account_id, query, &crate::model::SearchFilter::in_mailbox(mailbox_id), limit)
+    }
+
+    /// Like [`Store::search_messages`], narrowed by the sender, an attachment, a date and unread.
+    pub fn search_messages_with(
+        &self,
+        account_id: &str,
+        query: &str,
+        narrow: &crate::model::SearchFilter,
+        limit: u32,
+    ) -> Result<Vec<MessageHeader>> {
+        let folders = (!narrow.mailbox_ids.is_empty())
+            .then(|| serde_json::to_string(&narrow.mailbox_ids))
+            .transpose()
+            .map_err(|e| crate::Error::invalid(e.to_string()))?;
+        let after = narrow.after_secs;
+        // The sender is matched in Rust (whole words, like the server), so the page is cut afterwards.
+        let sql_limit = if narrow.sender().is_some() { SENDER_PREREAD } else { limit };
+        let found = self.read(|c| {
             let sql = format!(
                 "SELECT {COLUMNS} FROM messages m
                  WHERE m.account_id = ?1
                    AND (?3 IS NULL OR EXISTS (SELECT 1 FROM message_mailboxes mm
-                        WHERE mm.account_id = m.account_id AND mm.message_id = m.id AND mm.mailbox_id = ?3))
+                        WHERE mm.account_id = m.account_id AND mm.message_id = m.id
+                          AND mm.mailbox_id IN (SELECT value FROM json_each(?3))))
                    AND (m.subject LIKE ?2 ESCAPE '\\' OR m.from_name LIKE ?2 ESCAPE '\\'
                         OR m.from_email LIKE ?2 ESCAPE '\\' OR m.preview LIKE ?2 ESCAPE '\\')
+                   AND (?5 = 0 OR m.has_attachment = 1)
+                   AND (?6 IS NULL OR m.received_at >= ?6)
+                   AND (?7 = 0 OR m.is_unread = 1)
                  ORDER BY m.received_at DESC, m.id DESC LIMIT ?4"
             );
-            query_headers(c, &sql, params![account_id, like_pattern(query), mailbox_id, limit], account_id)
-        })
+            query_headers(
+                c,
+                &sql,
+                params![
+                    account_id,
+                    like_pattern(query),
+                    folders,
+                    sql_limit,
+                    narrow.has_attachment,
+                    after,
+                    narrow.unread_only
+                ],
+                account_id,
+            )
+        })?;
+        Ok(found
+            .into_iter()
+            .filter(|m| narrow.sender_matches(&m.from_name, &m.from_email))
+            .take(limit as usize)
+            .collect())
     }
 }

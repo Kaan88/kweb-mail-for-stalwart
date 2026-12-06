@@ -161,6 +161,48 @@ pub struct MessageBody {
     pub is_truncated: bool,
 }
 
+/// What narrows a search besides its words. Every field is optional; an empty filter is "all mail".
+#[derive(Debug, Clone, Default, PartialEq, uniffi::Record)]
+pub struct SearchFilter {
+    /// Only mail in one of these folders (a folder and, when the user shows it so, its subfolders);
+    /// empty means all mail.
+    pub mailbox_ids: Vec<String>,
+    /// Only mail whose sender name or address has these words (blank counts as none). Like the
+    /// server's own `from` condition it matches whole words, not parts of a word.
+    pub from: Option<String>,
+    /// Only mail with a file attached.
+    pub has_attachment: bool,
+    /// Only mail received at or after this time (seconds).
+    pub after_secs: Option<i64>,
+    /// Only mail not read yet.
+    pub unread_only: bool,
+}
+
+impl SearchFilter {
+    /// The folder alone, which is what a search without chips asks for.
+    pub fn in_mailbox(mailbox_id: Option<&str>) -> Self {
+        Self { mailbox_ids: mailbox_id.map(str::to_owned).into_iter().collect(), ..Self::default() }
+    }
+
+    /// Whether a sender (name and address) has every word of [`SearchFilter::sender`], the way the
+    /// server's `from` condition does (seen on Stalwart 1.1: whole words, any case, the words of an
+    /// address split at its punctuation, no folding of accents). No sender condition matches all.
+    pub fn sender_matches(&self, name: &str, email: &str) -> bool {
+        let Some(wanted) = self.sender() else { return true };
+        let words = |text: &str| -> Vec<String> {
+            text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_lowercase).collect()
+        };
+        let have = [words(name), words(email)].concat();
+        words(wanted).iter().all(|w| have.contains(w))
+    }
+
+    /// The sender part, trimmed; None when blank or when it has no word in it (only punctuation,
+    /// which the server's search would not find anything with either).
+    pub fn sender(&self) -> Option<&str> {
+        self.from.as_deref().map(str::trim).filter(|s| s.chars().any(char::is_alphanumeric))
+    }
+}
+
 /// The answer to a search.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct SearchResult {

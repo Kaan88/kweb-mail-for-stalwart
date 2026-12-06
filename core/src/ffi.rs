@@ -66,8 +66,9 @@ use crate::{
         ContactRow, Draft, DraftKind, EventDetail, EventInput, FileEntry, FileListing, FileSpace, FilterRule, Filters,
         Identity, IdentityDetail, Label, ListFilter, Mailbox, MaskedAddress, MaskedAddresses, MessageBody,
         MessageHeader, MessageLabels, NewSecret, Notice, PendingSend, Person, PublicLink, PublicLinkLimits, Quota,
-        RefusedRecipient, Reminder, ScheduledSend, SearchResult, Share, ShareKind, ShareLevel, SharedAccount,
-        SharedAction, SharedMailbox, SharedMessage, SharedMessages, Snippet, ThreadRow, TwoStepSetup, Unsubscribe,
+        RefusedRecipient, Reminder, ScheduledSend, SearchFilter, SearchResult, Share, ShareKind, ShareLevel,
+        SharedAccount, SharedAction, SharedMailbox, SharedMessage, SharedMessages, Snippet, ThreadRow, TwoStepSetup,
+        Unsubscribe,
     },
     notify::{self, OnScreen, Plan},
     push::{self, Deps, Listener, Timing},
@@ -546,21 +547,36 @@ impl Core {
     /// be reached the cached headers are searched instead and `from_cache` is set. A blank
     /// query finds nothing and asks nothing.
     pub fn search(&self, query: String, mailbox_id: Option<String>, limit: u32) -> Result<SearchResult> {
+        self.search_with(query, SearchFilter::in_mailbox(mailbox_id.as_deref()), limit)
+    }
+
+    /// Like [`Core::search`], narrowed by a folder, a sender, an attachment, a date and unread (the
+    /// server's own filter conditions; offline, the same over the cached headers).
+    pub fn search_with(&self, query: String, mut narrow: SearchFilter, limit: u32) -> Result<SearchResult> {
         let account_id = self.account_id()?;
         let query = query.trim();
         if query.is_empty() {
             return Ok(SearchResult { messages: Vec::new(), from_cache: false });
         }
-        let (store, id, mailbox) = (&self.store, &account_id, mailbox_id.as_deref());
-        let found =
-            self.with_connection(
-                |conn| async move { sync::search(&conn, store, id, query, mailbox, limit as usize).await },
-            );
+        // A folder that is gone (deleted elsewhere) is not searched: the server would refuse the
+        // condition and the answer would look like a lost connection. Nothing of the scope left is
+        // an error the caller can say in words, not a search of all mail it did not ask for.
+        if !narrow.mailbox_ids.is_empty() {
+            let known: Vec<String> = self.store.list_mailboxes(&account_id)?.into_iter().map(|m| m.id).collect();
+            narrow.mailbox_ids.retain(|id| known.contains(id));
+            if narrow.mailbox_ids.is_empty() {
+                return Err(Error::invalid("that folder no longer exists"));
+            }
+        }
+        let (store, id, narrowed) = (&self.store, &account_id, &narrow);
+        let found = self.with_connection(|conn| async move {
+            sync::search_with(&conn, store, id, query, narrowed, limit as usize).await
+        });
         match found {
             Ok(messages) => Ok(SearchResult { messages, from_cache: false }),
             Err(e @ (Error::SignInNeeded { .. } | Error::Invalid { .. })) => Err(e),
             Err(_) => {
-                let messages = self.store.search_messages(&account_id, query, mailbox, limit)?;
+                let messages = self.store.search_messages_with(&account_id, query, &narrow, limit)?;
                 Ok(SearchResult { messages, from_cache: true })
             }
         }

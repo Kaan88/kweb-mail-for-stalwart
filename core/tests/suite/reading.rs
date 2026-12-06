@@ -7,7 +7,7 @@ use crate::support::*;
 use kweb_core::{
     ffi::{Core, DownloadCancel, DownloadListener, Shade},
     jmap::{self, Connection},
-    model::{Account, Action, ListFilter},
+    model::{Account, Action, ListFilter, SearchFilter},
     secrets::{MemorySecrets, SecretStore},
     store::Store,
     sync, Error,
@@ -483,6 +483,115 @@ fn search_asks_the_server_and_falls_back_to_the_cache_when_it_is_down() {
     assert_eq!(offline.messages.iter().map(|m| m.id.as_str()).collect::<Vec<_>>(), [E3]);
     let elsewhere = rig.core.search("invoice".into(), Some(ARCHIVE_ID.into()), 20).unwrap();
     assert!(elsewhere.messages.is_empty());
+}
+
+fn found_ids(core: &Core, query: &str, narrow: SearchFilter) -> Vec<String> {
+    core.search_with(query.into(), narrow, 20).unwrap().messages.into_iter().map(|m| m.id).collect()
+}
+
+#[test]
+fn a_search_can_be_narrowed_by_sender_attachment_date_unread_and_folder() {
+    let rig = Rig::synced(|s| {
+        s.add_attachment(E3, "invoice.pdf", "application/pdf", b"%PDF", None, false);
+    });
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    let narrow = |f: &dyn Fn(&mut SearchFilter)| {
+        let mut n = SearchFilter::default();
+        f(&mut n);
+        n
+    };
+    // "example" is in every seeded address, so each filter alone decides.
+    assert_eq!(found_ids(&rig.core, "example", SearchFilter::default()).len(), 5);
+    assert_eq!(found_ids(&rig.core, "example", narrow(&|n| n.from = Some(" maria ".into()))), [E1]);
+    assert_eq!(found_ids(&rig.core, "example", narrow(&|n| n.has_attachment = true)), [E3]);
+    assert_eq!(found_ids(&rig.core, "example", narrow(&|n| n.unread_only = true)), [E1, E2]);
+    assert_eq!(found_ids(&rig.core, "example", narrow(&|n| n.after_secs = Some(now - 12 * 3600))), ["e5", E1, E2]);
+    assert_eq!(found_ids(&rig.core, "example", narrow(&|n| n.mailbox_ids = vec![ARCHIVE_ID.into()])), ["e4"]);
+    // The sender is matched by whole words, as Stalwart does (probed on 1.1): a part of a word finds nothing.
+    assert!(found_ids(&rig.core, "example", narrow(&|n| n.from = Some("mar".into()))).is_empty());
+    assert_eq!(found_ids(&rig.core, "example", narrow(&|n| n.from = Some("keller MARIA".into()))), [E1]);
+    assert_eq!(found_ids(&rig.core, "example", narrow(&|n| n.from = Some("maria@example.test".into()))), [E1]);
+    // Punctuation alone is no sender at all.
+    assert_eq!(found_ids(&rig.core, "example", narrow(&|n| n.from = Some(" @ ".into()))).len(), 5);
+    // A folder and the folders below it: any of them.
+    assert_eq!(
+        found_ids(&rig.core, "example", narrow(&|n| n.mailbox_ids = vec![ARCHIVE_ID.into(), INBOX_ID.into()])).len(),
+        4
+    );
+    // A folder that is gone is refused in words, never searched as "all mail" and never taken for being offline.
+    let gone = rig.core.search_with("example".into(), narrow(&|n| n.mailbox_ids = vec!["gone".into()]), 20);
+    assert!(matches!(gone, Err(Error::Invalid { .. })));
+    // Together they all have to hold; a blank sender counts as none.
+    assert_eq!(
+        found_ids(
+            &rig.core,
+            "example",
+            narrow(&|n| {
+                n.unread_only = true;
+                n.after_secs = Some(now - 3 * 3600);
+                n.from = Some("  ".into());
+            })
+        ),
+        [E1]
+    );
+}
+
+#[test]
+fn a_narrowed_search_offline_uses_the_same_conditions_on_the_cache() {
+    let rig = Rig::synced(|s| {
+        s.add_attachment(E3, "invoice.pdf", "application/pdf", b"%PDF", None, false);
+    });
+    rig.server.set_down(true);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    let offline = |query: &str, n: SearchFilter| {
+        let r = rig.core.search_with(query.into(), n, 20).unwrap();
+        assert!(r.from_cache);
+        r.messages.into_iter().map(|m| m.id).collect::<Vec<_>>()
+    };
+    assert_eq!(offline("lunch", SearchFilter::default()), ["e5", E1]);
+    assert_eq!(offline("lunch", SearchFilter { unread_only: true, ..Default::default() }), [E1]);
+    assert_eq!(offline("lunch", SearchFilter { from: Some("MARIA".into()), ..Default::default() }), [E1]);
+    assert!(offline("lunch", SearchFilter { from: Some("mar".into()), ..Default::default() }).is_empty());
+    assert_eq!(
+        offline("lunch", SearchFilter { mailbox_ids: vec![INBOX_ID.into(), ARCHIVE_ID.into()], ..Default::default() }),
+        [E1]
+    );
+    assert_eq!(offline("invoice", SearchFilter { has_attachment: true, ..Default::default() }), [E3]);
+    assert!(offline("invoice", SearchFilter { after_secs: Some(now - 3600), ..Default::default() }).is_empty());
+}
+
+#[test]
+fn recent_searches_keep_ten_newest_first_without_copies_and_can_be_cleared() {
+    let rig = Rig::synced(|_| {});
+    assert!(rig.core.recent_searches().unwrap().is_empty());
+    for q in [
+        "alpha",
+        "beta",
+        " gamma ",
+        "x",
+        "two
+lines",
+    ] {
+        rig.core.recent_search_add(q.into()).unwrap();
+    }
+    assert_eq!(rig.core.recent_searches().unwrap(), ["gamma", "beta", "alpha"]);
+    rig.core.recent_search_add("alpha".into()).unwrap();
+    assert_eq!(rig.core.recent_searches().unwrap(), ["alpha", "gamma", "beta"]);
+    // Another case is the same search; the newest spelling stays.
+    rig.core.recent_search_add("BETA".into()).unwrap();
+    assert_eq!(rig.core.recent_searches().unwrap(), ["BETA", "alpha", "gamma"]);
+    rig.core.recent_search_add("beta".into()).unwrap();
+    assert_eq!(rig.core.recent_searches().unwrap(), ["beta", "alpha", "gamma"]);
+    for i in 0..12 {
+        rig.core.recent_search_add(format!("query {i}")).unwrap();
+    }
+    let list = rig.core.recent_searches().unwrap();
+    assert_eq!(list.len(), 10);
+    assert_eq!((list[0].as_str(), list[9].as_str()), ("query 11", "query 2"));
+    rig.core.recent_search_remove(Some("query 5".into())).unwrap();
+    assert_eq!(rig.core.recent_searches().unwrap().len(), 9);
+    rig.core.recent_search_remove(None).unwrap();
+    assert!(rig.core.recent_searches().unwrap().is_empty());
 }
 
 #[test]

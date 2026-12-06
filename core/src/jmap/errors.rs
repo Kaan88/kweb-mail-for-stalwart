@@ -68,6 +68,18 @@ pub(super) fn unauthorized(detail: impl std::fmt::Display) -> Error {
     Error::temporary(format!("{UNAUTHORIZED_PREFIX}{detail}"))
 }
 
+/// Like [`from_jmap`] for a query: a method the server refused with `invalidArguments` (a filter
+/// naming a folder it does not have) is a refusal that trying again will not cure, not a lost
+/// connection, so the caller does not fall back to the cache and call it offline.
+pub(super) fn from_jmap_query(e: JmapError) -> Error {
+    match &e {
+        JmapError::Method(m) if *m.error() == MethodErrorType::InvalidArguments => {
+            Error::invalid(format!("refused by the server: {e}"))
+        }
+        _ => from_jmap(e),
+    }
+}
+
 #[derive(Debug, PartialEq)]
 enum Kind {
     Unauthorized,
@@ -130,6 +142,18 @@ mod tests {
 
     fn problem(json: &str) -> JmapError {
         JmapError::Problem(Box::new(serde_json::from_str(json).unwrap()))
+    }
+
+    #[test]
+    fn a_query_the_server_refuses_as_invalid_is_not_a_lost_connection() {
+        let refused = || JmapError::Method(serde_json::from_str(r#"{"type":"invalidArguments"}"#).unwrap());
+        assert!(matches!(from_jmap_query(refused()), Error::Invalid { .. }));
+        // Everywhere else it stays what it was: transient.
+        assert!(matches!(from_jmap(refused()), Error::Temporary { .. }));
+        assert!(matches!(
+            from_jmap_query(JmapError::Server("503 Service Unavailable".into())),
+            Error::Temporary { .. }
+        ));
     }
 
     #[test]

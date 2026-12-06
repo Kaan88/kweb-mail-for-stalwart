@@ -336,12 +336,38 @@ impl Connection {
     /// Ids of the messages the server finds for `query` (it searches headers and bodies), in one
     /// mailbox or in all, newest first.
     pub async fn search_ids(&self, query: &str, mailbox_id: Option<&str>, limit: usize) -> Result<Vec<String>> {
-        let text = email::query::Filter::text(query);
-        let filter = match mailbox_id {
-            Some(mailbox) => Filter::and([text, email::query::Filter::in_mailbox(mailbox)]),
-            None => text.into(),
-        };
-        self.query_ids(filter, 0, limit).await
+        self.search_ids_with(query, &crate::model::SearchFilter::in_mailbox(mailbox_id), limit).await
+    }
+
+    /// Like [`Connection::search_ids`], narrowed by the sender, an attachment, a date and unread.
+    pub async fn search_ids_with(
+        &self,
+        query: &str,
+        narrow: &crate::model::SearchFilter,
+        limit: usize,
+    ) -> Result<Vec<String>> {
+        let mut conditions = vec![Filter::from(email::query::Filter::text(query))];
+        match narrow.mailbox_ids.as_slice() {
+            [] => {}
+            [one] => conditions.push(email::query::Filter::in_mailbox(one.as_str()).into()),
+            several => conditions.push(Filter::or(
+                several.iter().map(|m| Filter::from(email::query::Filter::in_mailbox(m.as_str()))).collect::<Vec<_>>(),
+            )),
+        }
+        if let Some(from) = narrow.sender() {
+            conditions.push(email::query::Filter::from(from).into());
+        }
+        if narrow.has_attachment {
+            conditions.push(email::query::Filter::has_attachment(true).into());
+        }
+        if let Some(after) = narrow.after_secs {
+            conditions.push(email::query::Filter::after(after).into());
+        }
+        if narrow.unread_only {
+            conditions.push(email::query::Filter::not_keyword("$seen").into());
+        }
+        let filter = if conditions.len() == 1 { conditions.remove(0) } else { Filter::and(conditions) };
+        self.query_ids_with(filter, 0, limit, true).await
     }
 
     async fn query_ids(
@@ -350,6 +376,17 @@ impl Connection {
         position: usize,
         limit: usize,
     ) -> Result<Vec<String>> {
+        self.query_ids_with(filter, position, limit, false).await
+    }
+
+    /// `strict`: an `invalidArguments` answer is a refusal (`Error::Invalid`), not a transient failure.
+    async fn query_ids_with(
+        &self,
+        filter: Filter<email::query::Filter>,
+        position: usize,
+        limit: usize,
+        strict: bool,
+    ) -> Result<Vec<String>> {
         let position = i32::try_from(position).map_err(|_| Error::invalid("message position too large"))?;
         let mut req = self.client.build();
         req.query_email()
@@ -357,7 +394,8 @@ impl Connection {
             .sort([email::query::Comparator::received_at().descending()])
             .position(position)
             .limit(limit);
-        let mut resp = req.send_query_email().await.map_err(from_jmap)?;
+        let mut resp =
+            req.send_query_email().await.map_err(|e| if strict { errors::from_jmap_query(e) } else { from_jmap(e) })?;
         Ok(resp.take_ids())
     }
 
