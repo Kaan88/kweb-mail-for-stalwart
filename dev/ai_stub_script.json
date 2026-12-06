@@ -1,5 +1,105 @@
 [
  {
+  "when": "draft a reply",
+  "calls": [
+   {
+    "name": "search_mail",
+    "arguments": {
+     "query": "Long",
+     "limit": 1
+    }
+   }
+  ],
+  "then": [
+   {
+    "name": "save_draft",
+    "arguments": {
+     "kind": "reply",
+     "message_id": "{first_id}",
+     "text": "Thanks, that works for me.\n\nBest"
+    }
+   }
+  ]
+ },
+ {
+  "when": "draft new",
+  "calls": [
+   {
+    "name": "save_draft",
+    "arguments": {
+     "kind": "new",
+     "to": [
+      "Long <long@example.org>",
+      "stranger@else.test"
+     ],
+     "subject": "Stub draft",
+     "text": "Hello from the stub draft."
+    }
+   }
+  ]
+ },
+ {
+  "when": "add the sender",
+  "calls": [
+   {
+    "name": "search_mail",
+    "arguments": {
+     "query": "Long",
+     "limit": 1
+    }
+   }
+  ],
+  "then": [
+   {
+    "name": "add_contact",
+    "arguments": {
+     "message_id": "{first_id}",
+     "phone": "+90 555 0101",
+     "note": "From the stub."
+    }
+   }
+  ]
+ },
+ {
+  "when": "change the contact",
+  "calls": [
+   {
+    "name": "find_contacts",
+    "arguments": {
+     "query": "long@example.org"
+    }
+   }
+  ],
+  "then": [
+   {
+    "name": "change_contact",
+    "arguments": {
+     "contact_id": "{first_id}",
+     "phone": "+90 555 0202"
+    }
+   }
+  ]
+ },
+ {
+  "when": "delete the contact",
+  "calls": [
+   {
+    "name": "find_contacts",
+    "arguments": {
+     "query": "long@example.org"
+    }
+   }
+  ],
+  "then": [
+   {
+    "name": "delete_contact",
+    "arguments": {
+     "contact_id": "{first_id}"
+    }
+   }
+  ]
+ },
+ {
   "when": "answer the party",
   "calls": [
    {
