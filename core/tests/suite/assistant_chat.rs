@@ -1850,7 +1850,8 @@ fn a_sender_is_blocked_through_the_filter_editors_rules_and_taken_back() {
     assert!(state.rules_json.contains("Blocked: maria@example.test") && state.active, "{}", state.rules_json);
     assert_eq!(rig.server.roles_of(&id), ["inbox"], "the message itself stays");
     rig.core.ai_undo(card.id).unwrap();
-    assert!(!rig.core.filters_state().unwrap().rules_json.contains("Blocked:"));
+    let back = rig.core.filters_state().unwrap();
+    assert!(!back.rules_json.contains("Blocked:") && !back.active, "the filters are as they were");
 }
 
 #[test]

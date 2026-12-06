@@ -437,6 +437,28 @@ impl Writer for CoreWriter<'_> {
         }
     }
 
+    fn set_filters_running(&self, on: bool) -> Result<bool> {
+        self.check()?;
+        let result = self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move {
+            let loaded = filter_store::load(&conn).await?;
+            let was = loaded.view.active;
+            if was != on {
+                filter_store::set_enabled(&conn, Some(&loaded.state), on).await?;
+            }
+            Ok(was)
+        });
+        // The filter screen reads again before its next write.
+        self.core.lock().filters_state = None;
+        result
+    }
+
+    fn filters_running(&self) -> Result<bool> {
+        self.check()?;
+        self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move {
+            Ok(filter_store::load(&conn).await?.view.active)
+        })
+    }
+
     fn report_spam(&self, ids: &[String], is_spam: bool) -> Result<()> {
         let account_id = self.check()?;
         let result = actions::submit_spam(&self.core.store, account_id, ids, is_spam);

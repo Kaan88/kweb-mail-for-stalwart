@@ -1654,6 +1654,8 @@ pub(crate) mod fake {
         pub dues: RefCell<HashMap<String, (String, bool)>>,
         /// Entry id -> the user's answer to it, where it is an invitation (organiser "Org").
         pub statuses: RefCell<HashMap<String, String>>,
+        /// The filters run.
+        pub running: Cell<bool>,
         /// Message id -> the list's (one-click address, mail address).
         pub lists: RefCell<HashMap<String, List>>,
     }
@@ -1729,6 +1731,7 @@ pub(crate) mod fake {
                 away_notice: Cell::new(None),
                 dues: RefCell::new(HashMap::new()),
                 statuses: RefCell::new(HashMap::new()),
+                running: Cell::new(false),
                 lists: RefCell::new(HashMap::new()),
                 away: RefCell::new(AwayMessage {
                     is_enabled: false,
@@ -2069,6 +2072,12 @@ pub(crate) mod fake {
                 return Err((Error::temporary("offline"), Some(snapshot)));
             }
             Ok(Some(snapshot))
+        }
+        fn filters_running(&self) -> Result<bool> {
+            Ok(self.running.get())
+        }
+        fn set_filters_running(&self, on: bool) -> Result<bool> {
+            Ok(self.running.replace(on))
         }
         fn report_spam(&self, ids: &[String], is_spam: bool) -> Result<()> {
             self.calls.borrow_mut().push(Call::Spam(ids.to_vec(), is_spam));

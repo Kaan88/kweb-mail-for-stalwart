@@ -285,10 +285,17 @@ fn act(look: &Look<'_>, writer: &dyn Writer, change: &AiChange) -> Result<Option
                 rules.extend(now.rules.iter().cloned());
                 Ok(Some(rules))
             };
-            match writer.edit_filters(&edit)? {
-                Some(abilities::FiltersDone { before, after: Some(after) }) => Ok(Some(Undo::Filters {
+            // Read before the write: saving the first filters may switch them on by itself.
+            let was_running = writer.filters_running()?;
+            let written = writer.edit_filters(&edit)?;
+            // A rule only blocks when the filters run: they are switched on, as the filter screen's
+            // Block does, and switched off again by the Undo when they were off.
+            writer.set_filters_running(true)?;
+            match written {
+                Some(abilities::FiltersDone { before, after: Some(after) }) => Ok(Some(Undo::Unblock {
                     before: crate::filters::bulwark::store::rules_to_json(&before),
                     after: crate::filters::bulwark::store::rules_to_json(&after),
+                    was_running,
                 })),
                 _ => Ok(None),
             }
@@ -431,12 +438,14 @@ mod tests {
         assert_eq!(rules.len(), before + 1);
         assert_eq!(rules[0].name, "Blocked: ann@example.test");
         assert!(blocked_already(&rules, "ann@example.test"));
+        assert!(fake.running.get(), "the filters run, or the rule would block nothing");
         assert_eq!(
             suggest(&fake, AiToolKind::BlockSender, json!({ "message_id": "m1" })).unwrap_err().to_string(),
             "that sender is blocked already"
         );
         changes::undo(&fake, &applied.undo.unwrap()).unwrap();
         assert_eq!(fake.filters.borrow().clone().unwrap().rules.len(), before);
+        assert!(!fake.running.get(), "they did not run before, so they stop again");
         // The user's own address is never blocked.
         fake.edit("m1", |m| m.from_email = "Me@Example.test".into());
         assert_eq!(

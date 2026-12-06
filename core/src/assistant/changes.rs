@@ -98,6 +98,11 @@ pub trait Writer {
     ) -> std::result::Result<Option<String>, (Error, Option<String>)>;
     /// Puts back what `delete_event_checked` kept.
     fn restore_event(&self, snapshot: &str) -> Result<()>;
+    /// Makes the filters run (`on`) or stop, as the filter screen's switch does. Returns whether
+    /// they ran before.
+    fn set_filters_running(&self, on: bool) -> Result<bool>;
+    /// Whether the filters run now.
+    fn filters_running(&self) -> Result<bool>;
     /// Reports the messages as spam (`is_spam`) or as not spam.
     fn report_spam(&self, ids: &[String], is_spam: bool) -> Result<()>;
     /// Moves the messages to the Trash (never destroys one).
@@ -171,6 +176,13 @@ pub enum Undo {
     NotSpam {
         ids: Vec<String>,
         back: Vec<Action>,
+    },
+    /// A block rule taken out again (the filters as they were), and the filters stopped again when
+    /// they did not run before.
+    Unblock {
+        before: String,
+        after: String,
+        was_running: bool,
     },
     /// The answer to an invitation sent again as it was (another reply to the organiser).
     Answer {
@@ -733,6 +745,13 @@ pub fn undo(writer: &dyn Writer, undo: &Undo) -> Result<()> {
             writer.submit_all(back)
         }
         Undo::Answer { id, answer } => writer.respond_to_event(id, answer),
+        Undo::Unblock { before, after, was_running } => {
+            abilities::undo_filters(writer, before, after)?;
+            if !*was_running {
+                writer.set_filters_running(false)?;
+            }
+            Ok(())
+        }
     }
 }
 
