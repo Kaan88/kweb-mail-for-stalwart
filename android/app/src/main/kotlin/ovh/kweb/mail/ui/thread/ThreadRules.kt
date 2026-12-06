@@ -23,13 +23,23 @@ object ThreadRules {
     /**
      * The message the screen lands on when the thread is first opened, to stand at the top: the one the route names when
      * the thread has it, else the first message that is unread now (before opening marks anything read), else the last
-     * one (owner, 2026-12-05). Null when nothing needs scrolling: a thread of one, or the target is the first message.
+     * one (owner, 2026-12-05). It is chosen at the first read and may be the first message of what the cache had then:
+     * older messages of the thread often come only from the server's answer, and then lie above it. Null for no message.
      * [messages] are oldest first.
      */
     fun scrollTarget(messages: List<MessageHeader>, focusId: String?): String? {
-        if (messages.size < 2) return null
-        val target = messages.firstOrNull { it.id == focusId } ?: messages.firstOrNull { it.isUnread } ?: messages.last()
-        return target.takeIf { it.id != messages.first().id }?.id
+        val target = messages.firstOrNull { it.id == focusId } ?: messages.firstOrNull { it.isUnread } ?: messages.lastOrNull()
+        return target?.id
+    }
+
+    /**
+     * The landing target after a read of the thread: chosen at the first read ([first]) and then kept, as the unread state
+     * changes once the thread is opened; except that the message the route names wins as soon as it has arrived.
+     */
+    fun keptTarget(old: String?, first: Boolean, messages: List<MessageHeader>, focusId: String?): String? = when {
+        first -> scrollTarget(messages, focusId)
+        focusId != null && old != focusId && messages.any { it.id == focusId } -> focusId
+        else -> old
     }
 
     /** How long the landing follows the content as it loads, in milliseconds. */

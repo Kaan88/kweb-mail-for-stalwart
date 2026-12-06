@@ -37,10 +37,21 @@ class ThreadRulesTest {
     @Test fun withoutUnreadMailTheLastMessageIsLandedOn() =
         assertEquals("c", ThreadRules.scrollTarget(listOf(msg("a"), msg("b"), msg("c")), null))
 
-    @Test fun nothingScrollsForTheFirstMessageOrAThreadOfOne() {
-        assertNull(ThreadRules.scrollTarget(listOf(msg("a", true), msg("b", true)), null))
-        assertNull(ThreadRules.scrollTarget(listOf(msg("a", true)), null))
+    @Test fun theTargetMayBeTheFirstMessageAndIsNullOnlyForNoMessage() {
+        assertEquals("a", ThreadRules.scrollTarget(listOf(msg("a", true), msg("b", true)), null))
+        assertEquals("a", ThreadRules.scrollTarget(listOf(msg("a", true)), null))
         assertNull(ThreadRules.scrollTarget(emptyList(), null))
+    }
+
+    @Test fun theTargetIsKeptWhenOlderMessagesArriveAndTheNamedOneWinsOnceThere() {
+        val first = listOf(msg("j", true), msg("k", true))
+        assertEquals("j", ThreadRules.keptTarget(null, true, first, null))
+        // Older read messages came from the server: still j, now with messages above it.
+        assertEquals("j", ThreadRules.keptTarget("j", false, listOf(msg("a"), msg("b")) + first, null))
+        // Opening marked j read: the target does not move.
+        assertEquals("j", ThreadRules.keptTarget("j", false, listOf(msg("j"), msg("k")), null))
+        // The route's message arrived late.
+        assertEquals("b", ThreadRules.keptTarget("j", false, listOf(msg("a"), msg("b")) + first, "b"))
     }
 
     @Test fun theLandingIsRepeatedOnlyWhileTheTargetIsNotAtTheTopAndTheListCanStillGo() {

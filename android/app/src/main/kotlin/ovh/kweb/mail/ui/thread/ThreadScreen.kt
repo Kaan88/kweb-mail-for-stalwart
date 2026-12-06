@@ -544,7 +544,13 @@ fun ThreadScreen(
         // stack, pager) keeps its own position.
         val listState = rememberLazyListState()
         var scrollDone by rememberSaveable { mutableStateOf(false) }
-        val landIndex = state.scrollToId?.let { id -> state.messages.indexOfFirst { it.id == id } }?.takeIf { it >= 0 }?.plus(1)
+        // Item 0 is the subject. A target that is the first message needs no scroll, but stays the target: older
+        // messages that arrive later land above it, and the list then goes to it.
+        val landIndex = state.scrollToId?.let { id -> state.messages.indexOfFirst { it.id == id } }?.takeIf { it >= 1 }?.plus(1)
+        // A screen the user moved is theirs, also before the target is known (older messages still loading).
+        LaunchedEffect(listState) {
+            listState.interactionSource.interactions.collect { if (it is DragInteraction.Start) scrollDone = true }
+        }
         LaunchedEffect(landIndex, active) {
             if (scrollDone || landIndex == null || !active) return@LaunchedEffect
             var touched = false

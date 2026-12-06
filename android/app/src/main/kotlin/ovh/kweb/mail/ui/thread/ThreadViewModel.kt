@@ -423,7 +423,7 @@ class ThreadViewModel(app: Application, private val acct: AccountSession, privat
                 old.copy(
                     messages = messages,
                     expanded = expanded,
-                    scrollToId = if (old.messages.isEmpty()) ThreadRules.scrollTarget(messages, route.messageId) else old.scrollToId,
+                    scrollToId = ThreadRules.keptTarget(old.scrollToId, old.messages.isEmpty(), messages, route.messageId),
                     mailboxes = mailboxes,
                     myAddress = me?.takeIf { '@' in it },
                     loaded = true,
