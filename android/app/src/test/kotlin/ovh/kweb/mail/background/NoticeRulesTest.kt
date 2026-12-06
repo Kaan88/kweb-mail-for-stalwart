@@ -40,6 +40,18 @@ class NoticeRulesTest {
     }
 
     @Test
+    fun theSummaryOpensWhereTheRestBelong() {
+        val events = (1..12).map { notice("ce:$it", at = it.toLong()) }
+        assertEquals(Notifier.OPEN_CALENDAR, NoticeRules.restOpens(events))
+        val shares = (1..12).map { notice("sh:$it", at = it.toLong(), thing = NoticeThing.CALENDAR) }
+        assertEquals(Notifier.OPEN_SHARED, NoticeRules.restOpens(shares))
+        // The two oldest (the rest) are an event and a share: the account opens.
+        val mixed = listOf(notice("ce:old", at = 0L), notice("sh:old", at = 1L, thing = NoticeThing.MAILBOX)) +
+            (2..11).map { notice("ce:$it", at = it.toLong()) }
+        assertEquals(NoticeRules.OPEN_ACCOUNT, NoticeRules.restOpens(mixed))
+    }
+
+    @Test
     fun noticesAreNotHandledWhenTheyCannotReachTheScreen() {
         assertTrue(NoticeRules.canShow(appEnabled = true, channelImportance = 3, gone = false))
         assertTrue(NoticeRules.canShow(appEnabled = true, channelImportance = null, gone = false))

@@ -32,6 +32,22 @@ internal object NoticeRules {
     /** The notices to post, newest first, at most [MOST]. */
     fun newest(notices: List<Notice>): List<Notice> = notices.sortedByDescending { it.at }.take(MOST)
 
+    /**
+     * Where a tap on the "n more" notification goes: the agenda when the rest are all events, "Shared with me" when all are
+     * shares, else the account's mail ([OPEN_ACCOUNT], which the app treats like a tap on a mail summary).
+     */
+    fun restOpens(notices: List<Notice>): String {
+        val rest = notices.sortedByDescending { it.at }.drop(MOST)
+        return when {
+            rest.all { it.thing == NoticeThing.EVENT } -> Notifier.OPEN_CALENDAR
+            rest.none { it.thing == NoticeThing.EVENT } -> Notifier.OPEN_SHARED
+            else -> OPEN_ACCOUNT
+        }
+    }
+
+    /** Not a place of its own: the app opens the account as for a tap on the mail summary. */
+    const val OPEN_ACCOUNT = "account"
+
     /** How many are beyond [newest]: they are put on screen as one summary, never dropped unseen. */
     fun rest(notices: List<Notice>): Int = (notices.size - MOST).coerceAtLeast(0)
 

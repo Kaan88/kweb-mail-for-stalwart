@@ -57,13 +57,10 @@ kept it. It stands **below** the server's block, after `Date`, `Message-ID` and 
 removes nor renames it (RFC 8601 section 5 says it should). So the app believes only the topmost
 `Authentication-Results` whose authserv-id equals the `by` host of the topmost `Received`, and only when no header of the
 sender's own (From, To, Subject, Date, Message-ID, MIME-Version, Content-Type, Reply-To) stands above it
-(`core/src/sender_check.rs`), and only when it stands **above the first `Return-Path`**, the last header of the
-server's block (2026-12-06, after a review: mail the server took in without writing an `Authentication-Results`, such
-as with its checks off, could otherwise carry the sender's own copy at the top of the sender's headers, naming the server,
-with no sender header above it). A message with no `Return-Path` is not checked. Not probed: whether Stalwart writes
-`Return-Path` with its checks off; if it does not, such mail is "not checked", the safe side. Not covered: a local user
-who writes a whole block (`Received`, `Authentication-Results`, `Return-Path`) into mail they hand to the server over
-JMAP, where the server writes nothing; that mail came from an account of the same server.
+(`core/src/sender_check.rs`). Since 2026-12-06 (after two reviews) it must also stand inside the block the server
+writes on delivery, as the probe below shows it: the block starts with `Delivered-To`, holds only `Delivered-To`,
+`Received`, `Authentication-Results`, `Received-SPF` and `X-Spam-*`, ends on the first `Return-Path`, and its
+`Received-SPF` names the same host (`receiver=`) as the `by` of its `Received`. Anything else is "not checked".
 
 ## What the app does with it
 
@@ -72,3 +69,24 @@ a DKIM signature or SPF pass for the From domain), Failed (DMARC fail, or a DKIM
 Unverified (nothing passes for the From domain, or only for another domain) or Not checked (no header of the
 server's): the last shows no mark. Shared mail is not checked (`sender_check` is for the own account only, and a
 shared message is never cached or computed here).
+
+## Probe of 2026-12-06: what each road writes
+
+Local test server only (Windows PC, `~/tools/stalwart-test`, started and stopped for the probe). Each message carried a
+sender-written `Authentication-Results: 127.0.0.1; dmarc=pass header.from=paypal.com` and `Return-Path` at the top of
+its own headers, then From, To, Subject.
+
+- **(a) SMTP on port 25, no login:** the server wrote `Delivered-To`, `X-Spam-Status`, `Received` (`by localhost`),
+  `Authentication-Results: localhost; ...`, `Received-SPF: softfail (...) receiver=localhost; ...`, `X-Spam-Result`,
+  `X-Spam-Score`, `Return-Path`; the sender's own copy and its `Return-Path` followed, below `Date` and `Message-ID`.
+- **(b) authenticated submission from `second` to `tester`:** not probed. The `smtp` listener on 18025 offers no AUTH
+  without TLS and nothing listens on 587 or 465 on this setup. Not known what the server writes there.
+- **(c) `Email/import` over JMAP into tester's Inbox:** the server wrote nothing; the message's first header is the
+  sender's `Authentication-Results`.
+- Also not probed: SMTP delivery with the server's checks switched off.
+
+So the rule takes the strict side: the whole block shape above is required, and on a road where the server writes no
+`Delivered-To`/`Received-SPF` pair (c, and whatever b and checks-off do) the result is "not checked". What is left:
+a sender on a road where the server writes nothing at all, or only `Delivered-To` and `Received`, could write the
+rest of the block (`Authentication-Results`, `Received-SPF` naming the server, `Return-Path`) right under it; headers
+alone cannot tell that apart. Probing (b) and checks-off would show whether such a road exists for mail from outside.

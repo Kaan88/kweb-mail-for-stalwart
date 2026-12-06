@@ -193,7 +193,7 @@ class Notifier(context: Context) {
         }
         val rest = NoticeRules.rest(notices)
         if (rest > 0) {
-            val open = NotificationIntents.openNotice(context, record, NoticeRules.restTag(record).hashCode(), Notifier.OPEN_SHARED)
+            val open = NotificationIntents.openNotice(context, record, NoticeRules.restTag(record).hashCode(), NoticeRules.restOpens(notices))
             val summary = NotificationCompat.Builder(context, Channels.NOTICES)
                 .setSmallIcon(R.drawable.ic_stat_mail)
                 .setContentTitle(context.resources.getQuantityString(R.plurals.notice_more, rest, rest))

@@ -37,16 +37,33 @@ pub struct Chosen {
 /// The unread mail that arrived after `since` (Unix seconds), at most [`MOST_MAILS`], newest first.
 /// When there is more, the oldest are taken, so that the look-back can move up to the newest sent
 /// ([`next_since`]) and the newer rest is offered by the next run instead of being skipped.
+/// The look-back is a whole second, so the cap never splits one: when mail left out has the same
+/// second as the newest taken, the mails of that second wait for the next run too (or, if they are
+/// all there is, are all taken, a few over the cap).
 /// `inbox` is the Inbox's messages, newest first as the cache gives them.
 pub fn choose(inbox: &[MessageHeader], since: i64) -> Chosen {
-    let all: Vec<&MessageHeader> = inbox.iter().filter(|m| m.is_unread && m.received_at > since).collect();
-    let more = all.len().saturating_sub(MOST_MAILS);
-    Chosen { mails: all.into_iter().skip(more).cloned().collect(), more }
+    let mut all: Vec<&MessageHeader> = inbox.iter().filter(|m| m.is_unread && m.received_at > since).collect();
+    all.sort_by_key(|m| std::cmp::Reverse(m.received_at));
+    let cut = all.len().saturating_sub(MOST_MAILS);
+    if cut == 0 {
+        return Chosen { mails: all.into_iter().cloned().collect(), more: 0 };
+    }
+    let boundary = all[cut].received_at;
+    let split = all[cut - 1].received_at == boundary;
+    let mut start = cut;
+    if split {
+        // Leave the whole boundary second for the next run, unless nothing older would be left to send.
+        let older = all.iter().position(|m| m.received_at < boundary).unwrap_or(all.len());
+        start =
+            if older < all.len() { older } else { all.iter().position(|m| m.received_at == boundary).unwrap_or(cut) };
+    }
+    Chosen { mails: all[start..].iter().map(|m| (*m).clone()).collect(), more: start }
 }
 
-/// Where the next run looks back to after `chosen` was sent: the newest mail sent (never earlier than
-/// `since`). Not the time of the run, so mail the cap left out, or that reached the cache late with an
-/// earlier date, is still newer than it.
+/// Where the next run looks back to after `chosen` was sent: the newest second sent (never earlier
+/// than `since`), not the time of the run. Mail the cap left out is newer than that and comes next
+/// time; mail that reached the cache late comes only if its date is after it, older late mail is not
+/// offered again.
 pub fn next_since(chosen: &Chosen, since: i64) -> i64 {
     chosen.mails.iter().map(|m| m.received_at).max().unwrap_or(since).max(since)
 }
@@ -155,6 +172,20 @@ mod tests {
         let next = choose(&inbox, next_since(&chosen, 100));
         assert_eq!((next.mails.len(), next.more, next.mails[0].id.as_str()), (10, 0, "m0"));
         assert_eq!(next_since(&choose(&inbox, 2_000), 2_000), 2_000);
+
+        // 32 mails; the cap would split the second 600 (two mails): that second waits with the newest.
+        let mut tied: Vec<MessageHeader> = (0..29).map(|i| mail(&format!("o{i}"), "a@x.test", true, 500 - i)).collect();
+        tied.insert(0, mail("t1", "a@x.test", true, 600));
+        tied.insert(0, mail("t2", "a@x.test", true, 600));
+        tied.insert(0, mail("n", "a@x.test", true, 700));
+        let first = choose(&tied, 100);
+        assert_eq!((first.mails.len(), first.more), (29, 3));
+        assert_eq!(next_since(&first, 100), 500);
+        let second = choose(&tied, 500);
+        assert_eq!((second.mails.len(), second.more), (3, 0));
+        // All in one second: all are taken, a few over the cap.
+        let same: Vec<MessageHeader> = (0..33).map(|i| mail(&format!("s{i}"), "a@x.test", true, 900)).collect();
+        assert_eq!((choose(&same, 100).mails.len(), choose(&same, 100).more), (33, 0));
         let mixed = vec![
             mail("read", "a@x.test", false, 500),
             mail("old", "a@x.test", true, 50),

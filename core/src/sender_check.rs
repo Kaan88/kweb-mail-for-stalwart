@@ -6,23 +6,18 @@
 //! writing, and a sender can write `dmarc=pass` as easily as anyone. What was probed on Stalwart
 //! 1.1.0 is in `dev/notes/stalwart-sender-check.md`.
 //!
-//! Which header is the server's: the topmost one whose authserv-id (the first word) is the host
-//! the topmost `Received` header says it was received `by`, with no header of the sender's own
-//! (From, Date, Subject, ...) above it, and with the server's `Return-Path` below it: Stalwart ends
-//! the block it writes on delivery with `Return-Path`, so an `Authentication-Results` under the first
-//! `Return-Path` is the sender's, even at the top of the sender's own headers (mail the server took
-//! in without writing one, such as with its checks off). A message that came from a local account
-//! and was never through the server's checks has none, and is "not checked", not "failed".
+//! Which header is the server's: the first one inside the block Stalwart writes on delivery
+//! (probed): the block starts with `Delivered-To`, holds only the server's own headers
+//! (`Received`, `Authentication-Results`, `Received-SPF`, `X-Spam-*`) and ends on the first
+//! `Return-Path`; its `Received-SPF` names as `receiver` the host its `Received` says it was
+//! received `by`, and the header's authserv-id (first word) is that host too. Anything else is
+//! "not checked", not "failed": mail imported over JMAP gets no block at all, and roads that were
+//! not probed (authenticated submission, checks off) are taken on the safe side.
 
 use crate::model::{Address, MethodResult, SenderCheck, SenderReason, SenderStatus};
 
 /// Headers of the message, in the order they stand, name and raw value.
 pub type Headers = [(String, String)];
-
-/// Names only the sender's mail program writes. One of them above an `Authentication-Results`
-/// header means the header is not in the part the server wrote.
-const SENDER_HEADERS: [&str; 8] =
-    ["from", "to", "subject", "date", "message-id", "mime-version", "content-type", "reply-to"];
 
 /// What one `method=result` entry of the header said.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -121,21 +116,43 @@ fn summary(entries: &[&Entry], counts: impl Fn(&Entry) -> bool) -> MethodResult 
 
 /// The value of the one `Authentication-Results` header the server wrote, or `None`.
 fn trusted_header(headers: &Headers) -> Option<String> {
-    let received = headers.iter().find(|(n, _)| n.eq_ignore_ascii_case("received"))?;
-    let by = received_by(&received.1)?;
-    let (index, (_, value)) =
-        headers.iter().enumerate().find(|(_, (n, _))| n.eq_ignore_ascii_case("authentication-results"))?;
-    if headers[..index].iter().any(|(n, _)| SENDER_HEADERS.iter().any(|s| n.eq_ignore_ascii_case(s))) {
-        return None;
-    }
-    // The server's block ends on its Return-Path: the header must stand above the first one.
+    // The block Stalwart writes on delivery (probed): it starts with Delivered-To, holds only the
+    // server's own headers and ends on the first Return-Path.
     let return_path = headers.iter().position(|(n, _)| n.eq_ignore_ascii_case("return-path"))?;
-    if return_path < index {
+    let block = &headers[..return_path];
+    if !block.first().is_some_and(|(n, _)| n.eq_ignore_ascii_case("delivered-to")) {
         return None;
     }
+    if !block.iter().all(|(n, _)| is_server_header(n)) {
+        return None;
+    }
+    let received = block.iter().find(|(n, _)| n.eq_ignore_ascii_case("received"))?;
+    let by = received_by(&received.1)?;
+    // The SPF check the server made names it as the receiver: written in the same pass as the
+    // Authentication-Results, and missing where the server made no checks.
+    let spf = block.iter().find(|(n, _)| n.eq_ignore_ascii_case("received-spf"))?;
+    if spf_receiver(&spf.1).as_deref() != Some(by.as_str()) {
+        return None;
+    }
+    let (_, value) = block.iter().find(|(n, _)| n.eq_ignore_ascii_case("authentication-results"))?;
     let value = unfold(value);
     let id = value.split(';').next()?.split_whitespace().next()?.trim_end_matches('.').to_lowercase();
     (id == by).then_some(value)
+}
+
+/// A header Stalwart writes into the block it puts above a delivered message.
+fn is_server_header(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    matches!(name.as_str(), "delivered-to" | "received" | "authentication-results" | "received-spf")
+        || name.starts_with("x-spam-")
+}
+
+/// The `receiver=` of a `Received-SPF` header, lower case.
+fn spf_receiver(value: &str) -> Option<String> {
+    let text = strip_comments(value);
+    text.split([';', ' ', '\t'])
+        .find_map(|w| w.trim().strip_prefix("receiver="))
+        .map(|h| h.trim_end_matches('.').to_lowercase())
 }
 
 /// The host a `Received` header says the message was received by, lower case.
@@ -227,12 +244,31 @@ mod tests {
     /// As Stalwart 1.1.0 wrote it for mail that failed everything (probed, `dev/notes/stalwart-sender-check.md`).
     const STALWART_FAIL: &str = " localhost;\r\n\tspf=none (localhost: no SPF records found for postmaster@mail.example.org) smtp.helo=mail.example.org;\r\n\tspf=fail (localhost: domain of someone@example.org does not designate 127.0.0.1 as permitted sender) smtp.mailfrom=someone@example.org;\r\n\tiprev=pass policy.iprev=127.0.0.1;\r\n\tdmarc=fail (policy not aligned) header.from=example.org policy.dmarc=reject";
 
+    const SPF: &str = " fail (localhost: domain of someone@example.org does not designate 127.0.0.1 as permitted sender)\r\n\treceiver=localhost; client-ip=127.0.0.1; envelope-from=\"someone@example.org\"; helo=mail.example.org;";
+
+    /// The block as Stalwart writes it, around any receiving host and header.
+    fn block(by: &str, ar: &str) -> Vec<(String, String)> {
+        h(&[
+            ("Delivered-To", " tester@kweb.test"),
+            ("X-Spam-Status", " No"),
+            (
+                "Received",
+                &format!(" from a.example (a.example [1.2.3.4])\r\n\tby {by} (Stalwart SMTP) with ESMTP id 1"),
+            ),
+            ("Authentication-Results", ar),
+            ("Received-SPF", &format!(" pass ({by}: ok) receiver={by}; client-ip=1.2.3.4;")),
+            ("X-Spam-Score", " 0"),
+            ("Return-Path", " <bounce@example.com>"),
+            ("From", " news@example.com"),
+        ])
+    }
+
     fn stalwart(value: &str) -> Vec<(String, String)> {
         h(&[
             ("Delivered-To", " tester@kweb.test"),
             ("Received", STALWART_RECEIVED),
             ("Authentication-Results", value),
-            ("Received-SPF", " fail (x)"),
+            ("Received-SPF", SPF),
             ("Return-Path", " <someone@example.org>"),
             ("Date", " Mon, 16 Nov 2026 14:25:54 +0000"),
             ("From", " someone@example.org"),
@@ -305,6 +341,34 @@ mod tests {
     }
 
     #[test]
+    fn only_a_block_that_starts_with_delivered_to_and_has_the_servers_spf_line_is_believed() {
+        let forged = " localhost; dmarc=pass header.from=paypal.com";
+        // Probed (JMAP import): the server writes nothing, the sender's own lines are all there is.
+        let headers =
+            h(&[("Authentication-Results", forged), ("Return-Path", " <a@paypal.com>"), ("From", " a@paypal.com")]);
+        assert_eq!(evaluate(&headers, &from("a@paypal.com")).status, SenderStatus::NotChecked);
+        // The server wrote Delivered-To and Received only (no checks): the sender's copy and Return-Path
+        // right under them make no block, as no SPF line names the server.
+        let headers = h(&[
+            ("Delivered-To", " tester@kweb.test"),
+            ("Received", STALWART_RECEIVED),
+            ("Authentication-Results", forged),
+            ("Return-Path", " <a@paypal.com>"),
+            ("From", " a@paypal.com"),
+        ]);
+        assert_eq!(evaluate(&headers, &from("a@paypal.com")).status, SenderStatus::NotChecked);
+        // An SPF line for another receiver, or a header of another kind inside the block, is not the server's.
+        let mut other = stalwart(" localhost; dmarc=pass header.from=example.org");
+        other[3].1 = " pass receiver=mx.evil.example;".into();
+        assert_eq!(evaluate(&other, &from("someone@example.org")).status, SenderStatus::NotChecked);
+        let mut odd = stalwart(" localhost; dmarc=pass header.from=example.org");
+        odd.insert(2, ("X-Mailer".into(), " x".into()));
+        assert_eq!(evaluate(&odd, &from("someone@example.org")).status, SenderStatus::NotChecked);
+        let good = stalwart(" localhost; dmarc=pass header.from=example.org");
+        assert_eq!(evaluate(&good, &from("someone@example.org")).status, SenderStatus::Verified);
+    }
+
+    #[test]
     fn gmail_form() {
         let ar = " mx.google.com;\r\n       dkim=pass header.i=@example.com header.s=sel header.b=abc123;\r\n       spf=pass (google.com: domain of bounce@example.com designates 1.2.3.4 as permitted sender) smtp.mailfrom=bounce@example.com;\r\n       dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=example.com";
         // Gmail's own first Received names an internal host, not the authserv-id.
@@ -314,16 +378,8 @@ mod tests {
             ("Return-Path", " <bounce@example.com>"),
         ]);
         assert_eq!(evaluate(&headers, &from("news@example.com")).status, SenderStatus::NotChecked);
-        // The same header as our server's (its name is the receiving host).
-        let headers = h(&[
-            (
-                "Received",
-                " from mail.example.com by mx.google.com with ESMTPS id x;\r\n Mon, 16 Nov 2026 01:00:00 -0800",
-            ),
-            ("Authentication-Results", ar),
-            ("Return-Path", " <bounce@example.com>"),
-        ]);
-        let c = evaluate(&headers, &from("news@Example.com"));
+        // The same header in the server's block (its name is the receiving host).
+        let c = evaluate(&block("mx.google.com", ar), &from("news@Example.com"));
         assert_eq!((c.status, c.reason), (SenderStatus::Verified, SenderReason::DmarcPass));
         assert_eq!((c.dkim, c.spf, c.signed_by.as_str()), (MethodResult::Pass, MethodResult::Pass, "example.com"));
     }
@@ -342,11 +398,7 @@ mod tests {
         let methods: Vec<&str> = entries.iter().map(|e| e.method.as_str()).collect();
         assert_eq!(methods, ["spf", "dkim", "dmarc", "compauth"]);
         assert_eq!(entries[1].prop("header.d"), Some("contoso.com"));
-        let headers = h(&[
-            ("Received", " from a by mx.local with SMTP"),
-            ("Authentication-Results", &format!(" mx.local; {ar}")),
-            ("Return-Path", " <x@contoso.com>"),
-        ]);
+        let headers = block("mx.local", &format!(" mx.local; {ar}"));
         assert_eq!(evaluate(&headers, &from("x@contoso.com")).status, SenderStatus::Verified);
     }
 

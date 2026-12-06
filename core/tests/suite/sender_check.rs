@@ -34,6 +34,8 @@ impl Rig {
     }
 }
 
+const SPF: &str = " pass (localhost: ok) receiver=localhost; client-ip=127.0.0.1;";
+
 const RECEIVED: &str = " from mail.example.org (relay [127.0.0.1])\r\n\tby localhost (Stalwart SMTP) with ESMTP id 1;\r\n\tMon, 16 Nov 2026 14:26:01 +0000";
 
 #[test]
@@ -43,11 +45,14 @@ fn the_servers_own_results_give_the_status_and_a_forged_copy_is_ignored() {
     rig.server.set_raw_headers(
         "e1",
         &[
+            ("Delivered-To", " tester@kweb.test"),
             ("Received", RECEIVED),
             (
                 "Authentication-Results",
                 " localhost;\r\n\tdkim=pass header.d=example.org;\r\n\tdmarc=pass header.from=example.org",
             ),
+            ("Received-SPF", SPF),
+            ("Return-Path", " <a@example.org>"),
             ("From", " x"),
         ],
     );
@@ -62,7 +67,14 @@ fn the_servers_own_results_give_the_status_and_a_forged_copy_is_ignored() {
     // A header written by the sender, with the right name, below the sender's From: not believed.
     rig.server.set_raw_headers(
         "e1",
-        &[("Received", RECEIVED), ("From", " x"), ("Authentication-Results", " localhost; dmarc=pass")],
+        &[
+            ("Delivered-To", " tester@kweb.test"),
+            ("Received", RECEIVED),
+            ("Received-SPF", SPF),
+            ("Return-Path", " <a@example.org>"),
+            ("From", " x"),
+            ("Authentication-Results", " localhost; dmarc=pass"),
+        ],
     );
     let check = rig.core.sender_check("e1".into()).unwrap();
     assert_eq!((check.status, check.reason), (SenderStatus::NotChecked, SenderReason::NotFromThisServer));
@@ -74,7 +86,17 @@ fn a_dmarc_fail_is_failed_and_a_pass_is_verified() {
     let rig = Rig::new();
     let set = |result: &str| {
         let value = format!(" localhost;\r\n\tspf=pass smtp.mailfrom=bounce@other.example;\r\n\tdmarc={result}");
-        rig.server.set_raw_headers("e1", &[("Received", RECEIVED), ("Authentication-Results", &value), ("From", " x")]);
+        rig.server.set_raw_headers(
+            "e1",
+            &[
+                ("Delivered-To", " tester@kweb.test"),
+                ("Received", RECEIVED),
+                ("Authentication-Results", &value),
+                ("Received-SPF", SPF),
+                ("Return-Path", " <bounce@other.example>"),
+                ("From", " x"),
+            ],
+        );
         rig.core.sender_check("e1".into()).unwrap()
     };
     let failed = set("fail (policy not aligned) policy.dmarc=reject");
