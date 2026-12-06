@@ -84,6 +84,9 @@ fn keep(c: char, prev: Option<char>, next: Option<char>) -> bool {
 /// A list preview as plain text: padding characters gone, Markdown links shown as their text
 /// (images gone), XML namespace declarations and Office tags gone, white space made single.
 pub fn clean_preview(raw: &str) -> String {
+    if is_clean(raw) {
+        return raw.to_string();
+    }
     let chars: Vec<char> = raw.chars().filter(|c| !is_invisible(*c)).collect();
     let mut out = String::new();
     let mut i = 0;
@@ -107,12 +110,40 @@ pub fn clean_preview(raw: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Whether `raw` is already what [`clean_preview`] would make of it: nothing that could start a link or
+/// a tag, no padding characters, only single spaces inside. The usual preview, and the cheap way out.
+fn is_clean(raw: &str) -> bool {
+    if raw.contains("xmlns") || raw.starts_with(' ') || raw.ends_with(' ') {
+        return false;
+    }
+    let mut last_space = false;
+    for c in raw.chars() {
+        let space = c == ' ';
+        if (space && last_space)
+            || (c.is_whitespace() && !space)
+            || c == '['
+            || c == '<'
+            || is_invisible(c)
+            || is_joiner(c)
+        {
+            return false;
+        }
+        last_space = space;
+    }
+    true
+}
+
 /// Whether a link target looks like one: a web address, `mailto:`, a path or an anchor.
 fn url_like(target: &str) -> bool {
     let t = target.to_ascii_lowercase();
     t.starts_with("http://")
         || t.starts_with("https://")
         || t.starts_with("mailto:")
+        || t.starts_with("tel:")
+        || t.starts_with("ftp://")
+        || t.starts_with("cid:")
+        || t.starts_with("data:")
+        || t.starts_with("www.")
         || t.starts_with('/')
         || t.starts_with('#')
 }
@@ -146,7 +177,7 @@ fn markdown_link(rest: &[char]) -> Option<(String, usize)> {
     }
     let end = rest.iter().skip(close + 2).position(|c| *c == ')')? + close + 2;
     let target: String = rest[close + 2..end].iter().collect();
-    if target.contains(char::is_whitespace) || !url_like(&target) {
+    if target.contains(char::is_whitespace) || (!image && !url_like(&target)) {
         return None;
     }
     let text: String = rest[start + 1..close].iter().collect();
@@ -155,8 +186,9 @@ fn markdown_link(rest: &[char]) -> Option<(String, usize)> {
 
 /// `xmlns:o="urn:..."` (also `xmlns="..."`) at the start: the characters used.
 fn namespace_declaration(rest: &[char]) -> Option<usize> {
-    let head: String = rest.iter().take(6).collect();
-    if head != "xmlns:" && head != "xmlns=" {
+    let head = rest.get(..6)?;
+    let word = ['x', 'm', 'l', 'n', 's'];
+    if head[..5] != word || (head[5] != ':' && head[5] != '=') {
         return None;
     }
     let eq = rest.iter().position(|c| *c == '=')?;
@@ -195,7 +227,8 @@ fn prefixed_tag(rest: &[char]) -> Option<usize> {
         '/' if rest.get(i + 1) == Some(&'>') => Some(i + 2),
         c if c.is_whitespace() => {
             let end = rest.iter().take(200).position(|c| *c == '>')?;
-            (end > i).then_some(end + 1)
+            let inside = rest.get(i..end)?;
+            (inside.contains(&'=') && !inside.contains(&'<')).then_some(end + 1)
         }
         _ => None,
     }
@@ -311,6 +344,23 @@ mod tests {
         assert_eq!(clean_preview("\u{200c} \u{200c} \u{200d}Hello\u{200c}\u{200c} \u{200c}"), "Hello");
         assert_eq!(marked(persian, false).text, persian);
         assert_eq!(marked("a&#8203;b&shy;c &#x200c; d", false).text, "abc  d");
+    }
+
+    #[test]
+    fn the_usual_preview_is_returned_as_it_is_and_odd_ones_are_not() {
+        assert!(is_clean("Hello, this is fine: 1 > 0."));
+        assert!(!is_clean("two  spaces"));
+        assert!(!is_clean("tab	here"));
+        assert!(!is_clean(" lead"));
+        assert_eq!(
+            clean_preview(
+                "a  b
+c"
+            ),
+            "a b c"
+        );
+        assert_eq!(clean_preview("See [pic](cid:abc) and ![x](cid:y) and [t](tel:+15551234)"), "See pic and and t");
+        assert_eq!(clean_preview("a <w:foo bar> b <o:p x=\"1\">c</o:p>"), "a <w:foo bar> b c");
     }
 
     #[test]

@@ -739,7 +739,7 @@ private fun TopBar(
     // When the title does not fit beside the buttons (large text, a narrow screen) it takes a line of its own.
     val widthDp = LocalConfiguration.current.screenWidthDp
     val textScale = LocalDensity.current.fontScale
-    var stacked by remember(title, widthDp, textScale) { mutableStateOf(false) }
+    var stacked by remember(title, widthDp, textScale, canAssist, onDraftReply != null) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).statusBarsPadding()) {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),

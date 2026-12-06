@@ -61,7 +61,12 @@ pub(super) fn to_header(e: &Email<Get>) -> Option<MessageHeader> {
         from_email: sender.map(|a| a.email().to_string()).unwrap_or_default(),
         to: addresses(e.to()),
         subject: e.subject().unwrap_or_default().to_string(),
-        preview: crate::snippets::clean_preview(e.preview().unwrap_or_default()).chars().take(PREVIEW_CHARS).collect(),
+        preview: crate::snippets::clean_preview(
+            &crate::snippets::clean_preview(e.preview().unwrap_or_default())
+                .chars()
+                .take(PREVIEW_CHARS)
+                .collect::<String>(),
+        ),
         received_at: e.received_at().unwrap_or(0),
         is_unread: !keywords.contains(&"$seen"),
         is_flagged: keywords.contains(&"$flagged"),
