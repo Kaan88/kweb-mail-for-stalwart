@@ -205,6 +205,7 @@ impl Store {
                     }
                     (0, None) => {
                         c.execute("DELETE FROM messages WHERE account_id = ?1 AND id = ?2", [account_id, id])?;
+                        super::bookkeeping::handled_left_cache(c, account_id, id)?;
                     }
                     _ => {}
                 }

@@ -759,3 +759,62 @@ async fn mail_keeps_working_around_reminders() {
     r.never_needed_sign_in();
     handle.stop().await;
 }
+
+// ---- marked unread again --------------------------------------------------------------
+
+fn posted_in(plan: &Plan) -> Vec<String> {
+    plan.post.iter().map(|n| n.message_id.clone()).collect()
+}
+
+/// A mail that was read and is marked unread again (here or elsewhere) is not announced again:
+/// it is not new, and its notification would carry its old time. New mail still is, also after a
+/// full fetch, and nothing old comes back.
+#[tokio::test]
+async fn a_mail_marked_unread_after_it_was_read_or_swiped_is_not_announced_again() {
+    let r = rig(fast()).await;
+    push::check_once(&r.deps, OnScreen::Unknown).await.unwrap();
+    let read = r.deliver("read, then unread");
+    let swiped = r.deliver("swiped, then read and unread");
+    let first = push::check_once(&r.deps, OnScreen::Unknown).await.unwrap();
+    let mut ids = posted_in(&first);
+    ids.sort();
+    let mut expected = vec![read.clone(), swiped.clone()];
+    expected.sort();
+    assert_eq!(ids, expected);
+
+    notify::swiped(&r.deps.store, &r.deps.account.id, &swiped).unwrap();
+    r.server.mark_read(&read);
+    r.server.mark_read(&swiped);
+    let cancel = push::check_once(&r.deps, OnScreen::Unknown).await.unwrap();
+    assert_eq!(cancel.cancel.iter().map(|c| c.message_id.clone()).collect::<Vec<_>>(), std::slice::from_ref(&read));
+
+    r.server.mark_unread(&read);
+    r.server.mark_unread(&swiped);
+    let after = push::check_once(&r.deps, OnScreen::Unknown).await.unwrap();
+    assert!(after.post.is_empty(), "{:?}", posted_in(&after));
+
+    // A new mail still notifies, with sound.
+    let new = r.deliver("genuinely new");
+    let plan = push::check_once(&r.deps, OnScreen::Unknown).await.unwrap();
+    assert_eq!(posted_in(&plan), std::slice::from_ref(&new));
+    assert!(!plan.post[0].silent);
+
+    // A full fetch (the server forgot its changes) and a restart bring nothing old back.
+    r.server.forget_changes_before_now();
+    let resync = push::check_once(&r.deps, OnScreen::Cleared).await.unwrap();
+    assert_eq!(posted_in(&resync), std::slice::from_ref(&new));
+    assert!(resync.post[0].silent);
+}
+
+/// A mail read before it was ever announced (on another device, while this one was offline) is
+/// not announced when it is marked unread.
+#[tokio::test]
+async fn a_mail_read_before_it_was_announced_and_marked_unread_is_not_announced() {
+    let r = rig(fast()).await;
+    push::check_once(&r.deps, OnScreen::Unknown).await.unwrap();
+    let id = r.deliver("read on the desktop");
+    r.server.mark_read(&id);
+    assert!(push::check_once(&r.deps, OnScreen::Unknown).await.unwrap().is_empty());
+    r.server.mark_unread(&id);
+    assert!(push::check_once(&r.deps, OnScreen::Unknown).await.unwrap().is_empty());
+}

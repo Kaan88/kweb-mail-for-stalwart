@@ -343,6 +343,13 @@ pub(super) const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE messages ADD COLUMN encrypted INTEGER;
     ",
+    // 18: `notifications_dismissed` now holds every mail whose notification is handled: swiped away,
+    // or the mail was read (here, elsewhere, or from the notification). Marking such a mail unread
+    // again does not bring its notification back. `handled_at` says when, so rows of mail that left
+    // the cache can be dropped after a while; rows from before this have 0.
+    "
+    ALTER TABLE notifications_dismissed ADD COLUMN handled_at INTEGER NOT NULL DEFAULT 0;
+    ",
 ];
 
 /// Runs the migrations the database has not seen yet, each in its own transaction.

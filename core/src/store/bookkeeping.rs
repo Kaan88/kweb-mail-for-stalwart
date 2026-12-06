@@ -208,16 +208,31 @@ impl Store {
 
     /// The user swiped the notification away: never post it again, and it is no longer shown.
     pub fn dismissed_add(&self, account_id: &str, message_id: &str) -> Result<()> {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
         self.write(|c| {
             c.execute(
-                "INSERT OR IGNORE INTO notifications_dismissed (account_id, message_id) VALUES (?1, ?2)",
-                [account_id, message_id],
+                "INSERT OR IGNORE INTO notifications_dismissed (account_id, message_id, handled_at) VALUES (?1, ?2, ?3)",
+                rusqlite::params![account_id, message_id, now],
             )?;
             c.execute(
                 "DELETE FROM notifications_shown WHERE account_id = ?1 AND message_id = ?2",
                 [account_id, message_id],
             )?;
             Ok(())
+        })
+    }
+
+    /// Records as handled every cached mail that is read and arrived at or after `since` (the
+    /// sign-in): the user has seen it, so marking it unread later does not notify again.
+    /// Returns how many rows were added.
+    pub fn handled_record_read(&self, account_id: &str, since: i64, now: i64) -> Result<usize> {
+        self.write(|c| {
+            Ok(c.execute(
+                "INSERT OR IGNORE INTO notifications_dismissed (account_id, message_id, handled_at)
+                 SELECT m.account_id, m.id, ?3 FROM messages m
+                 WHERE m.account_id = ?1 AND m.is_unread = 0 AND m.received_at >= ?2",
+                rusqlite::params![account_id, since, now],
+            )?)
         })
     }
 
@@ -231,18 +246,31 @@ impl Store {
         })
     }
 
-    /// Drops dismissed rows whose message is gone or no longer unread: they can never
-    /// matter again (a message turned unread again is a fresh reason to notify).
-    /// Returns how many rows were removed.
-    pub fn prune_dismissed(&self, account_id: &str) -> Result<usize> {
+    /// Drops handled rows whose message is not cached and left the cache more than
+    /// [`HANDLED_KEEP`] seconds ago (every deletion from the cache sets `handled_at` to its time). A row is kept as long as its message is cached, read or not (a read mail
+    /// may be marked unread again); the grace period covers a message that is briefly gone, as in
+    /// a window change. Returns how many rows were removed.
+    pub fn prune_dismissed(&self, account_id: &str, now: i64) -> Result<usize> {
         self.write(|c| {
             Ok(c.execute(
-                "DELETE FROM notifications_dismissed WHERE account_id = ?1 AND NOT EXISTS (
+                "DELETE FROM notifications_dismissed WHERE account_id = ?1 AND handled_at < ?2 AND NOT EXISTS (
                      SELECT 1 FROM messages m
                      WHERE m.account_id = notifications_dismissed.account_id
-                       AND m.id = notifications_dismissed.message_id AND m.is_unread = 1)",
-                [account_id],
+                       AND m.id = notifications_dismissed.message_id)",
+                rusqlite::params![account_id, now - HANDLED_KEEP],
             )?)
         })
     }
 }
+
+/// A message left the cache: its handled row (if any) starts its [`HANDLED_KEEP`] from now, so the
+/// keep counts from when the mail left the cache, not from when it was handled.
+pub(super) fn handled_left_cache(c: &rusqlite::Connection, account_id: &str, message_id: &str) -> Result<()> {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    c.prepare_cached("UPDATE notifications_dismissed SET handled_at = ?3 WHERE account_id = ?1 AND message_id = ?2")?
+        .execute(rusqlite::params![account_id, message_id, now])?;
+    Ok(())
+}
+
+/// How long a handled row outlives its message in the cache: 30 days.
+pub const HANDLED_KEEP: i64 = 30 * 24 * 3600;
