@@ -588,6 +588,10 @@ fun ThreadScreen(
                     listState.interactionSource.interactions.collect { if (it is DragInteraction.Start) touched = true }
                 }
                 val started = android.os.SystemClock.elapsedRealtime()
+                var lastIndex = -1
+                var lastOffset = -1
+                var lastTotal = -1
+                var lastSize = -1
                 try {
                     while (!touched && android.os.SystemClock.elapsedRealtime() - started <= ThreadRules.SCROLL_FOLLOW_MS) {
                         withFrameMillis { }
@@ -596,7 +600,18 @@ fun ThreadScreen(
                         if (total <= 1) continue
                         val target = place[0].coerceAtMost(total - 1)
                         if (listState.firstVisibleItemIndex != target || listState.firstVisibleItemScrollOffset != place[1]) {
-                            listState.scrollToItem(target, place[1])
+                            val atIndex = listState.firstVisibleItemIndex
+                            val atOffset = listState.firstVisibleItemScrollOffset
+                            // A call that left the list where it was (the item is not tall enough yet) is not repeated
+                            // until something changes: the item count, the position or the item's height.
+                            val size = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == atIndex }?.size ?: 0
+                            if (atIndex != lastIndex || atOffset != lastOffset || total != lastTotal || size != lastSize) {
+                                listState.scrollToItem(target, place[1])
+                                lastIndex = listState.firstVisibleItemIndex
+                                lastOffset = listState.firstVisibleItemScrollOffset
+                                lastTotal = total
+                                lastSize = size
+                            }
                         }
                         if (target == place[0] && listState.firstVisibleItemIndex == target && listState.firstVisibleItemScrollOffset >= place[1]) break
                     }

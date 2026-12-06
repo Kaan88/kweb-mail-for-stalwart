@@ -267,45 +267,43 @@ class ChatViewModel(app: Application, private val session: AccountSession) : And
         }
     }
 
-    /** Chats taken out of the list and waiting for the end of their Undo; their fallback timers. */
-    private val pendingDeletes = HashMap<String, kotlinx.coroutines.Job>()
+    /** Chats taken out of the list and waiting for the end of their Undo (until the snackbar answers or the view model is cleared). */
+    private val pendingDeletes = HashSet<String>()
 
     /** The pending ones that were the chat on screen (a new chat was begun at once; Undo opens it again). */
     private val pendingWasCurrent = HashSet<String>()
 
     /**
      * Takes one earlier chat out of the list at once; the screen's snackbar then calls [commitDelete] (it ended) or
-     * [undoDeleteEarlier] (Undo). A timer ends it too, in case the snackbar went away with its screen, and clearing the view
+     * [undoDeleteEarlier] (Undo). Clearing the view
      * model deletes what is still pending. The chat on screen is replaced by a new one at once. Returns false when the chat is
      * already pending (a second tap), so no second snackbar is shown.
      */
     fun deleteEarlier(id: String): Boolean {
-        if (pendingDeletes.containsKey(id)) return false
+        if (id in pendingDeletes) return false
         historyFlow.update { list -> list?.filterNot { it.id == id } }
         if (id == chatId) {
             pendingWasCurrent += id
             restart(restarted = false)
         }
-        pendingDeletes[id] = viewModelScope.launch {
-            kotlinx.coroutines.delay(FALLBACK_MILLIS)
-            commitDelete(id)
-        }
+        pendingDeletes += id
         return true
     }
 
     /** The snackbar ended without Undo: the chat is deleted for good. */
     fun commitDelete(id: String) {
-        val timer = pendingDeletes.remove(id) ?: return
-        timer.cancel()
+        if (id !in pendingDeletes) return
         pendingWasCurrent -= id
         val core = session.core
         deleteScope.launch {
             try {
                 core.aiChatDelete(id)
+                pendingDeletes -= id
                 promptsFlow.value = null
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                pendingDeletes -= id
                 Log.w(Background.TAG, "deleting an earlier chat failed: ${e.javaClass.simpleName}")
                 stateFlow.update { it.copy(notice = UiMessage.Res(R.string.chat_earlier_delete_failed)) }
                 loadHistory()
@@ -315,7 +313,7 @@ class ChatViewModel(app: Application, private val session: AccountSession) : And
 
     /** The Undo of [deleteEarlier]: the chat stays, and is opened again when it was the one on screen. */
     fun undoDeleteEarlier(id: String) {
-        pendingDeletes.remove(id)?.cancel() ?: return
+        if (!pendingDeletes.remove(id)) return
         loadHistory()
         if (pendingWasCurrent.remove(id)) openEarlier(id)
     }
@@ -526,8 +524,8 @@ class ChatViewModel(app: Application, private val session: AccountSession) : And
     override fun onCleared() {
         // Deletes still waiting for their Undo are made now: the screen is gone, so no Undo can come.
         val core = session.core
-        for (id in pendingDeletes.keys.toList()) {
-            pendingDeletes.remove(id)?.cancel()
+        for (id in pendingDeletes.toList()) {
+            pendingDeletes -= id
             deleteScope.launch { runCatching { core.aiChatDelete(id) } }
         }
         // The screen is gone for good: a request still out must not keep the core's one slot, and the conversation
@@ -646,8 +644,6 @@ class ChatViewModel(app: Application, private val session: AccountSession) : And
     }
 
     private companion object {
-        const val FALLBACK_MILLIS = 12_000L
-
         /** Outlives the view model, so a delete that was asked for is made even when the screen is gone. */
         private val deleteScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
         fun newChatId(): String = UUID.randomUUID().toString()

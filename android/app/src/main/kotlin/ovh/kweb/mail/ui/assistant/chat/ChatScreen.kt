@@ -214,11 +214,17 @@ fun ChatScreen(
                 if (vm.deleteEarlier(id)) {
                     undoScope.launch {
                         snackbarHost.currentSnackbarData?.dismiss()
-                        val result = snackbarHost.showSnackbar(
-                            message = deletedText,
-                            actionLabel = undoText,
-                            duration = androidx.compose.material3.SnackbarDuration.Short,
-                        )
+                        val result = try {
+                            snackbarHost.showSnackbar(
+                                message = deletedText,
+                                actionLabel = undoText,
+                                duration = androidx.compose.material3.SnackbarDuration.Short,
+                            )
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            // The snackbar can no longer answer (the screen left): the delete is made now.
+                            vm.commitDelete(id)
+                            throw e
+                        }
                         // The snackbar's own end decides (also when TalkBack keeps it longer).
                         if (result == androidx.compose.material3.SnackbarResult.ActionPerformed) vm.undoDeleteEarlier(id) else vm.commitDelete(id)
                     }

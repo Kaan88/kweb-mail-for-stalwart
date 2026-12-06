@@ -988,7 +988,7 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
             val id = draftId
             val core = acct.core
             val gate = lock
-            lastSaveScope.launch { runCatching { gate.withLock { core.discardDraft(id) } } }
+            lastSaveScope.launch { runCatching { gate.withLock { withContext(Dispatchers.IO) { core.discardDraft(id) } } } }
         } else if (s.ready && !done && (!s.sending || leaving)) {
             commitAll()
             val draft = assemble()
