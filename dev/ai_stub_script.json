@@ -5,7 +5,7 @@
    {
     "name": "search_mail",
     "arguments": {
-     "query": "Long",
+     "query": "Long weekly report",
      "limit": 1
     }
    }
@@ -44,7 +44,7 @@
    {
     "name": "search_mail",
     "arguments": {
-     "query": "Long",
+     "query": "Long weekly report",
      "limit": 1
     }
    }
@@ -66,7 +66,7 @@
    {
     "name": "find_contacts",
     "arguments": {
-     "query": "long@example.org"
+     "query": "Report"
     }
    }
   ],
@@ -86,7 +86,7 @@
    {
     "name": "find_contacts",
     "arguments": {
-     "query": "long@example.org"
+     "query": "Report"
     }
    }
   ],
