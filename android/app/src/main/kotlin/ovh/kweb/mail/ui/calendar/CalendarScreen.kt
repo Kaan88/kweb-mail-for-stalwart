@@ -153,6 +153,24 @@ fun CalendarScreen(
             onService = onService,
         )
     }
+    var jumpOpen by rememberSaveable { mutableStateOf(false) }
+    val datesWithEntries = remember(state.entries, state.zone, state.window) {
+        JumpRules.datesWithEntries(state.entries, state.zone, state.window.from, state.window.to)
+    }
+    if (jumpOpen && !tasksMode) {
+        JumpDialog(
+            selected = state.selected,
+            today = state.today,
+            locale = locale,
+            known = datesWithEntries,
+            load = vm::datesWithEntries,
+            onPick = {
+                jumpOpen = false
+                vm.select(it)
+            },
+            onDismiss = { jumpOpen = false },
+        )
+    }
     val sparkle: ovh.kweb.mail.ui.attention.SparkleRunViewModel = viewModel()
     ovh.kweb.mail.ui.attention.SparkleEvents(sparkle, attention, snackbar, onOpenDraft = attentionNav.openCompose)
     LaunchedEffect(vm) {
@@ -174,6 +192,7 @@ fun CalendarScreen(
                     title = if (tasksMode) stringResource(R.string.cal_tasks_title) else WeekRules.title(state.selected, locale),
                     todaySelected = state.selected == state.today,
                     onToday = vm::goToToday,
+                    onTitle = { jumpOpen = true },
                     showToday = !tasksMode,
                     sparks = findings.size,
                     onSpark = {
@@ -187,6 +206,7 @@ fun CalendarScreen(
                         selected = state.selected,
                         today = state.today,
                         locale = locale,
+                        withEntries = datesWithEntries,
                         onSelect = vm::select,
                         onWeek = vm::moveWeek,
                     )
@@ -314,14 +334,17 @@ private fun androidx.compose.foundation.lazy.LazyItemScope.Centered(content: @Co
 }
 
 @Composable
-private fun TitleRow(title: String, todaySelected: Boolean, onToday: () -> Unit, showToday: Boolean, sparks: Int, onSpark: () -> Unit) {
+private fun TitleRow(title: String, todaySelected: Boolean, onToday: () -> Unit, onTitle: () -> Unit, showToday: Boolean, sparks: Int, onSpark: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().padding(start = 24.dp, end = 4.dp, top = 8.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
             title,
-            modifier = Modifier.weight(1f).semantics { heading() },
+            modifier = Modifier
+                .weight(1f)
+                .then(if (showToday) Modifier.clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClickLabel = stringResource(R.string.cal_jump_open), onClick = onTitle) else Modifier)
+                .semantics { heading() },
             style = if (sparks > 0) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall,
             maxLines = 1,
             overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
@@ -352,7 +375,7 @@ private fun ModeChips(mode: CalendarMode, onMode: (CalendarMode) -> Unit) {
 
 /** The seven days of the selected week. A swipe or the arrows change the week; today is the filled circle when it is selected, a ring otherwise. */
 @Composable
-private fun WeekStrip(selected: LocalDate, today: LocalDate, locale: Locale, onSelect: (LocalDate) -> Unit, onWeek: (Int) -> Unit) {
+private fun WeekStrip(selected: LocalDate, today: LocalDate, locale: Locale, withEntries: Set<LocalDate>, onSelect: (LocalDate) -> Unit, onWeek: (Int) -> Unit) {
     val first = remember(locale) { WeekRules.firstDayOfWeek(locale) }
     val days = WeekRules.days(selected, first)
     val threshold = with(LocalDensity.current) { 48.dp.toPx() }
@@ -375,15 +398,16 @@ private fun WeekStrip(selected: LocalDate, today: LocalDate, locale: Locale, onS
             },
     ) {
         for (day in days) {
-            DayCell(day, isSelected = day == selected, isToday = day == today, locale = locale, onClick = { onSelect(day) }, modifier = Modifier.weight(1f))
+            DayCell(day, isSelected = day == selected, isToday = day == today, hasEntries = day in withEntries, locale = locale, onClick = { onSelect(day) }, modifier = Modifier.weight(1f))
         }
     }
 }
 
 @Composable
-private fun DayCell(day: LocalDate, isSelected: Boolean, isToday: Boolean, locale: Locale, onClick: () -> Unit, modifier: Modifier) {
+private fun DayCell(day: LocalDate, isSelected: Boolean, isToday: Boolean, hasEntries: Boolean, locale: Locale, onClick: () -> Unit, modifier: Modifier) {
     val colors = MaterialTheme.colorScheme
-    val description = remember(day, locale) { "${WeekRules.fullName(day.dayOfWeek, locale)} ${day.dayOfMonth}" }
+    val name = remember(day, locale) { "${WeekRules.fullName(day.dayOfWeek, locale)} ${day.dayOfMonth}" }
+    val description = if (hasEntries) stringResource(R.string.cal_day_has_entries, name) else name
     Column(
         modifier.clickable(role = Role.Button, onClick = onClick).semantics(mergeDescendants = true) { contentDescription = description },
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -405,7 +429,14 @@ private fun DayCell(day: LocalDate, isSelected: Boolean, isToday: Boolean, local
                 style = MaterialTheme.typography.bodyMedium,
             )
         }
+        EntryDot(hasEntries)
     }
+}
+
+/** The small dot under a day that has entries; the space stays when it has none, so the strip does not jump. */
+@Composable
+internal fun EntryDot(visible: Boolean) {
+    Box(Modifier.size(5.dp).then(if (visible) Modifier.clip(CircleShape).background(MaterialTheme.colorScheme.primary) else Modifier))
 }
 
 @Composable
