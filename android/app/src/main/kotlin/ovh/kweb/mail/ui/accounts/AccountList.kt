@@ -16,6 +16,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.background
@@ -248,6 +249,8 @@ fun SwipeableAvatar(ui: AccountsUi, onOpen: () -> Unit, modifier: Modifier = Mod
     val scope = rememberCoroutineScope()
     val nextLabel = stringResource(R.string.accounts_next)
     val previousLabel = stringResource(R.string.accounts_previous)
+    val description = active?.label?.takeIf { it.isNotBlank() }?.let { stringResource(R.string.accounts_avatar_description, it) }
+        ?: stringResource(R.string.accounts_title)
 
     fun back() {
         scope.launch { pull.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy)) }
@@ -295,6 +298,7 @@ fun SwipeableAvatar(ui: AccountsUi, onOpen: () -> Unit, modifier: Modifier = Mod
             }
             .clickable(onClickLabel = stringResource(R.string.accounts_open_switcher), onClick = onOpen)
             .semantics {
+                contentDescription = description
                 if (rows.size > 1) {
                     customActions = listOf(
                         CustomAccessibilityAction(nextLabel) { go(AvatarSwipe.NEXT) },

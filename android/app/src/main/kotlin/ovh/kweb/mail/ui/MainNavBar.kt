@@ -16,7 +16,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import ovh.kweb.mail.R
 
 /** One entry of the bottom bar: the root screen it leads to. */
@@ -65,7 +67,16 @@ fun MainNavBar(selected: Route, mailUnread: Int, onSelect: (Route) -> Unit, home
                         Icon(painterResource(tab.icon), contentDescription = null)
                     }
                 },
-                label = { Text(label, fontWeight = if (on) FontWeight.Bold else FontWeight.Normal) },
+                label = {
+                    Text(
+                        label,
+                        fontWeight = if (on) FontWeight.Bold else FontWeight.Normal,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                },
+                alwaysShowLabel = on || LocalDensity.current.fontScale <= 1.3f,
             )
         }
     }

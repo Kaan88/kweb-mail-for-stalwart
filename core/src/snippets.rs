@@ -33,6 +33,8 @@ pub fn marked(escaped: &str, cut_trailing_space: bool) -> Marked {
             text.push(decoded);
             units += decoded.len_utf16() as u32;
             rest = after;
+        } else if is_invisible(c) {
+            rest = &rest[c.len_utf8()..];
         } else {
             text.push(c);
             units += c.len_utf16() as u32;
@@ -50,6 +52,86 @@ pub fn marked(escaped: &str, cut_trailing_space: bool) -> Marked {
         }
     }
     Marked { text, marks: merged(marks) }
+}
+
+/// A character that draws nothing: the zero-width and joiner characters, the soft hyphen, the
+/// combining grapheme joiner and the byte order mark that newsletters use as padding.
+pub fn is_invisible(c: char) -> bool {
+    matches!(c, '\u{200B}'..='\u{200F}' | '\u{2060}'..='\u{2064}' | '\u{FEFF}' | '\u{034F}' | '\u{00AD}'
+        | '\u{180E}' | '\u{061C}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
+/// A list preview as plain text: padding characters gone, Markdown links shown as their text
+/// (images gone), XML namespace declarations and prefixed tags gone, white space made single.
+pub fn clean_preview(raw: &str) -> String {
+    let chars: Vec<char> = raw.chars().filter(|c| !is_invisible(*c)).collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let rest = &chars[i..];
+        if let Some((text, used)) = markdown_link(rest) {
+            out.push_str(&text);
+            i += used;
+        } else if let Some(used) = namespace_declaration(rest) {
+            i += used;
+        } else if let Some(used) = prefixed_tag(rest) {
+            i += used;
+        } else {
+            out.push(chars[i]);
+            i += 1;
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// `[text](url)` or `![alt](url)` at the start: the text to show and the characters used.
+fn markdown_link(rest: &[char]) -> Option<(String, usize)> {
+    let image = rest.first() == Some(&'!');
+    let start = usize::from(image);
+    if rest.get(start) != Some(&'[') {
+        return None;
+    }
+    let close = rest.iter().skip(start).position(|c| *c == ']')? + start;
+    if rest.get(close + 1) != Some(&'(') {
+        return None;
+    }
+    let end = rest.iter().skip(close + 2).position(|c| *c == ')')? + close + 2;
+    let text: String = rest[start + 1..close].iter().collect();
+    let target: String = rest[close + 2..end].iter().collect();
+    if target.contains(char::is_whitespace) {
+        return None;
+    }
+    Some((if image { String::new() } else { text }, end + 1))
+}
+
+/// `xmlns:o="urn:..."` (also `xmlns="..."`) at the start: the characters used.
+fn namespace_declaration(rest: &[char]) -> Option<usize> {
+    let head: String = rest.iter().take(6).collect();
+    if head != "xmlns:" && head != "xmlns=" {
+        return None;
+    }
+    let eq = rest.iter().position(|c| *c == '=')?;
+    let quote = *rest.get(eq + 1)?;
+    if quote != '"' && quote != '\'' {
+        return None;
+    }
+    let close = rest.iter().skip(eq + 2).position(|c| *c == quote)? + eq + 2;
+    Some(close + 1)
+}
+
+/// `<o:p>` or `</o:p>` at the start (a tag with a namespace prefix): the characters used.
+fn prefixed_tag(rest: &[char]) -> Option<usize> {
+    if rest.first() != Some(&'<') {
+        return None;
+    }
+    let skip = if rest.get(1) == Some(&'/') { 2 } else { 1 };
+    let name_len = rest[skip..].iter().take_while(|c| c.is_ascii_alphanumeric() || **c == ':').count();
+    let name: String = rest[skip..skip + name_len].iter().collect();
+    if !name.contains(':') || name.starts_with(':') || name.ends_with(':') {
+        return None;
+    }
+    let end = rest.iter().take(200).position(|c| *c == '>')?;
+    Some(end + 1)
 }
 
 /// `rest` without the tag when it starts with it (any case).
@@ -135,6 +217,23 @@ mod tests {
         assert_eq!(m.marks, [r(0, 9), r(10, 18)]);
         let m = marked("<mark>a</mark><mark>b</mark>", false);
         assert_eq!(m.marks, [r(0, 2)]);
+    }
+
+    #[test]
+    fn previews_lose_padding_links_and_namespaces() {
+        assert_eq!(clean_preview("Hi\u{200c}\u{200b} \u{034f}\u{00ad} there"), "Hi there");
+        assert_eq!(clean_preview("See [our site](https://x.org/a) now"), "See our site now");
+        assert_eq!(clean_preview("![logo](https://x.org/l.png) Hello"), "Hello");
+        assert_eq!(clean_preview("xmlns:o=\"urn:schemas-microsoft-com:office:office\" Dear Bo"), "Dear Bo");
+        assert_eq!(clean_preview("<o:p></o:p>Dear Bo"), "Dear Bo");
+        assert_eq!(clean_preview("1 < 2 and [x] (y)"), "1 < 2 and [x] (y)");
+    }
+
+    #[test]
+    fn snippets_drop_padding_and_keep_marks_in_place() {
+        let m = marked("a\u{200b}b <mark>c\u{200c}d</mark>", false);
+        assert_eq!(m.text, "ab cd");
+        assert_eq!((m.marks[0].start, m.marks[0].end), (3, 5));
     }
 
     #[test]

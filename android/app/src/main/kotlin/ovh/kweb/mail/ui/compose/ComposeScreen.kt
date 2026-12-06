@@ -440,7 +440,27 @@ fun ComposeScreen(draftId: String, prefillTo: Address?, onLeave: () -> Unit, onS
         },
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
-            Column(Modifier.background(MaterialTheme.colorScheme.background)) {
+            // Docked on the keyboard: the insets are applied once, to the whole bar, with the format toolbar
+            // last so that it touches the keyboard, and the quiet status line above it.
+            Column(
+                Modifier.background(MaterialTheme.colorScheme.background)
+                    .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars)),
+            ) {
+                // A slot of fixed height while the body has focus, so the chip coming and going does not move the text.
+                if (completionOn && bodyFocused && s.ready) {
+                    Box(Modifier.height(48.dp).padding(horizontal = 16.dp), contentAlignment = Alignment.CenterStart) {
+                        if (completion != null) {
+                            SuggestionChip(
+                                onClick = ::applyCompletion,
+                                label = { Text(completion.label) },
+                                modifier = Modifier.semantics {
+                                    contentDescription = resources.getString(R.string.completion_chip_description, completion.label)
+                                },
+                            )
+                        }
+                    }
+                }
+                StatusLine(s)
                 // The format toolbar sits above the keyboard while the body is being written. Signed or
                 // encrypted mail stays plain text, so the tool is replaced by a line that says so.
                 if (bodyFocused && s.ready && !s.sending) {
@@ -460,21 +480,6 @@ fun ComposeScreen(draftId: String, prefillTo: Address?, onLeave: () -> Unit, onS
                         )
                     }
                 }
-                // A slot of fixed height while the body has focus, so the chip coming and going does not move the text.
-                if (completionOn && bodyFocused && s.ready) {
-                    Box(Modifier.height(48.dp).padding(horizontal = 16.dp), contentAlignment = Alignment.CenterStart) {
-                        if (completion != null) {
-                            SuggestionChip(
-                                onClick = ::applyCompletion,
-                                label = { Text(completion.label) },
-                                modifier = Modifier.semantics {
-                                    contentDescription = resources.getString(R.string.completion_chip_description, completion.label)
-                                },
-                            )
-                        }
-                    }
-                }
-                StatusLine(s)
             }
         },
         containerColor = MaterialTheme.colorScheme.background,
@@ -730,22 +735,28 @@ private fun TopBar(
     onAskLanguage: () -> Unit,
     onDraftReply: (() -> Unit)?,
 ) {
+    // With large text the five buttons leave no room for the title, so it takes a line of its own.
+    val stacked = LocalDensity.current.fontScale > 1.15f
+    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).statusBarsPadding()) {
     Row(
-        Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).statusBarsPadding().padding(horizontal = 8.dp, vertical = 6.dp),
+        Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
         IconButton(onClick = onClose) {
             Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.compose_close))
         }
-        // One size smaller and the Send pill without its icon, so the whole title fits beside clip, Send and send later.
-        Text(
-            title,
-            modifier = Modifier.weight(1f).padding(start = 4.dp),
-            style = MaterialTheme.typography.titleMedium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        if (stacked) {
+            Spacer(Modifier.weight(1f))
+        } else {
+            Text(
+                title,
+                modifier = Modifier.weight(1f).padding(start = 4.dp),
+                style = MaterialTheme.typography.titleMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
         if (canAssist || onDraftReply != null) AssistMenu(canAssist, onAssist, onAskLanguage, onDraftReply)
         IconButton(onClick = onAttach, enabled = canAttach) {
             Icon(painterResource(R.drawable.ic_attachment), contentDescription = stringResource(R.string.compose_attach))
@@ -761,6 +772,16 @@ private fun TopBar(
             Text(stringResource(R.string.compose_send), style = MaterialTheme.typography.labelLarge)
         }
         SendLaterMenu(enabled = canSend, onChoose = onSendLater)
+    }
+    if (stacked) {
+        Text(
+            title,
+            modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 8.dp),
+            style = MaterialTheme.typography.titleMedium,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
     }
 }
 
@@ -1091,7 +1112,6 @@ private fun StatusLine(s: ComposeState) {
         Modifier
             .fillMaxWidth()
             .background(colors.background)
-            .windowInsetsPadding(WindowInsets.ime.union(WindowInsets.navigationBars))
             .padding(horizontal = 20.dp, vertical = 8.dp)
             .heightIn(min = 20.dp)
             .semantics { liveRegion = LiveRegionMode.Polite },

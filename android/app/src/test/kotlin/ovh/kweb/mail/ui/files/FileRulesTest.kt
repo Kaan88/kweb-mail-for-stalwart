@@ -313,4 +313,14 @@ class FileRulesTest {
         assertTrue(FileRules.atLinkLimit(listOf(link("a"), link("b")), limits(perFile = 2u)))
         assertFalse(FileRules.atLinkLimit(listOf(link("a"), link("b")), limits(perFile = 0u)))
     }
+
+    @Test fun aLongNameIsCutInTheMiddleAndKeepsItsExtension() {
+        assertEquals("short.pdf", FileRules.middleCut("short.pdf"))
+        val long = "quarterly-report-final-version-three-signed.pdf"
+        val cut = FileRules.middleCut(long)
+        assertEquals(40, cut.length)
+        assertTrue(cut.startsWith("quarterly-report"))
+        assertTrue(cut.endsWith("-signed.pdf"))
+        assertTrue(cut.contains("…"))
+    }
 }
