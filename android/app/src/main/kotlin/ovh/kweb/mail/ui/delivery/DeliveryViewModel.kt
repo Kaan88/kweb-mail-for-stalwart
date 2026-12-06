@@ -55,6 +55,8 @@ data class DeliveryState(
     val host: String? = null,
     val status: ConnectionStatus = ConnectionStatus.Connecting,
     val startFailure: StartFailure? = null,
+    /** When a push message was last dropped as not from Google, or null. */
+    val untrustedPushAt: Long? = null,
     val notificationsAllowed: Boolean = true,
     val batteryExempt: Boolean = true,
     val backgroundRestricted: Boolean = false,
@@ -106,6 +108,7 @@ class DeliveryViewModel(app: Application, private val session: AccountSession) :
             host = extra.host,
             status = status,
             startFailure = serviceLog.lastStartFailure,
+            untrustedPushAt = serviceLog.lastUntrustedPush,
             notificationsAllowed = sys.notificationsAllowed,
             batteryExempt = sys.batteryExempt,
             backgroundRestricted = sys.backgroundRestricted,

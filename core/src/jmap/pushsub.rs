@@ -20,6 +20,8 @@ pub struct SubscriptionInfo {
     pub id: String,
     pub device_client_id: Option<String>,
     pub expires: Option<i64>,
+    /// The types it carries; `None` when the server did not say.
+    pub types: Option<Vec<String>>,
 }
 
 /// What a new subscription is made of.
@@ -86,7 +88,7 @@ impl Connection {
 
     /// Every subscription of the user (or just `ids`), without the ones that expired.
     pub async fn push_subscriptions(&self, ids: Option<&[String]>) -> Result<Vec<SubscriptionInfo>> {
-        let args = json!({ "ids": ids, "properties": ["id", "deviceClientId", "expires"] });
+        let args = json!({ "ids": ids, "properties": ["id", "deviceClientId", "expires", "types"] });
         let responses = self.call(&self.push_capabilities(), &[("PushSubscription/get", args)]).await?;
         let list = response(&responses, "PushSubscription/get")?["list"].as_array().cloned().unwrap_or_default();
         Ok(list
@@ -96,6 +98,9 @@ impl Connection {
                     id: s["id"].as_str()?.to_string(),
                     device_client_id: s["deviceClientId"].as_str().map(str::to_string),
                     expires: s["expires"].as_str().and_then(parse_utc),
+                    types: s["types"]
+                        .as_array()
+                        .map(|t| t.iter().filter_map(Value::as_str).map(str::to_string).collect()),
                 })
             })
             .collect())
@@ -129,8 +134,9 @@ impl Connection {
 
     /// Extends the subscription to `expires` (the server cuts it to seven days). `false`: the
     /// server does not have it.
-    pub async fn push_subscription_extend(&self, id: &str, expires: i64) -> Result<bool> {
-        let args = json!({ "update": { id: { "expires": format_utc(expires) } } });
+    /// Also sets `types`, so a subscription made by an older version carries what this one needs.
+    pub async fn push_subscription_extend(&self, id: &str, expires: i64, types: &[&str]) -> Result<bool> {
+        let args = json!({ "update": { id: { "expires": format_utc(expires), "types": types } } });
         let responses = self.call_keeping_errors(&self.push_capabilities(), &[("PushSubscription/set", args)]).await?;
         let set = response(&responses, "PushSubscription/set").map_err(|_| refused_update(&responses))?;
         match set["notUpdated"].get(id) {
@@ -201,10 +207,8 @@ fn create_error(e: &Value) -> Error {
         "overQuota" | "limit" => Error::invalid("this account has too many push subscriptions on other devices"),
         "invalidProperties" if properties.contains(&"url") => Error::invalid("the server refused the push address"),
         "invalidProperties" if properties.contains(&"keys") => Error::invalid("the server refused the push keys"),
-        "invalidProperties" | "forbidden" => {
-            let description = e["description"].as_str().filter(|d| !d.is_empty() && d.len() < 200);
-            Error::invalid(description.unwrap_or("the server refused the push subscription").to_string())
-        }
+        // Fixed words: the server's description may repeat the address (with the token) or the keys.
+        "invalidProperties" | "forbidden" => Error::invalid("the server refused the push subscription"),
         _ => Error::temporary("the server could not make the push subscription"),
     }
 }
@@ -235,6 +239,10 @@ mod tests {
         let e = json!({ "type": "invalidProperties", "description": "https://fcm.googleapis.com/fcm/send/SECRET is bad", "properties": ["url"] });
         assert!(!create_error(&e).to_string().contains("SECRET"));
         let e = json!({ "type": "invalidProperties", "description": "key SECRET", "properties": ["keys"] });
+        assert!(!create_error(&e).to_string().contains("SECRET"));
+        let e = json!({ "type": "forbidden", "description": "fcm.googleapis.com/fcm/send/SECRET p256dh=SECRET" });
+        assert!(!create_error(&e).to_string().contains("SECRET"));
+        let e = json!({ "type": "invalidProperties", "description": "SECRET", "properties": ["types"] });
         assert!(!create_error(&e).to_string().contains("SECRET"));
     }
 }

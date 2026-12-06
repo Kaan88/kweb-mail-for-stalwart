@@ -175,4 +175,21 @@ class GoogleRegistrationTest {
         assertEquals("no answer (got an answer for another request)", attempt.text)
         assertTrue(attempt.sent)
     }
+
+    @Test
+    fun onlyPlayServicesIsBelievedAsTheSender() {
+        val gms = GoogleRegistration.GMS_PACKAGE
+        val gsf = GoogleRegistration.GSF_PACKAGE
+        val t = { owner: String?, signed: Boolean, system: Boolean, from: String? -> GoogleRegistration.senderTrusted(owner, signed, system, from) }
+        assertTrue(t(gms, false, false, null))
+        assertTrue(t(gms, false, false, gms))
+        assertTrue("the services framework, a system app, defines it on some phones", t(gsf, false, true, null))
+        assertTrue(t(gsf, true, false, gsf))
+        assertFalse("the framework's name alone is not enough", t(gsf, false, false, null))
+        assertTrue("a package signed like Play services", t("com.google.android.other", true, false, null))
+        assertTrue("a system app", t("com.vendor.push", false, true, null))
+        assertFalse("another app defined the permission", t("com.evil", false, false, null))
+        assertFalse("the permission is not defined", t(null, true, true, null))
+        assertFalse("Android names another sender", t(gms, false, false, "com.evil"))
+    }
 }

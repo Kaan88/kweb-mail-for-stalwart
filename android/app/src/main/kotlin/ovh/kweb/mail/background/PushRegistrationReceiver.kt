@@ -13,6 +13,7 @@ import android.content.Intent
 class PushRegistrationReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != GoogleRegistration.ACTION_REGISTRATION) return
+        if (!GoogleRegistration.senderTrusted(context, this)) return
         GoogleRegistration.onReply(intent, context.packageName, "by broadcast")
     }
 }

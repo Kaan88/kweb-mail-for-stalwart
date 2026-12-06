@@ -86,6 +86,11 @@ fn keep_undestroyed(record: &mut Record, attempted: &[String], destroyed: &[Stri
     record.leftovers.retain(|l| attempted.contains(&l.id) && !destroyed.contains(&l.id));
 }
 
+/// Whether a subscription's types are exactly [`TYPES`], in any order.
+fn same_types(types: &[String]) -> bool {
+    types.len() == TYPES.len() && TYPES.iter().all(|t| types.iter().any(|x| x == t))
+}
+
 fn check_token(token: &str) -> Result<()> {
     let usable = !token.is_empty()
         && token.len() <= MAX_TOKEN
@@ -100,10 +105,14 @@ fn check_token(token: &str) -> Result<()> {
 /// First step of switching on: keys, registration id, the server's key.
 pub async fn prepare(ctx: &Ctx<'_>, conn: &Connection) -> Result<Option<WebPushRegistration>> {
     let Some(server_key) = conn.web_push_key().await? else { return Ok(None) };
+    let mut record = ctx.load()?;
     if keys::load(ctx.secrets)?.is_none() {
         keys::create(ctx.secrets)?;
+        // A subscription made with keys that are gone can never be read again: it is replaced, not extended.
+        if record.subscription_id.is_some() || record.token.is_some() {
+            record.clear_subscription();
+        }
     }
-    let mut record = ctx.load()?;
     if record.reg_id.is_empty() {
         record.reg_id = keys::uuid_v4()?;
     }
@@ -140,7 +149,7 @@ pub async fn subscribe(ctx: &Ctx<'_>, conn: &Connection, token: &str, now: i64) 
     if record.token.as_deref() == Some(token) && record.is_verified() && stored_is_listed {
         let id = record.subscription_id.clone().unwrap_or_default();
         let expires = Record::new_expiry(now);
-        if conn.push_subscription_extend(&id, expires).await? {
+        if conn.push_subscription_extend(&id, expires, &TYPES).await? {
             record.expires = Some(expires);
             record.last_look = Some(now);
             record.lost = None;
@@ -241,8 +250,24 @@ pub fn verified(ctx: &Ctx<'_>, id: &str, code: &str, answer: Result<Verification
 
 /// Housekeeping that needs no server. `Some` is the answer; `None` means the server has to be asked.
 pub fn renew_locally(ctx: &Ctx<'_>, now: i64) -> Result<Option<WebPushState>> {
-    let record = ctx.load()?;
+    let mut record = ctx.load()?;
+    if keys_lost(ctx, &mut record)? {
+        return Ok(Some(WebPushState::Gone));
+    }
     Ok((!record.wants_server(now)).then(|| ctx.state(now)))
+}
+
+/// A subscription whose keys are gone (the secret store lost them): nothing it carries can be
+/// read, so it counts as gone and is replaced by the next setup. `true` when that is the case.
+fn keys_lost(ctx: &Ctx<'_>, record: &mut Record) -> Result<bool> {
+    if record.subscription_id.is_none() || keys::load(ctx.secrets)?.is_some() {
+        return Ok(false);
+    }
+    if record.lost != Some(Lost::Gone) {
+        record.lost = Some(Lost::Gone);
+        ctx.save(record)?;
+    }
+    Ok(true)
 }
 
 /// Housekeeping with the server (see `Core::web_push_renew`).
@@ -266,6 +291,9 @@ pub async fn renew(ctx: &Ctx<'_>, conn: &Connection, now: i64) -> Result<WebPush
         record = ctx.load()?;
     }
     let Some(id) = record.subscription_id.clone() else { return Ok(ctx.state(now)) };
+    if keys_lost(ctx, &mut record)? {
+        return Ok(WebPushState::Gone);
+    }
     if record.lost.is_some() {
         return Ok(ctx.state(now));
     }
@@ -279,15 +307,18 @@ pub async fn renew(ctx: &Ctx<'_>, conn: &Connection, now: i64) -> Result<WebPush
     // 4. Does the server still have it?
     let listed = conn.push_subscriptions(Some(std::slice::from_ref(&id))).await?;
     let device = record.device_client_id();
-    if !listed.iter().any(|s| s.id == id && s.device_client_id.as_deref() == Some(device.as_str())) {
+    let Some(ours) = listed.iter().find(|s| s.id == id && s.device_client_id.as_deref() == Some(device.as_str()))
+    else {
         record.lost = Some(Lost::Gone);
         ctx.save(&record)?;
         return Ok(WebPushState::Gone);
-    }
-    // 5. Extend it when its time is running out.
-    if record.is_verified() && record.expires.is_none_or(|e| e - now < RENEW_BEFORE_SECS) {
+    };
+    // A subscription made by an older version may lack types this one needs (invitations, shares).
+    let stale_types = ours.types.as_ref().is_some_and(|t| !same_types(t));
+    // 5. Extend it when its time is running out, or when its types are not the current ones.
+    if record.is_verified() && (stale_types || record.expires.is_none_or(|e| e - now < RENEW_BEFORE_SECS)) {
         let expires = Record::new_expiry(now);
-        if !conn.push_subscription_extend(&id, expires).await? {
+        if !conn.push_subscription_extend(&id, expires, &TYPES).await? {
             record.lost = Some(Lost::Gone);
             ctx.save(&record)?;
             return Ok(WebPushState::Gone);

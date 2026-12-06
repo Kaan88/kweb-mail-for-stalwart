@@ -296,6 +296,7 @@ private fun googleItem(state: DeliveryState, now: Long): CheckItem {
         stringResource(if (ok) R.string.push_pill_registered else if (verifying) R.string.push_pill_verifying else R.string.push_pill_problem),
         ok = ok || verifying,
         hint = stringResource(R.string.push_hint_open).takeIf { push.line is ModeRules.Line.KeyChanged },
+        extra = state.untrustedPushAt?.let { stringResource(R.string.push_untrusted_dropped, clockTime(it)) },
     )
 }
 

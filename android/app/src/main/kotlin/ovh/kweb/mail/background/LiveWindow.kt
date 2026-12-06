@@ -81,8 +81,9 @@ object LiveWindow {
         timer.execute { gate.stopNow() }
     }
 
+    /** The Google-mode accounts, but for those the service carries while their push does not stand. */
     private fun googleSessions(context: Context): List<AccountSession> =
-        Accounts.sessions().filter { it.settings.deliveryMode == DeliveryMode.Google }
+        Accounts.sessions().filter { it.settings.deliveryMode == DeliveryMode.Google && it.record.id !in PushService.carried }
 
     /**
      * Asks every Google-mode account what is owed and schedules the earliest. Does nothing while the app is on
