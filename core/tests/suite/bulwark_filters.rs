@@ -401,3 +401,34 @@ fn switching_off_filters_that_run_the_away_message_says_so() {
     let saved = plain.core.filters_save(list(&[rule("a", "A", "")])).unwrap();
     assert!(!saved.off_stops_vacation);
 }
+
+#[test]
+fn starting_over_drops_the_away_parts_of_the_comment() {
+    let rig = Rig::new();
+    let text = format!(
+        "/* @metadata:begin\n{{\"version\":1,\"rules\":[{}],\"vacation\":{{\"isEnabled\":true,\"textBody\":\"x\"}},\"vacationForward\":{{\"enabled\":true,\"to\":\"a@example.org\",\"keepCopy\":false}},\"other\":1}}\n@metadata:end */\nkeep;\n",
+        rule("a", "A", "")
+    );
+    rig.server.put_sieve_script("filters", &text, true);
+    assert!(rig.state().opaque);
+    let s = rig.core.filters_reset_to_visual().unwrap();
+    assert!(!s.opaque && rules(&s).len() == 1 && !s.vacation_forward);
+    let written = rig.server.sieve_text("filters").unwrap();
+    assert!(
+        !written.contains("redirect") && !written.contains("vacation \"") && written.contains("\"other\":1"),
+        "{written}"
+    );
+}
+
+#[test]
+fn the_running_old_script_is_not_removed_for_unrelated_new_filters() {
+    let rig = Rig::new();
+    let _ = rig.core.filters().unwrap();
+    rig.core.save_filters(vec![old_rule()], true, false).unwrap();
+    rig.core.filters_save(list(&[rule("z", "Z", "")])).unwrap();
+    rig.server.set_sieve_active("kweb-filters", true);
+    let _ = rig.state();
+    let refused = rig.core.filters_migrate_old();
+    assert!(rig.refusal(refused).contains("do not hold its rules"));
+    assert_eq!(rig.server.sieve_active().as_deref(), Some("kweb-filters"));
+}

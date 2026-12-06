@@ -122,6 +122,9 @@ pub fn check_rules(rules: &[Rule], extensions: &[String]) -> Result<(), String> 
             let kind = s(a, "type").unwrap_or("");
             if kind == "reject" {
                 // A line of its own like the external header would be taken for it on reading.
+                if raw.contains(['\r', '\u{2028}', '\u{2029}']) {
+                    return Err(format!("{who} has a rejection text with a line break other than a new line."));
+                }
                 if raw.lines().any(|l| l.trim() == EXTERNAL_HEADER) {
                     return Err(format!("{who} has a rejection text with a line this app keeps for itself."));
                 }
@@ -129,7 +132,7 @@ pub fn check_rules(rules: &[Rule], extensions: &[String]) -> Result<(), String> 
                 return Err(format!("{who} has an action value with a line break in it."));
             }
             // addflag splits its argument on spaces: one label must stay one flag.
-            if kind == "add_label" && value.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            if kind == "add_label" && raw.chars().any(|c| c.is_whitespace() || c.is_control()) {
                 return Err(format!("{who} has a label with a space or a control character in it."));
             }
             match kind {
@@ -190,7 +193,7 @@ mod tests {
     fn labels_stay_one_flag_and_values_stay_one_line() {
         let label = |v: &str| OK.replace("\"move\",\"value\":\"A\"", &format!("\"add_label\",\"value\":\"{v}\""));
         assert!(check_rules(&[rule(&label("work"))], &[]).is_ok());
-        for bad in ["a b", "a\\tb", "a\\u0001b"] {
+        for bad in ["a b", "a\\tb", "a\\u0001b", " work "] {
             assert!(check_rules(&[rule(&label(bad))], &[]).unwrap_err().contains("label"), "{bad}");
         }
         let broken = OK.replace("\"value\":\"a\"", "\"value\":\"a\\nb\"");
@@ -199,6 +202,7 @@ mod tests {
         assert!(check_rules(&[rule(&moved)], &[]).unwrap_err().contains("line break"));
         let reject = |t: &str| OK.replace("\"move\",\"value\":\"A\"", &format!("\"reject\",\"value\":\"{t}\""));
         assert!(check_rules(&[rule(&reject("No.\\nThanks."))], &[]).is_ok());
+        assert!(check_rules(&[rule(&reject("No.\\r\\nThanks."))], &[]).unwrap_err().contains("line break"));
         let header = reject(&format!("No.\\n{}\\nx", EXTERNAL_HEADER));
         assert!(check_rules(&[rule(&header)], &[]).unwrap_err().contains("keeps for itself"));
     }

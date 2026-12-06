@@ -294,7 +294,8 @@ object RuleModel {
                     if (a.keepCopy) o["keepCopy"] = true else o.remove("keepCopy")
                 }
                 "reject", "add_label" -> {
-                    o["value"] = a.value
+                    // A label is one flag: written without the spaces around it (the core refuses any inside).
+                    o["value"] = if (a.type == "add_label") a.value.trim() else a.value
                     o.remove("mailboxId")
                     o.remove("keepCopy")
                 }

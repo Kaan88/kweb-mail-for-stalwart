@@ -87,22 +87,29 @@ fn variant_match<'a>(text: &'a str, meta: &Metadata, tokens: &[String], extensio
     const GUARD: [&str; 2] = ["spamtestplus", "relational"];
     let base: Vec<String> =
         extensions.iter().filter(|e| !GUARD.contains(&e.as_str()) && *e != "mailboxid").cloned().collect();
-    [(false, false), (false, true), (true, false), (true, true)].into_iter().find_map(|(guard, mailboxid)| {
-        let mut ext = base.clone();
-        if guard {
-            ext.extend(GUARD.iter().map(|e| e.to_string()));
-        }
-        if mailboxid {
-            ext.push("mailboxid".into());
-        }
-        let expected = generate(
-            meta,
-            "",
-            &Options { external_requires: tokens, include_vacation: meta.include_vacation, extensions: &ext },
-        );
-        let expected = expected.strip_suffix('\n').unwrap_or(&expected);
-        text.strip_prefix(expected).filter(|rest| rest.is_empty() || rest.starts_with('\n'))
-    })
+    // A part written without the guard or mailbox ids has no token for them: a script that names
+    // the extension and lacks the part was edited by hand and stays opaque.
+    let named = |t: &str| tokens.iter().any(|x| x == t);
+    let combos = [(false, false), (false, true), (true, false), (true, true)];
+    combos
+        .into_iter()
+        .filter(|&(guard, mailboxid)| (guard || !named("spamtestplus")) && (mailboxid || !named("mailboxid")))
+        .find_map(|(guard, mailboxid)| {
+            let mut ext = base.clone();
+            if guard {
+                ext.extend(GUARD.iter().map(|e| e.to_string()));
+            }
+            if mailboxid {
+                ext.push("mailboxid".into());
+            }
+            let expected = generate(
+                meta,
+                "",
+                &Options { external_requires: tokens, include_vacation: meta.include_vacation, extensions: &ext },
+            );
+            let expected = expected.strip_suffix('\n').unwrap_or(&expected);
+            text.strip_prefix(expected).filter(|rest| rest.is_empty() || rest.starts_with('\n'))
+        })
 }
 
 /// The metadata of a script whose comment can be read, whatever follows it.

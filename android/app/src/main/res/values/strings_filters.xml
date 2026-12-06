@@ -42,7 +42,7 @@
     <string name="filters_migrate_text">The rules are saved in the new filter script and the old script is removed. Rules that could not be converted exactly come over switched off.</string>
     <string name="filters_remove_old">Remove it</string>
     <string name="filters_remove_old_title">Remove the old script?</string>
-    <string name="filters_remove_old_text">The script from the earlier version of the app is deleted from the server. The rules in the new script are not touched.</string>
+    <string name="filters_remove_old_text">The script from the earlier version of the app is deleted from the server. If it is the one that runs, the new filters run in its place. The rules in the new script are not touched.</string>
     <string name="filters_show">Show</string>
     <string name="filters_update">Update</string>
     <string name="filters_switch_on">Switch on</string>

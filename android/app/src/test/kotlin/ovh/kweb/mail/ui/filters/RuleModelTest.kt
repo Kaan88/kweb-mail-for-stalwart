@@ -164,6 +164,8 @@ class RuleModelTest {
     @Test fun onlyLabelsKeptAsKeywordsAreOffered() {
         val labels = listOf(uniffi.kweb_core.Label("\$label:Team", "Team"), uniffi.kweb_core.Label("work", "Work"), uniffi.kweb_core.Label("\$label:", "x"))
         assertEquals(listOf("Team"), RuleModel.labelChoices(labels))
+        val labelled = rule().copy(actions = listOf(ActDraft("add_label", " Team ")))
+        assertEquals("Team", Json.obj(Json.arr(RuleModel.toMap(labelled, utc)["actions"])!![0])!!["value"])
     }
 
     @Test fun aGoodRulePassesAndEachFaultIsNamed() {

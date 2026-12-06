@@ -152,3 +152,22 @@ fn the_metadata_of_an_unreadable_script_is_still_found() {
     assert_eq!(metadata_of(&text).unwrap().rules.len(), 1);
     assert!(metadata_of("keep;\n").is_none());
 }
+
+#[test]
+fn a_spam_guard_removed_by_hand_stays_opaque() {
+    let e = ext(&[
+        "fileinto",
+        "mailbox",
+        "mailboxid",
+        "regex",
+        "date",
+        "relational",
+        "spamtestplus",
+        "comparator-i;ascii-numeric",
+    ]);
+    let text = generate(&meta(), "", &Options { external_requires: &[], include_vacation: false, extensions: &e });
+    assert!(text.contains("spamtest"));
+    let edited = text.replace(", not spamtest :percent :value \"ge\" :comparator \"i;ascii-numeric\" \"50\"", "");
+    assert_ne!(edited, text);
+    assert_eq!(read(&edited, &e), Reading::Opaque);
+}
