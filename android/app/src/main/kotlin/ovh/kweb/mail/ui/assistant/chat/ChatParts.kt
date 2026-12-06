@@ -15,7 +15,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.selection.SelectionContainer
+import ovh.kweb.mail.ui.assistant.markdown.MarkdownText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -95,9 +95,7 @@ internal fun TheirsText(item: ChatItem.Theirs) {
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (item.text.isNotEmpty()) {
-            SelectionContainer {
-                Text(item.text, color = colors.onSurface, style = MaterialTheme.typography.bodyLarge)
-            }
+            MarkdownText(item.text, color = colors.onSurface)
         }
         if (item.stopped) {
             Text(stringResource(R.string.chat_stopped), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)

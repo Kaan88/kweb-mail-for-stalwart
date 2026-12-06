@@ -52,6 +52,7 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.util.Locale
 import ovh.kweb.mail.R
+import ovh.kweb.mail.ui.assistant.markdown.MarkdownText
 import ovh.kweb.mail.ui.calendar.rememberLocale
 import uniffi.kweb_core.AiFound
 import uniffi.kweb_core.AiProposal
@@ -171,7 +172,7 @@ private fun DoneBlock(run: SparkleRun, actions: SparkleActions, vm: SparkleRunVi
             if (result.ideas.isNotEmpty()) IdeasCard(run, result.ideas, vm)
             if (result.text.isNotBlank() && result.found == null && result.ideas.isEmpty()) {
                 RcCard {
-                    Text(plainLine(run), style = MaterialTheme.typography.bodyMedium)
+                    MarkdownText(plainLine(run))
                     Actions { QuietButton(stringResource(R.string.att_run_ok)) { vm.dismissExtras(run.id) } }
                 }
             }
