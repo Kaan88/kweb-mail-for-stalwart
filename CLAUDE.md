@@ -53,6 +53,7 @@ A native Android mail client for Stalwart 1.1+, JMAP only. Rust core (`core/`, c
 - **Open (owner's list, 2026-11-16):**
   - Done (owner, 2026-11-29, raised to 100 on 2026-12-06): the assistant's `search_mail` tool returns up to 100 results per search (default 20; `core/src/assistant/tools.rs`). The outgoing relay moved from Brevo to Amazon SES (owner, 2026-12-06), which ends Brevo's tracking pixel breaking Gmail's quote folding (PLAN.md, "Brevo is to blame").
   - To do (owner, 2026-12-06), not started: more power for the assistant, such as adding and changing filters, and other abilities. Today a filter change is outside the chat's changes on purpose (assistant bullet above): each new kind needs a card that shows exactly the change, the user's tap, and a decision whether it may ever be automatic.
+  - To do (owner, 2026-12-06), later, after the navigation fixes are released: a second, more thorough navigation walkthrough on the owner's phone by Astra and Fable independently (the owner allows opening every mail as needed, so unread ones too), then Fable judges again; findings go to the owner.
   - To do (owner, 2026-12-05), not started:
     - Compose templates: built (2026-12-06; PLAN.md, "Owner's list of 2026-12-05"), not seen on a screen.
     - Done (branch `feat/assistant-qol`, built and tested, not seen on a screen; PLAN.md, "Owner's list of 2026-12-05"): earlier prompts to pick from again, a more reachable assistant button (mail list bar, thread bar), the assistant chat follows a new answer.
