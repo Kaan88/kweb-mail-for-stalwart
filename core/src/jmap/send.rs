@@ -323,9 +323,18 @@ impl Connection {
                 })
             }
         };
-        // What the server did with the recipients. Asked in a request of its own and best
-        // effort: a server that does not say is taken to have accepted them.
-        let delivery = self.delivery_of(&submission).await.unwrap_or_default();
+        // What the server did with the recipients, asked in a request of its own. When that
+        // fails it is not known whether anything was sent: a temporary error, so the row stays
+        // `submitting` and the next pass reads the record back (with its `deliveryStatus`).
+        let delivery = match self.delivery_of(&submission).await {
+            Ok(delivery) => delivery,
+            Err(Error::Invalid { .. }) => {
+                return Err(Error::temporary(
+                    "the server took the message but did not say what it did with the recipients",
+                ))
+            }
+            Err(e) => return Err(e),
+        };
         if delivery.none_accepted() {
             // Nothing was queued, yet the message was moved to Sent: put it back, drop the record.
             let _ = self.restore_draft(email_id, drafts_id).await;
@@ -342,7 +351,7 @@ impl Connection {
     }
 
     /// Takes the draft mark off a message that was sent.
-    async fn unmark_draft(&self, email_id: &str) -> Result<()> {
+    pub(crate) async fn unmark_draft(&self, email_id: &str) -> Result<()> {
         let args = json!({ "accountId": self.account_id, "update": { email_id: { "keywords/$draft": null } } });
         self.call(&[MAIL_CAPABILITY], &[("Email/set", args)]).await.map(drop)
     }

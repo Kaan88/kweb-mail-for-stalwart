@@ -119,6 +119,149 @@ fn message(e: &Error) -> String {
 // ---- schedule_send ----------------------------------------------------------------------------
 
 #[test]
+fn making_room_prunes_finished_records_but_never_those_a_note_still_needs() {
+    let rig = Rig::synced();
+    // Two records of messages that left (gone0, gone1) and two cancelled ones.
+    rig.server.set_submission_limit(Some(4));
+    rig.server.fill_submission_records(2);
+    rig.server.fill_cancelled_submission_records(&["undone", "gone0"]);
+    // gone0 may still have to be put back (a note of a cancel cut short).
+    rig.store().kv_set(&rig.account_id(), "restore_owed:gone0", "s").unwrap();
+    // The pass's look at the note fails, so the note is still there when room is made.
+    rig.server.fail_next_submission_queries(1);
+    rig.core.send(rig.note("Needs room"), 0).unwrap();
+    rig.sync();
+    assert!(rig.core.pending_sends().unwrap().is_empty(), "sent");
+    let left: Vec<String> = rig.server.all_submission_records().into_iter().map(|s| s.email_id).collect();
+    assert_eq!(left, ["gone0", "gone0"], "the owed message keeps its records, the others go");
+}
+
+#[test]
+fn making_room_removes_the_oldest_records_first() {
+    let rig = Rig::synced();
+    rig.server.set_submission_limit(Some(202));
+    // 200 newer records first, then 2 older ones: at most 200 go per try, and the old ones are
+    // among them.
+    rig.server.fill_submission_records_at(200, 2_000_000);
+    rig.server.fill_submission_records_at(2, 1_000);
+    rig.core.send(rig.note("Needs room"), 0).unwrap();
+    rig.sync();
+    assert!(rig.core.pending_sends().unwrap().is_empty(), "sent");
+    let left = rig.server.all_submission_records();
+    assert_eq!(left.len(), 2);
+    assert!(left.iter().all(|s| s.release_at_ms == 2_000_000), "the oldest went first");
+}
+
+const NO_MAILBOX: &str = "550 5.1.1 Mailbox does not exist.";
+
+#[test]
+fn an_undo_after_a_lost_answer_to_a_send_refused_by_everyone_gives_the_draft_back_with_why() {
+    let rig = Rig::synced();
+    rig.server.refuse_recipient("bo@example.test", NO_MAILBOX);
+    let draft = rig.note("Refused, undone");
+    rig.server.lose_next_submission_answer();
+    rig.core.send(draft.clone(), 3600).unwrap();
+    assert_eq!(rig.core.pending_sends().unwrap().len(), 1);
+    let back = rig.core.undo_send(draft.id).unwrap();
+    assert_eq!(back.subject, "Refused, undone");
+    assert!(back.send_error.unwrap_or_default().contains(NO_MAILBOX));
+    assert!(rig.server.submissions().is_empty() && rig.server.held().is_empty());
+    assert_eq!(rig.server.submission_records(), 0);
+    assert_eq!(rig.core.drafts().unwrap().len(), 1);
+}
+
+#[test]
+fn a_held_message_the_server_refused_on_release_is_a_draft_again_with_why() {
+    let rig = Rig::synced();
+    rig.core.send(rig.note("Refused later"), 2).unwrap();
+    let copy = rig.server.held()[0].email_id.clone();
+    rig.server.refuse_all_of(&copy, NO_MAILBOX);
+    // Its time comes; the pass looks.
+    std::thread::sleep(Duration::from_millis(2300));
+    rig.sync();
+    assert!(rig.core.pending_sends().unwrap().is_empty());
+    let drafts = rig.core.drafts().unwrap();
+    assert_eq!(drafts.len(), 1, "not lost");
+    assert!(drafts[0].send_error.clone().unwrap_or_default().contains(NO_MAILBOX));
+    assert!(rig.server.submissions().is_empty());
+    assert_eq!(rig.server.submission_records(), 0);
+    assert_eq!(rig.server.view(&copy).roles, ["drafts"]);
+}
+
+#[test]
+fn a_held_message_thrown_away_after_the_server_refused_it_is_removed() {
+    let rig = Rig::synced();
+    let draft = rig.note("Refused and thrown away");
+    rig.core.send(draft.clone(), 3600).unwrap();
+    let copy = rig.server.held()[0].email_id.clone();
+    rig.server.refuse_all_of(&copy, NO_MAILBOX);
+    let _ = rig.core.discard_draft(draft.id);
+    rig.sync();
+    assert!(rig.core.pending_sends().unwrap().is_empty() && rig.core.drafts().unwrap().is_empty());
+    assert!(rig.server.submissions().is_empty());
+    assert!(!rig.server.exists(&copy), "never sent: its copy goes");
+}
+
+#[test]
+fn a_scheduling_whose_answer_was_lost_and_every_recipient_refused_is_a_draft_with_why() {
+    let rig = Rig::synced();
+    rig.server.refuse_recipient("bo@example.test", NO_MAILBOX);
+    rig.server.lose_next_submission_answer();
+    let result = rig.core.schedule_send(rig.note("Scheduled, refused"), now() + 3600);
+    assert!(matches!(&result, Err(Error::Invalid { msg }) if msg.contains(NO_MAILBOX)), "{result:?}");
+    let drafts = rig.core.drafts().unwrap();
+    assert_eq!(drafts.len(), 1);
+    assert!(drafts[0].send_error.clone().unwrap_or_default().contains(NO_MAILBOX));
+    assert!(rig.server.held().is_empty() && rig.server.submissions().is_empty());
+    assert_eq!(rig.server.submission_records(), 0);
+}
+
+#[test]
+fn a_scheduling_left_unsettled_and_refused_by_everyone_is_settled_by_the_pass_as_a_draft() {
+    let rig = Rig::synced();
+    rig.server.refuse_recipient("bo@example.test", NO_MAILBOX);
+    rig.server.lose_next_submission_answer();
+    rig.server.fail_next_submission_queries(1);
+    let result = rig.core.schedule_send(rig.note("Unsettled, refused"), now() + 3600);
+    assert!(matches!(result, Err(Error::Temporary { .. })), "{result:?}");
+    assert!(rig.core.drafts().unwrap().is_empty());
+    rig.sync();
+    let drafts = rig.core.drafts().unwrap();
+    assert_eq!(drafts.len(), 1, "a draft again");
+    assert!(drafts[0].send_error.clone().unwrap_or_default().contains(NO_MAILBOX));
+    assert!(rig.server.held().is_empty() && rig.server.submissions().is_empty());
+}
+
+#[test]
+fn a_scheduling_whose_recipients_cannot_be_read_back_is_settled_by_the_pending_record() {
+    let rig = Rig::synced();
+    rig.server.fail_next_delivery_reads(1);
+    let at = now() + 3600;
+    let held = rig.core.schedule_send(rig.note("Unread back"), at).unwrap();
+    assert_eq!(rig.server.held().len(), 1, "once");
+    assert_eq!(held.id, rig.server.held()[0].id);
+    assert!(rig.core.drafts().unwrap().is_empty());
+    rig.sync();
+    assert_eq!(rig.server.held().len(), 1);
+}
+
+#[test]
+fn a_send_held_for_the_undo_window_is_undone_despite_an_old_refused_record() {
+    let rig = Rig::synced();
+    let draft = rig.note("Undo wins");
+    rig.core.send(draft.clone(), 3600).unwrap();
+    let copy = rig.server.held()[0].email_id.clone();
+    rig.server.add_refused_record(&copy, "bo@example.test", NO_MAILBOX);
+    // The pending record decides: held, and the undo takes it back.
+    rig.sync();
+    assert_eq!(rig.server.held().len(), 1);
+    let back = rig.core.undo_send(draft.id).unwrap();
+    assert_eq!(back.subject, "Undo wins");
+    assert!(rig.server.held().is_empty() && rig.server.submissions().is_empty());
+    assert_eq!(rig.server.cancelled().len(), 1);
+}
+
+#[test]
 fn a_scheduled_message_is_held_by_the_server_and_the_local_row_is_gone() {
     let rig = Rig::synced();
     let at = now() + 3600;

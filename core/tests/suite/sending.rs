@@ -1016,6 +1016,114 @@ fn a_partial_refusal_lets_the_send_stand_and_is_kept_for_the_thread() {
 }
 
 #[test]
+fn a_send_whose_recipients_cannot_be_read_back_waits_for_the_next_pass_to_ask() {
+    for refuse in [true, false] {
+        let rig = Rig::synced();
+        if refuse {
+            rig.server.refuse_recipient("bo@example.test", NO_MAILBOX);
+        }
+        rig.core.send(rig.note("Unknown fate"), 0).unwrap();
+        rig.server.fail_next_delivery_reads(1);
+        rig.sync();
+        // Made, but what it did with the recipients is not known: not taken as sent.
+        assert_eq!(rig.core.pending_sends().unwrap().len(), 1, "refuse {refuse}: still waiting");
+        assert!(rig.core.drafts().unwrap().is_empty());
+        rig.sync();
+        assert!(rig.core.pending_sends().unwrap().is_empty());
+        assert_eq!(rig.server.submission_records(), 0, "refuse {refuse}");
+        if refuse {
+            let drafts = rig.core.drafts().unwrap();
+            assert_eq!(drafts.len(), 1, "a draft again");
+            let why = drafts[0].send_error.clone().unwrap_or_default();
+            assert!(why.contains(NO_MAILBOX) && why.contains("bo@example.test"), "{why}");
+            assert!(rig.server.submissions().is_empty());
+            assert!(rig.sent_with("Unknown fate").is_empty(), "put back in Drafts");
+        } else {
+            assert_eq!(rig.server.submissions().len(), 1, "sent once");
+            assert!(rig.core.drafts().unwrap().is_empty());
+        }
+    }
+}
+
+#[test]
+fn a_lost_answer_to_a_send_whose_every_recipient_was_refused_gives_the_draft_back() {
+    let rig = Rig::synced();
+    rig.server.refuse_recipient("bo@example.test", NO_MAILBOX);
+    rig.core.send(rig.note("Lost and refused"), 0).unwrap();
+    rig.server.lose_next_submission_answer();
+    rig.sync();
+    assert_eq!(rig.core.pending_sends().unwrap().len(), 1);
+    // The next pass finds a final record that accepted nobody: not sent.
+    rig.sync();
+    assert!(rig.core.pending_sends().unwrap().is_empty());
+    let drafts = rig.core.drafts().unwrap();
+    assert_eq!(drafts.len(), 1, "a draft again");
+    let why = drafts[0].send_error.clone().unwrap_or_default();
+    assert!(why.contains(NO_MAILBOX), "{why}");
+    assert!(rig.server.submissions().is_empty());
+    assert_eq!(rig.server.submission_records(), 0, "the useless record is dropped");
+    assert!(rig.sent_with("Lost and refused").is_empty());
+}
+
+#[test]
+fn a_partial_refusal_found_after_a_lost_answer_is_kept_for_the_thread() {
+    let rig = Rig::synced();
+    rig.server.refuse_recipient("bo@example.test", NO_MAILBOX);
+    let mut draft = rig.note("Half, unheard");
+    draft.cc = vec![addr("", "ok@example.test")];
+    rig.core.send(draft, 0).unwrap();
+    rig.server.lose_next_submission_answer();
+    rig.sync();
+    rig.sync();
+    assert_eq!(rig.server.submissions().len(), 1, "sent once, to the others");
+    assert!(rig.core.pending_sends().unwrap().is_empty());
+    let sent = rig.sent_with("Half, unheard");
+    assert_eq!(sent.len(), 1);
+    let refused = rig.core.refused_recipients(sent[0].clone()).unwrap();
+    assert_eq!(refused.len(), 1);
+    assert_eq!((refused[0].address.as_str(), refused[0].reply.as_str()), ("bo@example.test", NO_MAILBOX));
+}
+
+#[test]
+fn a_stale_refused_record_never_makes_a_send_that_did_not_happen_look_sent() {
+    let rig = Rig::synced();
+    // The first try never reaches the server: the row is left `submitting` with its copy.
+    rig.server.set_submission_refusal(Some(Refusal::Temporary));
+    rig.core.send(rig.note("Old record"), 0).unwrap();
+    rig.sync();
+    let copies = rig.server.ids_in("drafts");
+    assert_eq!(copies.len(), 1);
+    // A record of the same copy from an earlier all-refused send whose destroy failed.
+    rig.server.add_refused_record(&copies[0], "bo@example.test", NO_MAILBOX);
+    rig.server.set_submission_refusal(None);
+    rig.sync();
+    // Not taken as sent (the row would be gone and the message lost): the copy is a draft, so
+    // the old record says nothing about this send. It goes, once, and the old record is gone.
+    assert_eq!(rig.server.submissions().len(), 1);
+    assert!(rig.core.drafts().unwrap().is_empty() && rig.core.pending_sends().unwrap().is_empty());
+    assert_eq!(rig.server.submission_records(), 0);
+    rig.sync();
+    assert_eq!(rig.server.submissions().len(), 1, "never twice");
+}
+
+#[test]
+fn the_record_of_a_send_stays_when_the_row_cannot_be_let_go() {
+    let rig = Rig::synced();
+    let db = rusqlite::Connection::open(&rig.db_path).unwrap();
+    db.execute_batch("CREATE TRIGGER keep_drafts BEFORE DELETE ON drafts BEGIN SELECT RAISE(ABORT, 'kept'); END;")
+        .unwrap();
+    rig.core.send(rig.note("Stuck row"), 0).unwrap();
+    rig.sync();
+    assert_eq!(rig.server.submissions().len(), 1);
+    assert_eq!(rig.server.submission_records(), 1, "the proof that it was sent stays");
+    db.execute_batch("DROP TRIGGER keep_drafts;").unwrap();
+    rig.sync();
+    assert_eq!(rig.server.submissions().len(), 1, "not sent a second time");
+    assert!(rig.core.pending_sends().unwrap().is_empty());
+    assert_eq!(rig.server.submission_records(), 0);
+}
+
+#[test]
 fn an_immediate_send_leaves_no_record_and_a_held_one_none_once_it_has_left() {
     let rig = Rig::synced();
     rig.core.send(rig.note("At once"), 0).unwrap();
@@ -1138,6 +1246,7 @@ fn a_sent_message_whose_copy_still_looks_like_a_draft_is_not_sent_again() {
     rig.sync();
     assert_eq!(rig.server.submissions().len(), 1, "not sent a second time");
     assert!(rig.core.pending_sends().unwrap().is_empty());
+    assert!(!rig.server.keywords_of(&sent[0].email_id).contains(&"$draft".to_string()), "the draft mark is put right");
 }
 
 #[test]
