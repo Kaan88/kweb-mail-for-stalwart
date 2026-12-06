@@ -60,6 +60,7 @@ use crate::{
     Error, Result,
 };
 pub use calendars::{task_facts, TaskFacts};
+pub use chat_events::card_addresses;
 pub(crate) use clock::local_naive as clock_local_naive;
 /// The instant at which the wall clock of a zone shows a local time (the chat's calendar tools).
 pub(crate) use clock::unix as local_unix;

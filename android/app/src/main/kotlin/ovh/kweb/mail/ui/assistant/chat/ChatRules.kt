@@ -504,7 +504,7 @@ object ChatRules {
                     if (old.description != new.description) add(old.description.ifBlank { words.none() })
                 }
                 if (was.isNotEmpty()) add(DetailLine(DetailField.BEFORE, was.joinToString(" · ")))
-                if (change.guestsTold && change.guests.isNotEmpty()) add(DetailLine(DetailField.SENT_TO, change.guests.joinToString(", ")))
+                if (change.guestsTold && change.guests.isNotEmpty()) add(DetailLine(DetailField.SENT_TO, guestLine(change.guests, words)))
             }
             is AiChange.DeleteEvent -> {
                 which(change.recurrenceId, change.series, words)?.let { add(DetailLine(DetailField.WHICH, it)) }
@@ -512,7 +512,10 @@ object ChatRules {
                 add(DetailLine(DetailField.WHEN, `when`(change.fields, words, locale, change.zone)))
                 if (change.fields.location.isNotBlank()) add(DetailLine(DetailField.PLACE, change.fields.location))
                 add(DetailLine(DetailField.IN, change.calendarName))
-                if (change.guests.isNotEmpty()) add(DetailLine(DetailField.SENT_TO, change.guests.joinToString(", ")))
+                // Only the organiser's cancellation goes to the guests; an invitation tells nobody.
+                if (change.role == uniffi.kweb_core.DeleteRole.ORGANISER && change.guests.isNotEmpty()) {
+                    add(DetailLine(DetailField.SENT_TO, guestLine(change.guests, words)))
+                }
             }
             else -> {}
         }
@@ -565,6 +568,15 @@ object ChatRules {
             else -> words.lasting(start, (fields.durationSecs / 60uL).toInt())
         }
     }
+
+    /** The guests on one line: each on one line itself, the first [GUESTS_SHOWN], then "and N more". */
+    fun guestLine(guests: List<String>, words: ChatWords): String {
+        val shown = guests.take(GUESTS_SHOWN).map { it.replace(Regex("\\s+"), " ").trim().take(120) }
+        val rest = guests.size - shown.size
+        return if (rest > 0) words.andMore(shown.joinToString(", "), rest) else shown.joinToString(", ")
+    }
+
+    private const val GUESTS_SHOWN = 10
 
     /** After an Undo: a change of a meeting the guests heard about is told to them again. */
     fun undoneTellsGuests(change: AiChange): Boolean = change is AiChange.ChangeEvent && change.guestsTold

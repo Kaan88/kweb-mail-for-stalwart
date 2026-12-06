@@ -32,10 +32,25 @@ fn as_card(fields: &AiEventFields) -> AiEventFields {
 
 /// The user's addresses; one that cannot be read leaves the role unknown, so nothing is done.
 async fn me_of(conn: &Connection) -> Result<Vec<String>> {
-    conn.my_addresses().await.map_err(|e| match e {
+    conn.my_addresses_strict().await.map_err(|e| match e {
         e @ Error::SignInNeeded { .. } => e,
         _ => Error::invalid(NOT_KNOWN),
     })
+}
+
+/// The addresses a card names for its guests ("Name <address>" or a bare address), lower case
+/// and sorted, to compare with [`jscal::guest_addresses`] of a fresh read.
+pub fn card_addresses(guests: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = guests
+        .iter()
+        .map(|g| match (g.rfind('<'), g.rfind('>')) {
+            (Some(open), Some(close)) if open < close => g[open + 1..close].trim().to_lowercase(),
+            _ => g.trim().to_lowercase(),
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// The fields of an event as a card shows them: the series (or the one event), or one occurrence.
@@ -64,7 +79,9 @@ impl Connection {
         before: &AiEventFields,
         after: &AiEventFields,
         role: DeleteRole,
+        guests: &[String],
     ) -> Result<()> {
+        let guests = card_addresses(guests);
         let account = self.calendar_account_id();
         let me = me_of(self).await?;
         match role {
@@ -78,6 +95,10 @@ impl Connection {
                 DeleteRole::Guest => return Err(Error::invalid(INVITATION)),
                 now if now != role => return Err(Error::invalid(EVENT_CHANGED)),
                 _ => {}
+            }
+            // Others added or taken off since the card: it no longer says who hears of it.
+            if jscal::guest_addresses(event, &me) != guests {
+                return Err(Error::invalid(EVENT_CHANGED));
             }
             let full = fields_of(event, &me, recurrence_id)?;
             let now = as_card(&full);
@@ -113,11 +134,12 @@ impl Connection {
     /// Returns what puts it back, or None when the guests were told (a cancellation cannot be
     /// taken back) or nothing was there. When it is not known whether it was deleted, the error
     /// comes with the snapshot.
+    #[allow(clippy::type_complexity)]
     pub async fn delete_event_checked(
         &self,
         id: &str,
         recurrence_id: Option<&str>,
-        check: &(dyn Fn(&AiEventFields, DeleteRole) -> Result<()> + Sync),
+        check: &(dyn Fn(&AiEventFields, DeleteRole, &[String]) -> Result<()> + Sync),
     ) -> std::result::Result<Option<String>, (Error, Option<String>)> {
         let plain = |e: Error| (e, None);
         let account = self.calendar_account_id();
@@ -135,17 +157,21 @@ impl Connection {
                 Err(Error::Invalid { .. }) if recurrence_id.is_some() => return Ok(None),
                 Err(e) => return Err(plain(e)),
             };
-            check(&as_card(&fields), role).map_err(plain)?;
+            let guests = jscal::guest_addresses(&event, &me);
+            check(&as_card(&fields), role, &guests).map_err(plain)?;
             let notify = role == DeleteRole::Organiser;
             if let Some(rid) = recurrence_id {
                 let previous = event["recurrenceOverrides"].get(rid).cloned().unwrap_or(Value::Null);
                 let snapshot = json!({ "kind": "occurrence", "id": id, "recurrenceId": rid, "previous": previous });
                 let keep = (!notify).then(|| snapshot.to_string());
-                let read = (as_card(&fields), role);
+                let read = (as_card(&fields), role, guests.clone());
                 let done = self
                     .change(&account, id, notify, |now| {
                         let fields_now = fields_of(now, &me, Some(rid)).map(|f| as_card(&f));
-                        if fields_now.ok() != Some(read.0.clone()) || jscal::delete_role(now, &me) != read.1 {
+                        if fields_now.ok() != Some(read.0.clone())
+                            || jscal::delete_role(now, &me) != read.1
+                            || jscal::guest_addresses(now, &me) != read.2
+                        {
                             return Err(Error::invalid(EVENT_CHANGED));
                         }
                         jscal::exclude_patch(now, rid)
@@ -154,7 +180,15 @@ impl Connection {
                 return match done {
                     Ok(()) => Ok(keep),
                     Err(e @ (Error::Invalid { .. } | Error::SignInNeeded { .. })) => Err((e, None)),
-                    Err(e) => Err((e, keep)),
+                    // The answer was lost: read once more. Excluded is done; still there is not.
+                    Err(e) => match self.event_get_in(&account, id).await {
+                        Ok((now, _)) => match fields_of(&now, &me, Some(rid)) {
+                            Err(Error::Invalid { .. }) => Ok(keep),
+                            _ => Err((e, None)),
+                        },
+                        Err(Error::Invalid { .. }) => Ok(keep),
+                        Err(_) => Err((e, keep)),
+                    },
                 };
             }
             let keep = (!notify).then(|| json!({ "kind": "event", "event": event }).to_string());
@@ -249,7 +283,9 @@ fn occurrence_patch(
             }
             (None, true) => {}
             (None, false) => {
-                places.insert("l1".into(), json!({ "@type": "Location", "name": place }));
+                // A key no place uses yet, as the editor's own save picks one.
+                let key = (1..).map(|n| format!("l{n}")).find(|k| !places.contains_key(k)).unwrap_or_default();
+                places.insert(key, json!({ "@type": "Location", "name": place }));
             }
         }
         entry.retain(|k, _| !k.starts_with("locations/"));

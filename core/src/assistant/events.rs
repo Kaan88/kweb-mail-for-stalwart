@@ -32,8 +32,8 @@ const NO_OCCURRENCE: &str = "'which' \"this\" needs the recurrence_id of the occ
 const NOT_REPEATING: &str = "that event does not repeat; leave out 'which' and 'recurrence_id'";
 const SAME: &str = "nothing would change";
 const SERIES_DATE: &str =
-    "for the whole series only the time of day can change; its first date stays. To move one day, \
-     change that occurrence (which \"this\")";
+    "for the whole series only the time of day can change; its first date stays. A date alone makes it \
+     all day only on its first date; to move one day, change that occurrence (which \"this\")";
 const BAD_START: &str = "the argument 'start' must be a local date or date and time such as 2026-11-12T10:00:00";
 const CHANGED: &str = "the event changed since it was suggested";
 const TITLE_CHARS: usize = 300;
@@ -173,11 +173,11 @@ pub(super) fn propose(look: &Look<'_>, env: &Env<'_>, kind: AiToolKind, args: &V
                 let (at, only_date) = parse_start(text).ok_or_else(|| Error::invalid(BAD_START))?;
                 let mut at = in_task_zone(at, only_date, detail.input.time_zone.as_deref(), env)?;
                 if series {
-                    // The whole series keeps its first date: only the time of day moves.
+                    // The whole series keeps its first date: only the time of day is taken.
                     let first = NaiveDateTime::parse_from_str(&before.start, LOCAL_FORMAT)
                         .map(|f| f.date())
                         .unwrap_or_else(|_| at.date());
-                    if at.date() != first && !only_date {
+                    if only_date && at.date() != first {
                         return refuse(SERIES_DATE);
                     }
                     at = first.and_time(at.time());
@@ -219,7 +219,7 @@ pub(super) fn propose(look: &Look<'_>, env: &Env<'_>, kind: AiToolKind, args: &V
                 before: AiEventFields { title: shown(&before.title), ..before },
                 after: AiEventFields { title: shown(&after.title), ..after },
                 guests_told: role == DeleteRole::Organiser,
-                guests: if role == DeleteRole::Organiser { guests_of(&detail) } else { Vec::new() },
+                guests: guests_of(&detail),
                 zone,
             })
         }
@@ -229,7 +229,7 @@ pub(super) fn propose(look: &Look<'_>, env: &Env<'_>, kind: AiToolKind, args: &V
             series,
             calendar_name,
             fields: AiEventFields { title: shown(&before.title), ..before },
-            guests: if role == DeleteRole::Organiser { guests_of(&detail) } else { Vec::new() },
+            guests: guests_of(&detail),
             role,
             zone,
         }),
@@ -244,23 +244,25 @@ pub(super) fn apply(writer: &dyn Writer, change: &AiChange) -> Applied {
         undo,
     };
     match change {
-        AiChange::ChangeEvent { event_id, recurrence_id, before, after, guests_told, .. } => {
+        AiChange::ChangeEvent { event_id, recurrence_id, before, after, guests_told, guests, .. } => {
             let role = if *guests_told { DeleteRole::Organiser } else { DeleteRole::Alone };
-            match writer.change_event_fields(event_id, recurrence_id.as_deref(), before, after, role) {
+            match writer.change_event_fields(event_id, recurrence_id.as_deref(), before, after, role, guests) {
                 Ok(()) => done(Some(Undo::EventFields {
                     id: event_id.clone(),
                     recurrence_id: recurrence_id.clone(),
                     from: after.clone(),
                     to: before.clone(),
                     role,
+                    guests: guests.clone(),
                 })),
                 Err(e) => Applied { result: Err(e), undo: None },
             }
         }
-        AiChange::DeleteEvent { event_id, recurrence_id, fields, role, .. } => {
-            let check = |now: &AiEventFields, now_role: DeleteRole| {
+        AiChange::DeleteEvent { event_id, recurrence_id, fields, role, guests, .. } => {
+            let card_guests = crate::jmap::card_addresses(guests);
+            let check = |now: &AiEventFields, now_role: DeleteRole, now_guests: &[String]| {
                 let same = AiEventFields { title: shown(&now.title), ..now.clone() } == *fields;
-                if same && now_role == *role {
+                if same && now_role == *role && now_guests == card_guests.as_slice() {
                     Ok(())
                 } else {
                     refuse(CHANGED)

@@ -90,6 +90,9 @@ interface ChatWords {
 
     /** "Wednesday …, 2 days". */
     fun lastingDays(start: String, days: Int): String
+
+    /** "Ann, Bo and 3 more". */
+    fun andMore(list: String, more: Int): String
 }
 
 /** The chat's wording from the string resources. */
@@ -220,6 +223,9 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
     override fun none(): String = resources.getString(R.string.chat_field_none)
 
     override fun wholeSeriesTime(): String = resources.getString(R.string.chat_event_series_time)
+
+    override fun andMore(list: String, more: Int): String =
+        resources.getQuantityString(R.plurals.chat_guests_more, more, list, more)
 
     override fun lastingDays(start: String, days: Int): String =
         resources.getQuantityString(R.plurals.chat_event_lasting_days, days, start, days)

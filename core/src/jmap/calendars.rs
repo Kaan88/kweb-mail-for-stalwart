@@ -108,6 +108,24 @@ impl Connection {
         Ok(out)
     }
 
+    /// Like [`Connection::my_addresses`], but a server that cannot be asked is an error: who the
+    /// user is on an event decides who the assistant's change tells.
+    pub async fn my_addresses_strict(&self) -> Result<Vec<String>> {
+        let mut out = vec![self.username().to_lowercase()];
+        let args = json!({ "accountId": self.calendar_account_id() });
+        let responses = self.calendar_call(&[("ParticipantIdentity/get", args)]).await?;
+        out.extend(identity_addresses(response(&responses, "ParticipantIdentity/get")?));
+        Ok(out)
+    }
+
+    /// Like [`Connection::event_detail`], with the user's addresses read strictly.
+    pub async fn event_detail_strict(&self, id: &str, recurrence_id: Option<&str>) -> Result<EventDetail> {
+        let account = self.calendar_account_id();
+        let (event, _) = self.event_get_in(&account, id).await?;
+        let (calendars, me) = (self.calendars_in(&account).await?, self.my_addresses_strict().await?);
+        jscal::detail_at(&event, &calendars, &me, recurrence_id)
+    }
+
     /// The agenda of `[from, to)`: the calendars as the server has them now, and the entries of
     /// the visible ones. A span longer than the server expands is `Error::Invalid`.
     pub async fn agenda(&self, from: i64, to: i64, zone: Tz) -> Result<(Vec<Calendar>, Vec<Occurrence>)> {

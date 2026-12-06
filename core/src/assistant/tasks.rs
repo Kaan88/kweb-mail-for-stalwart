@@ -60,7 +60,9 @@ pub fn one_at_a_time(change: &AiChange) -> bool {
 /// A title as a card shows it: one line, at most [`TITLE_CHARS`] characters. The checks compare
 /// the same form, so a card never stands for a task it does not show.
 pub(crate) fn shown(title: &str) -> String {
-    prompts::flatten(title).trim().chars().take(TITLE_CHARS).collect()
+    let cut: String = prompts::flatten(title).trim().chars().take(TITLE_CHARS).collect();
+    // Trimmed after the cut too, so that showing a shown title changes nothing.
+    cut.trim_end().to_string()
 }
 
 /// The task's own zone when it is not the phone's; None for the phone's zone or a floating time.
@@ -417,5 +419,9 @@ mod tests {
             Err(Error::Temporary { .. })
         ));
         assert_eq!(shown(&format!("A\nB {}", "x".repeat(400))).chars().count(), TITLE_CHARS);
+        // Showing a shown title changes nothing, also when the cut ends on a space.
+        let spaced = format!("{} tail", "y".repeat(TITLE_CHARS - 1));
+        assert_eq!(shown(&shown(&spaced)), shown(&spaced));
+        assert!(!shown(&spaced).ends_with(' '));
     }
 }

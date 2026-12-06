@@ -317,7 +317,8 @@ fn description(kind: AiToolKind) -> &'static str {
             "Suggests changing one calendar entry (by its id from list_events): its title, start, length, \
              place or description; what is left out stays. For a repeating entry say which: \"this\" with the \
              occurrence's recurrence_id, or \"all\" (for the whole series only the time of day of the start \
-             can change; its first date stays). A meeting the user organises with guests is changed with an \
+             is taken, the date is ignored and its first date stays; a date without a time moves it to all day \
+             only when it is the series' first date). A meeting the user organises with guests is changed with an \
              update to the guests; an invitation from someone else cannot be changed. The user sees a card and \
              decides."
         }
@@ -1911,6 +1912,7 @@ pub(crate) mod fake {
             before: &crate::model::AiEventFields,
             after: &crate::model::AiEventFields,
             _role: crate::model::DeleteRole,
+            _guests: &[String],
         ) -> Result<()> {
             self.calls.borrow_mut().push(Call::EventFields(
                 id.to_string(),
@@ -1932,7 +1934,7 @@ pub(crate) mod fake {
             &self,
             id: &str,
             recurrence_id: Option<&str>,
-            check: &(dyn Fn(&crate::model::AiEventFields, crate::model::DeleteRole) -> Result<()> + Sync),
+            check: &(dyn Fn(&crate::model::AiEventFields, crate::model::DeleteRole, &[String]) -> Result<()> + Sync),
         ) -> std::result::Result<Option<String>, (Error, Option<String>)> {
             let detail = self.event(id, recurrence_id).map_err(|e| (e, None))?;
             let input = detail.input;
@@ -1944,7 +1946,7 @@ pub(crate) mod fake {
                 location: input.location,
                 description: input.description,
             };
-            check(&fields, crate::model::DeleteRole::Alone).map_err(|e| (e, None))?;
+            check(&fields, crate::model::DeleteRole::Alone, &[]).map_err(|e| (e, None))?;
             self.calls.borrow_mut().push(Call::DeleteEvent(id.to_string()));
             let mut entries = self.entries.borrow_mut();
             let at = entries.iter().position(|o| o.event_id == id).ok_or_else(|| (Error::invalid("gone"), None))?;

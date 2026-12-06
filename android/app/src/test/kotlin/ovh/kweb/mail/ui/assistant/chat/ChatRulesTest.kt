@@ -126,6 +126,7 @@ class ChatRulesTest {
         override fun none() = "(none)"
         override fun wholeSeriesTime() = "Series time"
         override fun lastingDays(start: String, days: Int) = "$start, $days days"
+        override fun andMore(list: String, more: Int) = "$list and $more more"
     }
 
     private fun settings(enabled: Boolean = true, consented: Boolean = true, allowChat: Boolean = true, chatConsented: Boolean = true) = AiSettings(
@@ -474,6 +475,11 @@ class ChatRulesTest {
         assertEquals(DetailLine(DetailField.WHICH, "Series time"), ChatRules.detailLines(series, Words, Locale.UK, zone)[0])
         val day = old.copy(allDay = true, start = "2026-11-20T00:00:00", durationSecs = 172_800uL)
         assertTrue(ChatRules.`when`(day, Words, Locale.UK, null).endsWith("2 days"))
+        val many = (1..12).map { "Guest $it <g$it@example.test>" }
+        assertTrue(ChatRules.guestLine(many, Words).endsWith("Guest 10 <g10@example.test> and 2 more"))
+        assertEquals("A B", ChatRules.guestLine(listOf("A\nB"), Words))
+        // An invitation's delete names nobody it is sent to.
+        assertTrue(ChatRules.detailLines(delete, Words, Locale.UK, zone).none { it.field == DetailField.SENT_TO })
         assertEquals(DetailLine(DetailField.WHICH, "The whole series"), ChatRules.detailLines(delete, Words, Locale.UK, zone)[0])
         assertEquals("Deletes (GUEST)", ChatRules.warning(AiProposal("p", AiRisk.CONFIRM, delete), Words))
         val unknown = ChatRules.applyFailed(delete, CoreException.Temporary("offline")) as CardState.Failed

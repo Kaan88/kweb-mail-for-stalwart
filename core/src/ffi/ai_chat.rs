@@ -175,7 +175,10 @@ impl Reader for CoreReader<'_> {
     fn event(&self, id: &str, recurrence_id: Option<&str>) -> Result<EventDetail> {
         self.check()?;
         self.core
-            .with_connection_within(Some(TOOL_BUDGET), |conn| async move { conn.event_detail(id, recurrence_id).await })
+            // Who the user is on it decides who a suggested change tells: read strictly.
+            .with_connection_within(Some(TOOL_BUDGET), |conn| async move {
+                conn.event_detail_strict(id, recurrence_id).await
+            })
     }
 
     fn filters(&self) -> Result<FilterRules> {
@@ -377,10 +380,11 @@ impl Writer for CoreWriter<'_> {
         before: &crate::model::AiEventFields,
         after: &crate::model::AiEventFields,
         role: crate::model::DeleteRole,
+        guests: &[String],
     ) -> Result<()> {
         self.check()?;
         self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move {
-            conn.change_event_fields(id, recurrence_id, before, after, role).await
+            conn.change_event_fields(id, recurrence_id, before, after, role, guests).await
         })?;
         self.core.store.agenda_forget_event(self.check()?, id)
     }
@@ -389,7 +393,7 @@ impl Writer for CoreWriter<'_> {
         &self,
         id: &str,
         recurrence_id: Option<&str>,
-        check: &(dyn Fn(&crate::model::AiEventFields, crate::model::DeleteRole) -> Result<()> + Sync),
+        check: &(dyn Fn(&crate::model::AiEventFields, crate::model::DeleteRole, &[String]) -> Result<()> + Sync),
     ) -> std::result::Result<Option<String>, (Error, Option<String>)> {
         self.check().map_err(|e| (e, None))?;
         let outcome = self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move {

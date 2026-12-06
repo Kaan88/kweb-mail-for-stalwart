@@ -199,6 +199,10 @@
     <string name="chat_detail_sent_to">Sent to</string>
     <string name="chat_event_series_time">The whole series: only the time of day changes, the first date stays</string>
     <string name="chat_undone_guests">Undone; the guests got an update again</string>
+    <plurals name="chat_guests_more">
+        <item quantity="one">%1$s and %2$d more</item>
+        <item quantity="other">%1$s and %2$d more</item>
+    </plurals>
     <plurals name="chat_event_lasting_days">
         <item quantity="one">%1$s, %2$d day</item>
         <item quantity="other">%1$s, %2$d days</item>

@@ -256,6 +256,21 @@ pub(super) fn strip_mailto(address: &str) -> &str {
 
 /// A participant's address: `calendarAddress` (newer drafts), else where scheduling messages
 /// go (`sendTo`, which is what Stalwart 1.1 writes).
+/// The addresses of everyone on an event but the user, lower case and sorted.
+pub fn guest_addresses(event: &Value, me: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = event["participants"]
+        .as_object()
+        .into_iter()
+        .flat_map(Map::values)
+        .filter_map(address_of)
+        .map(str::to_lowercase)
+        .filter(|a| !me.contains(a))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
 fn address_of(participant: &Value) -> Option<&str> {
     let send_to = participant["sendTo"].as_object().into_iter().flat_map(Map::values);
     let found = text(participant, "calendarAddress")
