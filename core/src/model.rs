@@ -196,9 +196,10 @@ impl SearchFilter {
         words(wanted).iter().all(|w| have.contains(w))
     }
 
-    /// The sender part, trimmed; None when blank.
+    /// The sender part, trimmed; None when blank or when it has no word in it (only punctuation,
+    /// which the server's search would not find anything with either).
     pub fn sender(&self) -> Option<&str> {
-        self.from.as_deref().map(str::trim).filter(|s| !s.is_empty())
+        self.from.as_deref().map(str::trim).filter(|s| s.chars().any(char::is_alphanumeric))
     }
 }
 

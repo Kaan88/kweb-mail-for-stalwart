@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
@@ -29,6 +30,8 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -68,14 +71,21 @@ fun SearchScreen(onBack: () -> Unit, onOpen: (threadId: String, messageId: Strin
     val focus = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
     LaunchedEffect(Unit) { focus.requestFocus() }
-    // The field keeps its own cursor; words put there from outside (a recent search) leave it at the end.
+    // The field keeps its own cursor and composing text; it is set here only where the words come from
+    // outside (a recent search, the clear button), with the cursor at the end.
     var field by remember { mutableStateOf(TextFieldValue(state.query, TextRange(state.query.length))) }
-    LaunchedEffect(state.query) {
-        if (field.text != state.query) field = TextFieldValue(state.query, TextRange(state.query.length))
+    val snackbar = remember { SnackbarHostState() }
+    val folderGone = stringResource(R.string.search_folder_gone)
+    LaunchedEffect(state.scopeDropped) {
+        if (state.scopeDropped) {
+            vm.scopeDroppedShown()
+            snackbar.showSnackbar(folderGone)
+        }
     }
 
     // A Surface, so the text inside takes onBackground (a bare Column would leave it black in the dark theme).
     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background, contentColor = MaterialTheme.colorScheme.onBackground) {
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize()) {
         Surface(
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -109,7 +119,10 @@ fun SearchScreen(onBack: () -> Unit, onOpen: (threadId: String, messageId: Strin
                     ),
                 )
                 if (state.query.isNotEmpty()) {
-                    IconButton(onClick = { vm.onQueryChange("") }) {
+                    IconButton(onClick = {
+                        field = TextFieldValue("")
+                        vm.onQueryChange("")
+                    }) {
                         Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.search_clear))
                     }
                 }
@@ -119,7 +132,14 @@ fun SearchScreen(onBack: () -> Unit, onOpen: (threadId: String, messageId: Strin
         when (val results = state.results) {
             SearchResults.Idle ->
                 if (state.query.isEmpty() && state.recents.isNotEmpty()) {
-                    Recents(state.recents, onPick = vm::onQueryChange, onForget = vm::forgetRecent)
+                    Recents(
+                        state.recents,
+                        onPick = {
+                            field = TextFieldValue(it, TextRange(it.length))
+                            vm.onQueryChange(it)
+                        },
+                        onForget = vm::forgetRecent,
+                    )
                 } else {
                     Note(stringResource(R.string.search_idle))
                 }
@@ -138,6 +158,8 @@ fun SearchScreen(onBack: () -> Unit, onOpen: (threadId: String, messageId: Strin
                 },
             )
         }
+    }
+    SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
     }
     }
 }
@@ -227,6 +249,7 @@ private fun FilterRow(state: SearchState, onChange: (SearchFilters) -> Unit) {
                     value = text,
                     onValueChange = { text = it },
                     label = { Text(stringResource(R.string.search_from_label)) },
+                    supportingText = { Text(stringResource(R.string.search_from_support)) },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                     keyboardActions = KeyboardActions(onDone = {

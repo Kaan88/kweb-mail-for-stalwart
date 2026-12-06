@@ -95,6 +95,12 @@ impl Reader for CoreReader<'_> {
             return Ok(SearchResult { messages: Vec::new(), from_cache: false });
         }
         let store = &self.core.store;
+        // A folder that is not there is refused in words, as in `Core::search_with`.
+        if let Some(id) = mailbox_id {
+            if store.get_mailbox(account_id, id)?.is_none() {
+                return Err(Error::invalid("that folder no longer exists"));
+            }
+        }
         let found = self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move {
             sync::search(&conn, store, account_id, query, mailbox_id, limit as usize).await
         });

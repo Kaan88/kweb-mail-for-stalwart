@@ -69,6 +69,12 @@ class SearchRulesTest {
         assertFalse(SearchFilters(from = "  ").narrowed)
     }
 
+    @Test fun aSenderWithoutLettersIsNoCondition() {
+        assertNull(SearchRules.coreFilter(SearchFilters(from = " @ "), emptyList(), 0).from)
+        assertFalse(SearchFilters(from = "@.").narrowed)
+        assertTrue(SearchFilters(from = "@ada").narrowed)
+    }
+
     @Test fun scopeAloneDoesNotNarrow() {
         assertFalse(SearchFilters(thisFolder = true).narrowed)
         assertTrue(SearchFilters(unreadOnly = true).narrowed)

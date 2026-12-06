@@ -108,6 +108,8 @@
     <string name="search_chip_from">From</string>
     <string name="search_chip_from_value">From: %1$s</string>
     <string name="search_from_title">Sent by</string>
+    <string name="search_from_support">Whole words of the name or address</string>
+    <string name="search_folder_gone">That folder is gone. Searching all mail.</string>
     <string name="search_from_label">Name or address</string>
     <string name="search_from_set">Set</string>
     <string name="search_chip_attachment">Has attachment</string>

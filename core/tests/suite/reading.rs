@@ -511,6 +511,8 @@ fn a_search_can_be_narrowed_by_sender_attachment_date_unread_and_folder() {
     assert!(found_ids(&rig.core, "example", narrow(&|n| n.from = Some("mar".into()))).is_empty());
     assert_eq!(found_ids(&rig.core, "example", narrow(&|n| n.from = Some("keller MARIA".into()))), [E1]);
     assert_eq!(found_ids(&rig.core, "example", narrow(&|n| n.from = Some("maria@example.test".into()))), [E1]);
+    // Punctuation alone is no sender at all.
+    assert_eq!(found_ids(&rig.core, "example", narrow(&|n| n.from = Some(" @ ".into()))).len(), 5);
     // A folder and the folders below it: any of them.
     assert_eq!(
         found_ids(&rig.core, "example", narrow(&|n| n.mailbox_ids = vec![ARCHIVE_ID.into(), INBOX_ID.into()])).len(),

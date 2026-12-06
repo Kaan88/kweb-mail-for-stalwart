@@ -46,6 +46,8 @@ data class SearchState(
     val mailboxes: List<Mailbox> = emptyList(),
     /** The last searches, newest first; shown while the field is empty. */
     val recents: List<String> = emptyList(),
+    /** The folder the search was scoped to is gone, so all mail was searched: the screen says so once. */
+    val scopeDropped: Boolean = false,
 )
 
 /** Searches the mail 400 ms after the last key, and only the newest query counts. */
@@ -124,6 +126,9 @@ class SearchViewModel(app: Application, private val session: AccountSession) : A
             loadRecents()
         }
     }
+
+    /** The screen has told the user that the folder is gone. */
+    fun scopeDroppedShown() = stateFlow.update { it.copy(scopeDropped = false) }
 
     /** A chip changed: the words are searched again with the new conditions. */
     fun setFilters(filters: SearchFilters) {
@@ -214,7 +219,13 @@ class SearchViewModel(app: Application, private val session: AccountSession) : A
         stateFlow.update {
             val live = SearchRules.liveScope(it.scope, folders.map { m -> m.id })
             if (it.scope.isNotEmpty() && live.isEmpty()) {
-                it.copy(mailboxes = folders, scope = emptyList(), folder = null, filters = it.filters.copy(thisFolder = false))
+                it.copy(
+                    mailboxes = folders,
+                    scope = emptyList(),
+                    folder = null,
+                    filters = it.filters.copy(thisFolder = false),
+                    scopeDropped = it.filters.thisFolder,
+                )
             } else {
                 it.copy(mailboxes = folders, scope = live)
             }

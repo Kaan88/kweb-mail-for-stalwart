@@ -367,7 +367,7 @@ impl Connection {
             conditions.push(email::query::Filter::not_keyword("$seen").into());
         }
         let filter = if conditions.len() == 1 { conditions.remove(0) } else { Filter::and(conditions) };
-        self.query_ids(filter, 0, limit).await
+        self.query_ids_with(filter, 0, limit, true).await
     }
 
     async fn query_ids(
@@ -376,6 +376,17 @@ impl Connection {
         position: usize,
         limit: usize,
     ) -> Result<Vec<String>> {
+        self.query_ids_with(filter, position, limit, false).await
+    }
+
+    /// `strict`: an `invalidArguments` answer is a refusal (`Error::Invalid`), not a transient failure.
+    async fn query_ids_with(
+        &self,
+        filter: Filter<email::query::Filter>,
+        position: usize,
+        limit: usize,
+        strict: bool,
+    ) -> Result<Vec<String>> {
         let position = i32::try_from(position).map_err(|_| Error::invalid("message position too large"))?;
         let mut req = self.client.build();
         req.query_email()
@@ -383,7 +394,8 @@ impl Connection {
             .sort([email::query::Comparator::received_at().descending()])
             .position(position)
             .limit(limit);
-        let mut resp = req.send_query_email().await.map_err(from_jmap)?;
+        let mut resp =
+            req.send_query_email().await.map_err(|e| if strict { errors::from_jmap_query(e) } else { from_jmap(e) })?;
         Ok(resp.take_ids())
     }
 

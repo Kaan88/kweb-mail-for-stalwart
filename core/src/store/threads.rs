@@ -43,6 +43,9 @@ struct Members {
     senders: Vec<String>,
 }
 
+/// How many cached rows an offline search with a sender is read through before the sender is matched.
+const SENDER_PREREAD: u32 = 5000;
+
 /// Escapes `%`, `_` and `\` so the text is matched literally by `LIKE ... ESCAPE '\'`.
 fn like_pattern(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
@@ -209,7 +212,7 @@ impl Store {
             .map_err(|e| crate::Error::invalid(e.to_string()))?;
         let after = narrow.after_secs;
         // The sender is matched in Rust (whole words, like the server), so the page is cut afterwards.
-        let sql_limit = if narrow.sender().is_some() { u32::MAX } else { limit };
+        let sql_limit = if narrow.sender().is_some() { SENDER_PREREAD } else { limit };
         let found = self.read(|c| {
             let sql = format!(
                 "SELECT {COLUMNS} FROM messages m

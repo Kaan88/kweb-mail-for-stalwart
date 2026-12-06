@@ -19,8 +19,11 @@ data class SearchFilters(
     val date: DateRange = DateRange.ANY,
     val unreadOnly: Boolean = false,
 ) {
+    /** The sender as the search uses it: nothing when it has no letter or digit in it (the server finds nothing with only punctuation). */
+    val sender: String? get() = from.trim().takeIf { s -> s.any { it.isLetterOrDigit() } }
+
     /** Anything besides the scope narrows the search. */
-    val narrowed: Boolean get() = from.isNotBlank() || hasAttachment || date != DateRange.ANY || unreadOnly
+    val narrowed: Boolean get() = sender != null || hasAttachment || date != DateRange.ANY || unreadOnly
 }
 
 /** Why a search found nothing, which decides what the screen says and offers. */
@@ -39,7 +42,7 @@ object SearchRules {
     /** What the core is asked, from the chips; [scope] is the folder the search was opened from, with its subfolders when the list showed them. */
     fun coreFilter(filters: SearchFilters, scope: List<String>, nowSecs: Long): SearchFilter = SearchFilter(
         mailboxIds = if (scopedToFolder(filters, scope)) scope else emptyList(),
-        from = filters.from.trim().ifEmpty { null },
+        from = filters.sender,
         hasAttachment = filters.hasAttachment,
         afterSecs = filters.date.days?.let { nowSecs - it * DAY_SECONDS },
         unreadOnly = filters.unreadOnly,
