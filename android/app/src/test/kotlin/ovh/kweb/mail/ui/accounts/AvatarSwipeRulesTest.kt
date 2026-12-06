@@ -20,6 +20,14 @@ class AvatarSwipeRulesTest {
     }
 
     @Test
+    fun anAccountThatNeedsSignInIsSkipped() {
+        val r = rows(0, 4).mapIndexed { i, row -> if (i == 1 || i == 3) row.copy(needsSignIn = true) else row }
+        assertEquals("a2", AvatarSwipeRules.target(r, AvatarSwipe.NEXT))
+        assertEquals("a2", AvatarSwipeRules.target(r, AvatarSwipe.PREVIOUS))
+        assertNull(AvatarSwipeRules.target(rows(0, 2).map { if (it.active) it else it.copy(needsSignIn = true) }, AvatarSwipe.NEXT))
+    }
+
+    @Test
     fun oneAccountOrNoneShownDoesNothing() {
         assertNull(AvatarSwipeRules.target(rows(0, 1), AvatarSwipe.NEXT))
         assertNull(AvatarSwipeRules.target(emptyList(), AvatarSwipe.PREVIOUS))

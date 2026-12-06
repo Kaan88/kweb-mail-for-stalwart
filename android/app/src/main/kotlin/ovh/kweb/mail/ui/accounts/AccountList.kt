@@ -1,16 +1,11 @@
 package ovh.kweb.mail.ui.accounts
 
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
+import androidx.compose.animation.core.tween
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
@@ -225,10 +220,11 @@ fun AccountAvatarButton(modifier: Modifier = Modifier, ui: AccountsUi = LocalAcc
 }
 
 /**
- * The round letter of the shown account. A tap calls [onOpen] (the account sheet); a vertical swipe moves to the
- * next (up) or previous (down) account, as in Gmail, through the same [AccountsUi.onSwitch] as the sheet, with a
- * short haptic and the letter sliding. With one account the letter only gives a small bounce. The same two moves
- * are offered as accessibility actions.
+ * The round letter of the shown account. A tap calls [onOpen] (the account sheet). A vertical swipe moves to the
+ * next (up) or previous (down) account through the same [AccountsUi.onSwitch] as the sheet: the letter follows the
+ * finger, and past the threshold it slides out with a light haptic before the switch is made (the new letter then
+ * stands in its place, as the screen is rebuilt for the new account). With one account the letter only gives a
+ * little. A swipe is ignored while a switch is pending. The same two moves are offered as accessibility actions.
  */
 @Composable
 fun SwipeableAvatar(ui: AccountsUi, onOpen: () -> Unit, modifier: Modifier = Modifier, fallbackInitial: String = "?") {
@@ -236,25 +232,37 @@ fun SwipeableAvatar(ui: AccountsUi, onOpen: () -> Unit, modifier: Modifier = Mod
     val haptic = LocalHapticFeedback.current
     val density = LocalDensity.current
     val threshold = with(density) { AvatarSwipeRules.THRESHOLD_DP.dp.toPx() }
+    val slideOut = with(density) { 40.dp.toPx() }
     val maxPull = with(density) { 10.dp.toPx() }
     val rows by rememberUpdatedState(ui.rows)
     val onSwitch by rememberUpdatedState(ui.onSwitch)
-    // The way the last switch went, so that the new letter comes in from the side it was swiped towards.
-    var slide by remember { mutableIntStateOf(1) }
     val pull = remember { Animatable(0f) }
+    // True from the slide-out until the shown account changes (or a moment passes without it doing so).
+    var pending by remember(active?.id) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val nextLabel = stringResource(R.string.accounts_next)
     val previousLabel = stringResource(R.string.accounts_previous)
 
+    fun back() {
+        scope.launch { pull.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy)) }
+    }
+
     fun go(swipe: AvatarSwipe): Boolean {
         val target = AvatarSwipeRules.target(rows, swipe)
-        if (target == null) {
-            scope.launch { pull.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy)) }
+        if (target == null || pending) {
+            back()
             return false
         }
-        slide = if (swipe == AvatarSwipe.NEXT) 1 else -1
-        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-        onSwitch(target)
+        pending = true
+        haptic.performHapticFeedback(HapticFeedbackType.SegmentTick)
+        scope.launch {
+            pull.animateTo(if (swipe == AvatarSwipe.NEXT) -slideOut else slideOut, tween(110))
+            onSwitch(target)
+            // If the switch did not come (or this composition stays), put the letter back after a moment.
+            delay(1500)
+            pending = false
+            pull.snapTo(0f)
+        }
         return true
     }
 
@@ -266,15 +274,16 @@ fun SwipeableAvatar(ui: AccountsUi, onOpen: () -> Unit, modifier: Modifier = Mod
                 detectVerticalDragGestures(
                     onDragStart = { total = 0f },
                     onDragEnd = {
-                        AvatarSwipeRules.direction(total, threshold)?.let { go(it) }
-                        scope.launch { pull.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy)) }
+                        val swipe = AvatarSwipeRules.direction(total, threshold)
+                        if (swipe == null || !go(swipe)) back()
                     },
-                    onDragCancel = { scope.launch { pull.animateTo(0f) } },
+                    onDragCancel = { back() },
                 ) { change, dy ->
                     change.consume()
+                    if (pending) return@detectVerticalDragGestures
                     total += dy
-                    // With one account the letter gives a little; with several it stays put and the slide does the work.
-                    if (rows.size < 2) scope.launch { pull.snapTo((pull.value + dy / 3).coerceIn(-maxPull, maxPull)) }
+                    val limit = if (rows.size < 2) maxPull else slideOut
+                    scope.launch { pull.snapTo((pull.value + dy).coerceIn(-limit, limit)) }
                 }
             }
             .clickable(onClickLabel = stringResource(R.string.accounts_open_switcher), onClick = onOpen)
@@ -286,14 +295,8 @@ fun SwipeableAvatar(ui: AccountsUi, onOpen: () -> Unit, modifier: Modifier = Mod
                     )
                 }
             }
-            .graphicsLayer { translationY = pull.value },
+            .graphicsLayer { translationY = pull.value; alpha = 1f - kotlin.math.abs(pull.value) / slideOut * 0.8f },
     ) {
-        AnimatedContent(
-            targetState = active?.id to (active?.initial ?: fallbackInitial),
-            transitionSpec = {
-                (slideInVertically { it * slide } + fadeIn()) togetherWith (slideOutVertically { -it * slide } + fadeOut())
-            },
-            label = "avatar",
-        ) { (_, initial) -> Avatar(initial, size = 36.dp) }
+        Avatar(active?.initial ?: fallbackInitial, size = 36.dp)
     }
 }
