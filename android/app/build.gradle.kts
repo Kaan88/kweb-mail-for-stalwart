@@ -26,6 +26,17 @@ val rustSourceFiles = files(
     rustRepoRoot.resolve("Cargo.lock"),
 )
 
+/** Where cargo is: on the PATH, or else where rustup put it (F-Droid's build server does not pass a PATH on). */
+object Cargo {
+    val exe: String by lazy {
+        val name = if (System.getProperty("os.name").lowercase().contains("win")) "cargo.exe" else "cargo"
+        val onPath = System.getenv("PATH").orEmpty().split(File.pathSeparator).any { File(it, name).isFile }
+        val cargoHome = System.getenv("CARGO_HOME") ?: File(System.getProperty("user.home"), ".cargo").path
+        val installed = File(cargoHome, "bin/$name")
+        if (!onPath && installed.isFile) installed.absolutePath else "cargo"
+    }
+}
+
 abstract class CargoNdkTask @Inject constructor(private val exec: ExecOperations) : DefaultTask() {
     @get:Internal abstract val repoRoot: DirectoryProperty
     @get:InputFiles @get:PathSensitive(PathSensitivity.RELATIVE) abstract val rustSources: ConfigurableFileCollection
@@ -56,9 +67,9 @@ abstract class CargoNdkTask @Inject constructor(private val exec: ExecOperations
         val root = repoRoot.get().asFile
         val problems = mutableListOf<String>()
 
-        if (probe("cargo", "--version", dir = root) == null) {
+        if (probe(Cargo.exe, "--version", dir = root) == null) {
             problems += "cargo is not on PATH (install Rust from https://rustup.rs)."
-        } else if (probe("cargo", "ndk", "--version", dir = root) == null) {
+        } else if (probe(Cargo.exe, "ndk", "--version", dir = root) == null) {
             problems += "cargo-ndk is not installed (cargo install cargo-ndk)."
         }
         val sdk = System.getenv("ANDROID_HOME") ?: System.getenv("ANDROID_SDK_ROOT")
@@ -82,11 +93,20 @@ abstract class CargoNdkTask @Inject constructor(private val exec: ExecOperations
         out.mkdirs()
         exec.exec {
             workingDir = root
-            val cmd = mutableListOf("cargo", "ndk")
+            val cmd = mutableListOf(Cargo.exe, "ndk")
             abis.get().forEach { cmd += listOf("-t", it) }
             cmd += listOf("--platform", minSdk.get().toString(), "-o", out.absolutePath, "build", "-p", "kweb-core")
-            if (release.get()) cmd += "--release"
+            if (release.get()) cmd += listOf("--release", "--locked")
             commandLine(cmd)
+            if (release.get()) {
+                // Same bytes from any checkout path and any user: no build paths in the library, no build id.
+                val cargoHome = System.getenv("CARGO_HOME") ?: File(System.getProperty("user.home"), ".cargo").path
+                environment(
+                    "RUSTFLAGS",
+                    "--remap-path-prefix=${root.absolutePath}=/kweb --remap-path-prefix=$cargoHome=/cargo " +
+                        "-C link-arg=-Wl,--build-id=none",
+                )
+            }
         }
     }
 }
@@ -110,7 +130,7 @@ abstract class UniffiBindingsTask @Inject constructor(private val exec: ExecOper
         } else {
             exec.exec {
                 workingDir = root
-                commandLine("cargo", "build", "-p", "kweb-core")
+                commandLine(Cargo.exe, "build", "-p", "kweb-core")
             }
             val os = System.getProperty("os.name").lowercase()
             val fileName = when {
@@ -129,7 +149,7 @@ abstract class UniffiBindingsTask @Inject constructor(private val exec: ExecOper
         exec.exec {
             workingDir = root
             commandLine(
-                "cargo", "run", "-q", "-p", "kweb-core", "--features", "bindgen", "--bin", "uniffi-bindgen", "--",
+                Cargo.exe, "run", "-q", "-p", "kweb-core", "--features", "bindgen", "--bin", "uniffi-bindgen", "--",
                 "generate", library.absolutePath, "--language", "kotlin", "--no-format", "--out-dir", out.absolutePath,
             )
         }
@@ -138,7 +158,9 @@ abstract class UniffiBindingsTask @Inject constructor(private val exec: ExecOper
 
 // ---------------------------------------------------------------------------------------------
 // rustls-platform-verifier: the Kotlin half must have exactly the version of the Rust crate
-// `rustls-platform-verifier-android` in Cargo.lock.
+// `rustls-platform-verifier-android` in Cargo.lock. The Kotlin half is copied into the app
+// (src/main/kotlin/org/rustls/platformverifier, see android/third_party/rustls-platform-verifier/README.md),
+// so the build stops when the crate moves on and the copy did not.
 // ---------------------------------------------------------------------------------------------
 
 val rustlsVerifierVersion: Provider<String> =
@@ -153,8 +175,8 @@ val rustlsVerifierVersion: Provider<String> =
 // Version: the one place. versionCode goes up by one per release; versionName is the release name.
 // ---------------------------------------------------------------------------------------------
 
-val appVersionCode = 2
-val appVersionName = "0.1.0"
+val appVersionCode = 7
+val appVersionName = "0.2.4"
 
 // Release signing: the key lives outside the repository (see dev/README.md, "Release").
 val keystorePropertiesFile: File? =
@@ -168,6 +190,8 @@ val keystoreProperties = Properties().also { props ->
 android {
     namespace = "ovh.kweb.mail"
     compileSdk = 36
+    // Pinned for the same bytes everywhere (r28c); the recipe in dev/fdroid names the same one.
+    ndkVersion = "28.2.13676358"
 
     defaultConfig {
         applicationId = "ovh.kweb.mail"
@@ -177,6 +201,14 @@ android {
         versionName = appVersionName
         // Also filters the ABIs of JNA's bundled libjnidispatch.
         ndk { abiFilters += rustAbis }
+        // False in the "fdroid" flavor, which has no updater.
+        buildConfigField("boolean", "UPDATER", "true")
+    }
+
+    // No signing blob in the APK: it is not reproducible and F-Droid does not want it.
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
     }
 
     signingConfigs {
@@ -204,6 +236,21 @@ android {
         }
     }
 
+    // Two stores. "github" is the build with the updater. "fdroid" has none (src/fdroid/AndroidManifest.xml):
+    // F-Droid delivers updates itself. F-Droid's build server has no keystore, so its APK comes out unsigned;
+    // built here with the keystore it carries the project's signature (for a reproducible-build entry).
+    flavorDimensions += "store"
+    productFlavors {
+        create("github") {
+            dimension = "store"
+            isDefault = true
+        }
+        create("fdroid") {
+            dimension = "store"
+            buildConfigField("boolean", "UPDATER", "false")
+        }
+    }
+
     buildFeatures {
         compose = true
         buildConfig = true
@@ -213,6 +260,23 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+}
+
+// The F-Droid flavor is only ever released: no fdroidDebug, so assembleDebug builds one APK.
+val vendoredRustlsVerifier = "0.2.0"
+tasks.named("preBuild") {
+    val locked = rustlsVerifierVersion
+    val vendored = vendoredRustlsVerifier
+    doFirst {
+        check(locked.get() == vendored) {
+            "Cargo.lock has rustls-platform-verifier-android ${locked.get()}, the copied Kotlin half is $vendored: " +
+                "see android/third_party/rustls-platform-verifier/README.md"
+        }
+    }
+}
+
+androidComponents.beforeVariants { variant ->
+    if (variant.productFlavors.any { it.second == "fdroid" } && variant.buildType == "debug") variant.enable = false
 }
 
 androidComponents.onVariants { variant ->
@@ -255,5 +319,4 @@ dependencies {
     testImplementation(libs.junit)
 
     implementation(libs.jna.get().let { "${it.module}:${it.versionConstraint.requiredVersion}@aar" })
-    implementation(rustlsVerifierVersion.map { "org.rustls:rustls-platform-verifier:$it" })
 }

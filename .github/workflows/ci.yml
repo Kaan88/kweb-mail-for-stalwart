@@ -17,7 +17,7 @@ jobs:
   core:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -33,9 +33,9 @@ jobs:
     needs: core
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "21"
@@ -46,12 +46,14 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - run: cargo install cargo-ndk --locked
+      - run: cargo install cargo-ndk --locked --version 4.1.2
 
-      # Preinstalled NDK on GitHub-hosted runners; exported for later steps.
-      - run: echo "ANDROID_NDK_HOME=$ANDROID_NDK_LATEST_HOME" >> "$GITHUB_ENV"
+      # The NDK the release is built with (ndkVersion in android/app/build.gradle.kts); exported for later steps.
+      - run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
 
       - run: chmod +x gradlew
         working-directory: android
@@ -59,7 +61,7 @@ jobs:
       - run: ./gradlew assembleDebug
         working-directory: android
 
-      - run: ./gradlew testDebugUnitTest lintDebug
+      - run: ./gradlew testGithubDebugUnitTest lintGithubDebug
         working-directory: android
 
       - name: Build the release APK
@@ -85,12 +87,116 @@ jobs:
           test -n "$libs"
           "$nm" -D --defined-only "$libs" | grep -w Java_ovh_kweb_mail_Tls_init
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: kweb-mail-debug-apk
-          path: android/app/build/outputs/apk/debug/*.apk
+          path: android/app/build/outputs/apk/github/debug/*.apk
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: kweb-mail-release-apk
-          path: android/app/build/outputs/apk/release/*.apk
+          path: android/app/build/outputs/apk/*/release/*.apk
+
+  # Run by hand: builds the F-Droid APK twice, in two different folders, and fails if the two differ.
+  # The APK it uploads is what F-Droid's own build has to equal.
+  reproducible:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: one
+
+      - uses: actions/checkout@v7
+        with:
+          path: two/deeper/copy
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,x86_64-linux-android
+
+      - run: cargo install cargo-ndk --locked --version 4.1.2
+
+      - run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358" > /dev/null
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
+
+      - name: Build in the first folder
+        run: chmod +x gradlew && ./gradlew --no-daemon assembleFdroidRelease
+        working-directory: one/android
+
+      # A different folder and a different Java: neither may change the result.
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Build in the second folder
+        run: chmod +x gradlew && ./gradlew --no-daemon assembleFdroidRelease
+        working-directory: two/deeper/copy/android
+
+      - name: Compare
+        run: |
+          a=$(ls one/android/app/build/outputs/apk/fdroid/release/*.apk)
+          b=$(ls two/deeper/copy/android/app/build/outputs/apk/fdroid/release/*.apk)
+          sha256sum "$a" "$b"
+          if ! cmp -s "$a" "$b"; then
+            mkdir da db && (cd da && unzip -q "../$a") && (cd db && unzip -q "../$b")
+            diff -rq da db || true
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: kweb-mail-fdroid-apk
+          path: one/android/app/build/outputs/apk/fdroid/release/*.apk
+
+  # Run by hand: F-Droid's own build tool on the recipe in dev/fdroid, at this commit.
+  fdroid:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - run: pip install fdroidserver
+
+      - run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;28.2.13676358" > /dev/null
+
+      - name: Build with fdroid
+        run: |
+          mkdir -p fd/metadata
+          # This commit in place of the release tag, and no comparison with a published APK.
+          sed -e "s/commit: v.*/commit: $GITHUB_SHA/" -e '/^Binaries:/d' -e '/^AllowedAPKSigningKeys:/d'             dev/fdroid/ovh.kweb.mail.yml > fd/metadata/ovh.kweb.mail.yml
+          cd fd
+          echo "sdk_path: $ANDROID_HOME" > config.yml
+          # F-Droid's server brings its own Gradle launcher; here the project's wrapper stands in for it.
+          { echo '#!/bin/sh'; echo 'exec '"$GITHUB_WORKSPACE"'/android/gradlew "$@"'; } > "$RUNNER_TEMP/gradle-shim"
+          chmod +x "$RUNNER_TEMP/gradle-shim" "$GITHUB_WORKSPACE/android/gradlew"
+          echo "gradle: $RUNNER_TEMP/gradle-shim" >> config.yml
+          chmod 600 config.yml
+          # The tool expects to run inside a git repository that holds the recipe, as fdroiddata is.
+          git init -q . && git add metadata && git -c user.name=ci -c user.email=ci@invalid commit -q -m recipe
+          code=$(sed -n 's/^val appVersionCode = //p' ../android/app/build.gradle.kts)
+          # Without the runner's own Rust on the PATH: the recipe has to bring it, as on F-Droid's server.
+          fd=$(command -v fdroid)
+          PATH=$(echo "$PATH" | sed -e 's#[^:]*/[.]cargo/bin:##g') "$fd" build --verbose --test "ovh.kweb.mail:$code"
+          # The tool reports a failed build without failing itself.
+          test -n "$(find . -name '*.apk')"
+          find . -name '*.apk' -exec sha256sum {} +
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: kweb-mail-fdroid-tool-apk
+          path: fd/**/*.apk

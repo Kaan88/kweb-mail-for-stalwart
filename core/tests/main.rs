@@ -52,6 +52,8 @@ mod labels;
 mod manage;
 #[path = "suite/mock_server.rs"]
 mod mock_server;
+#[path = "suite/public_links.rs"]
+mod public_links;
 #[path = "suite/push.rs"]
 mod push;
 #[path = "suite/reading.rs"]
@@ -72,5 +74,7 @@ mod sync;
 mod unsubscribe;
 #[path = "suite/update_check.rs"]
 mod update_check;
+#[path = "suite/update_download.rs"]
+mod update_download;
 #[path = "suite/webpush.rs"]
 mod webpush;
