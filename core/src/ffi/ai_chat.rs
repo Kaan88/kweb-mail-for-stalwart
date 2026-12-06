@@ -184,7 +184,9 @@ impl Reader for CoreReader<'_> {
 
     fn away(&self) -> Result<AwayMessage> {
         self.check()?;
-        self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move { conn.away_message().await })
+        self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move {
+            crate::filters::bulwark::store::away_as_it_answers(&conn).await
+        })
     }
 }
 
@@ -270,7 +272,9 @@ impl Writer for CoreWriter<'_> {
 
     fn away(&self) -> Result<AwayMessage> {
         self.check()?;
-        self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move { conn.away_message().await })
+        self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move {
+            crate::filters::bulwark::store::away_as_it_answers(&conn).await
+        })
     }
 
     fn create_label(&self, name: &str, id: &str) -> Result<String> {

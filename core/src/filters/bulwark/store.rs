@@ -544,6 +544,40 @@ pub const AWAY_STOPS_FILTERS: &str = "The away message and the filters cannot ru
 pub const FILTERS_NOT_BACK: &str = "The away message was saved, but the filters could not be switched on again. \
                                     Switch them on in Settings > Filters.";
 
+/// Said when the away message was switched off but the filters still include it.
+pub const AWAY_NOT_ENDED: &str = "The away message was switched off, but the filters still run it. Switch it off in \
+                                  Settings > Filters.";
+
+/// Whether the away message answers: on in its record, or run by filters that run and include it
+/// (Stalwart then reports the record off).
+pub async fn away_answers(conn: &Connection, record_on: bool) -> bool {
+    if record_on {
+        return true;
+    }
+    load(conn).await.is_ok_and(|l| l.view.active && l.view.vacation_included)
+}
+
+/// The away message with `is_enabled` as it answers ([`away_answers`]).
+pub async fn away_as_it_answers(conn: &Connection) -> Result<crate::model::AwayMessage> {
+    let mut away = conn.away_message().await?;
+    away.is_enabled = away_answers(conn, away.is_enabled).await;
+    Ok(away)
+}
+
+/// Rewrites the filters without the away message's include, keeping whether they run.
+async fn drop_vacation_include(conn: &Connection) -> Result<()> {
+    let ins = inspect(conn).await?;
+    let Some(p) = ins.parsed() else { return Ok(()) };
+    if !p.meta.include_vacation {
+        return Ok(());
+    }
+    let mut meta = p.meta.clone();
+    meta.include_vacation = false;
+    let (external, ext_requires) = (p.external.clone(), p.external_requires.clone());
+    let activate = activate_after(&ins);
+    write_meta(conn, &ins, &meta, &external, &ext_requires, activate).await.map(|_| ())
+}
+
 /// Writes the away message and keeps the filters running beside it. On Stalwart switching the away
 /// message on stops the filter script that runs; when the filters ran before, they are switched on
 /// again with the away message included (as Bulwark does). `strict`: refuse before writing when
@@ -567,6 +601,15 @@ pub async fn away_keeping_filters(
         return Err(Error::invalid(AWAY_STOPS_FILTERS));
     }
     conn.set_away_message(message).await?;
+    if active && !message.is_enabled {
+        // Filters that include the away message's script would go on answering: the include goes,
+        // the filters keep running.
+        let dropped = drop_vacation_include(conn).await;
+        if dropped.is_err() && strict {
+            return Err(Error::temporary(AWAY_NOT_ENDED));
+        }
+        return Ok(active);
+    }
     if active {
         let again = async {
             let now = load(conn).await?;

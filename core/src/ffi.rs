@@ -1521,7 +1521,7 @@ impl Core {
 
     /// The away message as the server has it (network).
     pub fn away_message(&self) -> Result<AwayMessage> {
-        self.with_connection(|conn| async move { conn.away_message().await })
+        self.with_connection(|conn| async move { crate::filters::bulwark::store::away_as_it_answers(&conn).await })
     }
 
     /// Switches the away message on or off and sets its dates and text (network). An end

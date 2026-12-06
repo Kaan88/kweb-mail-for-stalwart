@@ -375,7 +375,9 @@ fn at_tap(e: Error) -> Error {
         Error::Invalid { msg } if OWN.contains(&msg.as_str()) => Error::Invalid { msg },
         Error::Invalid { .. } => Error::invalid(NOT_SAVED),
         Error::Temporary { msg }
-            if OWN.contains(&msg.as_str()) || msg == crate::filters::bulwark::store::FILTERS_NOT_BACK =>
+            if OWN.contains(&msg.as_str())
+                || msg == crate::filters::bulwark::store::FILTERS_NOT_BACK
+                || msg == crate::filters::bulwark::store::AWAY_NOT_ENDED =>
         {
             Error::Temporary { msg }
         }

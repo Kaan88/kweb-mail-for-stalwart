@@ -1272,6 +1272,38 @@ fn the_away_message_from_the_chat_keeps_the_filters_running_and_its_undo_too() {
 }
 
 #[test]
+fn the_away_message_run_by_the_filters_is_ended_from_the_chat_and_comes_back_with_undo() {
+    let rig = ready();
+    rig.sync();
+    let script = running_filters(&rig);
+    let turn = one_tool(&rig, "set_away_message", json!({ "text": "Back on Monday." }));
+    rig.core.ai_apply(turn.proposals[0].id.clone()).unwrap();
+    // The record says off, the filters run it: it answers, and the chat and the screen say so.
+    assert_ne!(rig.server.vacation()["isEnabled"], true);
+    assert!(rig.core.away_message().unwrap().is_enabled);
+    rig.ai.queue(vec![asks(&[("r9", "read_away_message", json!({}))]), answers("On.")]);
+    say(&rig, "is it on?").unwrap();
+    assert!(result_of(&rig, "r9").contains("The away message is on."), "{}", result_of(&rig, "r9"));
+
+    rig.ai.queue(vec![asks(&[("e9", "end_away_message", json!({}))]), answers("Suggested.")]);
+    let turn = say(&rig, "end it").unwrap();
+    assert_eq!(turn.proposals.len(), 1, "{}", result_of(&rig, "e9"));
+    let end = turn.proposals[0].id.clone();
+    assert!(rig.core.ai_apply(end.clone()).unwrap().can_undo);
+    // No auto-reply any more: the include is gone, the filters still run.
+    let state = rig.core.filters_state().unwrap();
+    assert!(!state.vacation_included);
+    assert!(!rig.server.sieve_text(&script).unwrap().contains("include"));
+    assert_eq!(rig.server.sieve_active(), Some(script.clone()));
+    assert!(!rig.core.away_message().unwrap().is_enabled);
+
+    rig.core.ai_undo(end).unwrap();
+    assert!(rig.core.away_message().unwrap().is_enabled);
+    assert!(rig.core.filters_state().unwrap().vacation_included);
+    assert_eq!(rig.server.sieve_active(), Some(script));
+}
+
+#[test]
 fn the_away_message_is_refused_where_the_filters_could_not_run_beside_it() {
     let rig = ready();
     rig.sync();
