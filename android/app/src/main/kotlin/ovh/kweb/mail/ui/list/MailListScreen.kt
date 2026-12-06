@@ -232,7 +232,7 @@ fun MailListScreen(
     val conversationView = ovh.kweb.mail.ui.UiPrefs(LocalContext.current).conversationView
     // Settings may have changed how the list groups mail while this screen was away.
     LaunchedEffect(conversationView) { vm.reload() }
-    val chosenRows = remember(state.rows, state.selection) { SelectionRules.rowsOf(state.rows, state.selection) }
+    val chosenRows = remember(state.rows, state.selection, state.byMessage) { SelectionRules.rowsOf(state.rows, state.selection, state.byMessage) }
     // The label whose Delete was asked for; saved, so a rotation keeps the question.
     var deletingLabelId by rememberSaveable { mutableStateOf<String?>(null) }
     val labels by vm.labels.state.collectAsStateWithLifecycle()
@@ -463,7 +463,7 @@ fun MailListScreen(
                                 spamOffered = SpamRules.offered(current?.role, junk != null),
                                 notSpam = SpamRules.isNotSpamEntry(current?.role),
                                 inTrash = inTrash,
-                                allSelected = SelectionRules.allSelected(state.rows, state.selection),
+                                allSelected = SelectionRules.allSelected(state.rows, state.selection, state.byMessage),
                                 onClose = vm::clearSelection,
                                 onArchive = vm::archiveSelected,
                                 onDelete = {
@@ -541,7 +541,7 @@ fun MailListScreen(
                         if (state.rows.isEmpty()) {
                             item { EmptyState(state, Modifier.fillParentMaxSize()) }
                         }
-                        itemsIndexed(state.rows, key = { _, row -> SelectionRules.key(row) }) { index, row ->
+                        itemsIndexed(state.rows, key = { _, row -> SelectionRules.key(row, state.byMessage) }) { index, row ->
                             key(state.swipeEpoch) {
                                 ConversationItem(
                                     row = row,
@@ -555,8 +555,8 @@ fun MailListScreen(
                                     },
                                     attention = AttentionRules.rowMarked(homeOn, marks, row.newest.threadId, row.messageIds),
                                     selecting = selecting,
-                                    selected = SelectionRules.key(row) in state.selection,
-                                    onToggleSelect = { vm.toggleSelected(SelectionRules.key(row)) },
+                                    selected = SelectionRules.key(row, state.byMessage) in state.selection,
+                                    onToggleSelect = { vm.toggleSelected(SelectionRules.key(row, state.byMessage)) },
                                     onOpen = {
                                         current?.let {
                                             // A label's mail is in any folder: a draft among it opens for editing, as in Drafts.
@@ -671,8 +671,6 @@ fun MailListScreen(
                 name = label.name,
                 onConfirm = {
                     deletingLabelId = null
-                    // The label shown is gone: back to the Inbox.
-                    if (state.selectedLabelId == id) vm.selectFolder(null)
                     vm.labels.delete(id)
                 },
                 onDismiss = { deletingLabelId = null },

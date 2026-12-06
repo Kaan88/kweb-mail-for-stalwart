@@ -86,6 +86,8 @@ data class MailListState(
     val holding: PendingSend? = null,
     /** The conversations chosen for an action (their thread ids, see [SelectionRules]); empty when nothing is being chosen. */
     val selection: Set<String> = emptySet(),
+    /** The rows are single messages (conversation view off, or a label's list), so a row is known by its message id ([SelectionRules.key]). */
+    val byMessage: Boolean = false,
 )
 
 /** What the screen shows once, as a snackbar. */
@@ -396,16 +398,16 @@ class MailListViewModel(app: Application, private val session: AccountSession) :
     /** Chooses [threadId], or lets go of it; choosing the first one starts the selection and letting go of the last ends it. */
     fun toggleSelected(threadId: String) {
         stateFlow.update { s ->
-            if (s.rows.none { SelectionRules.key(it) == threadId }) s else s.copy(selection = SelectionRules.toggle(s.selection, threadId))
+            if (s.rows.none { SelectionRules.key(it, s.byMessage) == threadId }) s else s.copy(selection = SelectionRules.toggle(s.selection, threadId))
         }
     }
 
-    fun selectAll() = stateFlow.update { it.copy(selection = SelectionRules.all(it.rows)) }
+    fun selectAll() = stateFlow.update { it.copy(selection = SelectionRules.all(it.rows, it.byMessage)) }
 
     fun clearSelection() = stateFlow.update { if (it.selection.isEmpty()) it else it.copy(selection = emptySet()) }
 
     /** The chosen rows in the list's order, as they are now. */
-    private fun chosen(): List<ThreadRow> = stateFlow.value.let { SelectionRules.rowsOf(it.rows, it.selection) }
+    private fun chosen(): List<ThreadRow> = stateFlow.value.let { SelectionRules.rowsOf(it.rows, it.selection, it.byMessage) }
 
     /** Archives the chosen conversations, with one Undo for all. The selection ends. */
     fun archiveSelected() {
@@ -501,7 +503,7 @@ class MailListViewModel(app: Application, private val session: AccountSession) :
 
     /** Puts the mail back where the report was made from (see [SpamRules.undoGoesTo]). */
     fun undoSpam(event: ListEvent.UndoSpam) {
-        if (event.homes.isNotEmpty() || stateFlow.value.selectedLabelId != null) {
+        if (event.homes.isNotEmpty()) {
             // A label's mail: each message goes back to the folder it was reported from (Inbox mail by the core's own undo).
             val rest = event.messageIds.filter { it !in event.homes }
             val moves = event.messageIds.filter { it in event.homes }.groupBy { event.homes.getValue(it) }.flatMap { (folder, ids) -> MailActions.move(ids, folder) }
@@ -763,7 +765,8 @@ class MailListViewModel(app: Application, private val session: AccountSession) :
         subfolderIds = read.subfolderIds,
         rows = read.rows,
         // What was chosen and is not in the list any more (synced away, acted on elsewhere) is dropped.
-        selection = SelectionRules.prune(selection, read.rows.map { SelectionRules.key(it) }),
+        selection = SelectionRules.prune(selection, read.rows.map { SelectionRules.key(it, read.byMessage) }),
+        byMessage = read.byMessage,
         loaded = true,
         synced = read.mailboxes.isNotEmpty(),
     )
@@ -775,6 +778,7 @@ class MailListViewModel(app: Application, private val session: AccountSession) :
         val scope: List<String>,
         val subfolderIds: Set<String>,
         val rows: List<ThreadRow>,
+        val byMessage: Boolean,
     )
 
     private fun read(asked: MailListState): Read {
@@ -785,13 +789,13 @@ class MailListViewModel(app: Application, private val session: AccountSession) :
         val subfolderIds = core.foldersWithSubfolders().toSet()
         val scope = current?.let { SubfolderRules.scope(mailboxes, it.id, it.id in subfolderIds) }.orEmpty()
         // A label's rows are single messages (two of one thread are two rows), as with conversation view off.
-        SelectionRules.byMessage = !ovh.kweb.mail.ui.UiPrefs(getApplication()).conversationView || asked.selectedLabelId != null
+        val byMessage = !ovh.kweb.mail.ui.UiPrefs(getApplication()).conversationView || asked.selectedLabelId != null
         val rows = current?.let {
             if (asked.selectedLabelId != null) return@let labelRows(core, asked.selectedLabelId, mailboxes, asked)
-            if (SelectionRules.byMessage) return@let messageRows(core, scope.ifEmpty { listOf(it.id) }, asked)
+            if (byMessage) return@let messageRows(core, scope.ifEmpty { listOf(it.id) }, asked)
             if (scope.size > 1) core.threadsIn(scope, asked.filter, asked.limit.toUInt(), 0u) else core.threads(it.id, asked.filter, asked.limit.toUInt(), 0u)
         }.orEmpty()
-        return Read(core.account()?.username.orEmpty(), mailboxes, current, scope, subfolderIds, rows)
+        return Read(core.account()?.username.orEmpty(), mailboxes, current, scope, subfolderIds, rows, byMessage)
     }
 
     /**
