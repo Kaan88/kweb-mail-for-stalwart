@@ -1,6 +1,5 @@
 package ovh.kweb.mail.ui
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,7 +14,9 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -156,7 +157,6 @@ private fun BrokenAccount(app: AppViewModel, snackbar: SnackbarHostState) {
 private fun SignedInContent(app: AppViewModel, snackbar: SnackbarHostState) {
     val stack by app.stack.collectAsStateWithLifecycle()
     Box(Modifier.fillMaxSize()) {
-            BackHandler(enabled = stack.size > 1) { app.back() }
             // The search is forgotten once its screen is gone from the stack, not when a thread opens over it.
             val search: SearchViewModel = viewModel()
             val searchOpen = Route.Search in stack
@@ -195,7 +195,7 @@ private fun SignedInContent(app: AppViewModel, snackbar: SnackbarHostState) {
                     }),
                 )
             }
-            val bottomBar: @Composable () -> Unit = { MainNavBar(stack.last(), badge, app::tabTapped, homeOn) }
+            val bottomBar: @Composable () -> Unit = { MainNavBar(RouteMotionRules.tab(stack), badge, app::tabTapped, homeOn) }
             // What a finding of the attention layer can open: a conversation, or the editor (the user saves it himself).
             val attentionNav = remember(app) {
                 AttentionNav(
@@ -209,12 +209,21 @@ private fun SignedInContent(app: AppViewModel, snackbar: SnackbarHostState) {
             // What a screen remembers (its scroll position) is kept while another screen is over it and dropped when its route leaves the stack.
             val stateHolder = rememberSaveableStateHolder()
             val keptKeys = remember { arrayOf(emptySet<String>()) }
-            LaunchedEffect(stack, account) {
-                RouteStateRules.gone(keptKeys[0], account, stack).forEach { stateHolder.removeState(it) }
-                keptKeys[0] = RouteStateRules.keys(account, stack)
+            // A screen still animating away keeps its state until it has left the composition.
+            var composedRoutes by remember { mutableStateOf(emptySet<Route>()) }
+            LaunchedEffect(stack, account, composedRoutes) {
+                val live = stack + composedRoutes
+                RouteStateRules.gone(keptKeys[0], account, live).forEach { stateHolder.removeState(it) }
+                keptKeys[0] = RouteStateRules.keys(account, live)
             }
-            val route = stack.last()
+            val threadStacks = remember { HashMap<Route, List<Route>>() }
             CompositionLocalProvider(LocalOpenShare provides openShare) {
+            // Animated, with the back gesture's preview; each screen's own back handlers still come first.
+            RouteHost(stack, account, onBack = app::back, onShowing = {
+                composedRoutes = it
+                app.stores.hold(it)
+                threadStacks.keys.retainAll(it)
+            }) { route ->
             stateHolder.SaveableStateProvider(RouteStateRules.key(account, route)) {
             when (route) {
                 Route.MailList -> MailListScreen(
@@ -453,7 +462,8 @@ private fun SignedInContent(app: AppViewModel, snackbar: SnackbarHostState) {
                     ThreadRoute(
                         app,
                         route,
-                        stack,
+                        // The stack under this thread, also while it slides away (the pager's source must not change then).
+                        RouteMotionRules.upTo(stack, route, threadStacks[route]).also { threadStacks[route] = it },
                         mailList,
                         search,
                         onBack = app::back,
@@ -525,6 +535,7 @@ private fun SignedInContent(app: AppViewModel, snackbar: SnackbarHostState) {
                 Route.AddAccount -> key(route) {
                     CompositionLocalProvider(LocalViewModelStoreOwner provides app.stores.owner(route)) { AddAccount(app) }
                 }
+            }
             }
             }
             }
