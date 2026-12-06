@@ -375,6 +375,7 @@ object ChatRules {
         ARCHIVE, MOVE, MARK_READ, MARK_UNREAD, STAR, UNSTAR, TAG, UNTAG, ADD_EVENT, ADD_TASK,
         ADD_FILTER, CHANGE_FILTER, FILTER_ON, FILTER_OFF, SET_AWAY, END_AWAY, NEW_LABEL, NEW_FOLDER,
         TASK_DONE, TASK_UNDONE, TASK_DUE, DELETE_TASK, CHANGE_EVENT, DELETE_EVENT,
+        ANSWER_INVITATION, REPORT_SPAM, BLOCK_SENDER, UNSUBSCRIBE, MOVE_TO_TRASH,
     }
 
     fun kind(change: AiChange): ChangeKind = when (change) {
@@ -396,13 +397,19 @@ object ChatRules {
         is AiChange.DeleteTask -> ChangeKind.DELETE_TASK
         is AiChange.ChangeEvent -> ChangeKind.CHANGE_EVENT
         is AiChange.DeleteEvent -> ChangeKind.DELETE_EVENT
+        is AiChange.AnswerInvitation -> ChangeKind.ANSWER_INVITATION
+        is AiChange.ReportSpam -> ChangeKind.REPORT_SPAM
+        is AiChange.BlockSender -> ChangeKind.BLOCK_SENDER
+        is AiChange.Unsubscribe -> ChangeKind.UNSUBSCRIBE
+        is AiChange.MoveToTrash -> ChangeKind.MOVE_TO_TRASH
     }
 
     /** A change of the filters, the away message, or a new label or folder: shown as fields, never automatic. */
     fun isSetting(change: AiChange): Boolean = when (change) {
         is AiChange.AddFilter, is AiChange.ChangeFilter, is AiChange.ToggleFilter, is AiChange.SetAway, is AiChange.EndAway,
         is AiChange.CreateLabel, is AiChange.CreateFolder, is AiChange.TaskDone, is AiChange.TaskDue,
-        is AiChange.DeleteTask, is AiChange.ChangeEvent, is AiChange.DeleteEvent -> true
+        is AiChange.DeleteTask, is AiChange.ChangeEvent, is AiChange.DeleteEvent, is AiChange.AnswerInvitation,
+        is AiChange.BlockSender, is AiChange.Unsubscribe -> true
         else -> false
     }
 
@@ -413,6 +420,10 @@ object ChatRules {
         is AiChange.MarkRead -> change.messages
         is AiChange.Star -> change.messages
         is AiChange.Tag -> change.messages
+        is AiChange.ReportSpam -> change.messages
+        is AiChange.MoveToTrash -> change.messages
+        is AiChange.BlockSender -> change.messages
+        is AiChange.Unsubscribe -> change.messages
         else -> emptyList()
     }
 
@@ -430,6 +441,8 @@ object ChatRules {
         is AiChange.DeleteTask -> change.title
         is AiChange.ChangeEvent -> change.after.title
         is AiChange.DeleteEvent -> change.fields.title
+        is AiChange.AnswerInvitation -> change.title
+        is AiChange.BlockSender -> change.address
         else -> ""
     }
 
@@ -442,7 +455,7 @@ object ChatRules {
 
     // ---- the fields of a filter, away or new label or folder card ----
 
-    enum class DetailField { NAME, STATE, MATCH, CONDITION, ACTION, STOP, SPAM, PERIOD, BEFORE, SUBJECT, TEXT, FROM, UNTIL, IN, DUE, WHICH, WHEN, PLACE, NOTES, SENT_TO }
+    enum class DetailField { NAME, STATE, MATCH, CONDITION, ACTION, STOP, SPAM, PERIOD, BEFORE, SUBJECT, TEXT, FROM, UNTIL, IN, DUE, WHICH, WHEN, PLACE, NOTES, SENT_TO, ANSWER, SENDER }
 
     data class DetailLine(val field: DetailField, val value: String)
 
@@ -505,6 +518,23 @@ object ChatRules {
                 }
                 if (was.isNotEmpty()) add(DetailLine(DetailField.BEFORE, was.joinToString(" · ")))
                 if (change.guestsTold && change.guests.isNotEmpty()) add(DetailLine(DetailField.SENT_TO, guestLine(change.guests, words)))
+            }
+            is AiChange.AnswerInvitation -> {
+                add(DetailLine(DetailField.NAME, change.title))
+                add(DetailLine(DetailField.WHEN, due(change.start, change.allDay, words, locale, change.zone)))
+                add(DetailLine(DetailField.ANSWER, words.answer(change.answer)))
+                add(DetailLine(DetailField.SENT_TO, change.organiser))
+            }
+            is AiChange.BlockSender -> {
+                add(DetailLine(DetailField.SENDER, change.address))
+                add(DetailLine(DetailField.ACTION, words.blockAction()))
+                change.startsFilters?.let { add(DetailLine(DetailField.STATE, words.filtersStart(it.toInt()))) }
+            }
+            is AiChange.Unsubscribe -> {
+                change.oneClickHost?.let { add(DetailLine(DetailField.SENT_TO, words.unsubscribeRequest(it))) }
+                change.mailTo?.let { add(DetailLine(DetailField.SENT_TO, words.unsubscribeMail(it))) }
+                change.mailSubject?.let { add(DetailLine(DetailField.SUBJECT, it)) }
+                change.mailBody?.takeIf { it.isNotBlank() }?.let { add(DetailLine(DetailField.TEXT, it)) }
             }
             is AiChange.DeleteEvent -> {
                 which(change.recurrenceId, change.series, words)?.let { add(DetailLine(DetailField.WHICH, it)) }
@@ -596,6 +626,11 @@ object ChatRules {
     fun warning(proposal: AiProposal, words: ChatWords): String? = when {
         proposal.risk != AiRisk.CONFIRM -> null
         proposal.change is AiChange.DeleteTask -> words.deleteTaskWarning()
+        proposal.change is AiChange.AnswerInvitation -> words.replyWarning((proposal.change as AiChange.AnswerInvitation).organiser)
+        proposal.change is AiChange.ReportSpam -> words.spamWarning(messages(proposal.change).size)
+        proposal.change is AiChange.BlockSender -> words.blockWarning((proposal.change as AiChange.BlockSender).address)
+        proposal.change is AiChange.Unsubscribe -> words.unsubscribeWarning()
+        proposal.change is AiChange.MoveToTrash -> words.trashWarning(messages(proposal.change).size)
         proposal.change is AiChange.DeleteEvent -> words.deleteEventWarning((proposal.change as AiChange.DeleteEvent).role)
         proposal.change is AiChange.ChangeEvent -> words.guestsUpdateWarning()
         proposal.change is AiChange.SetAway -> words.awayWarning()
@@ -686,7 +721,8 @@ object ChatRules {
         AiToolKind.ARCHIVE, AiToolKind.MOVE, AiToolKind.MARK, AiToolKind.TAG, AiToolKind.ADD_EVENT, AiToolKind.ADD_TASK,
         AiToolKind.ADD_FILTER, AiToolKind.CHANGE_FILTER, AiToolKind.TOGGLE_FILTER, AiToolKind.SET_AWAY, AiToolKind.END_AWAY,
         AiToolKind.CREATE_LABEL, AiToolKind.CREATE_FOLDER, AiToolKind.MARK_TASK, AiToolKind.CHANGE_TASK_DUE,
-        AiToolKind.DELETE_TASK, AiToolKind.CHANGE_EVENT, AiToolKind.DELETE_EVENT -> StepKind.SUGGEST
+        AiToolKind.DELETE_TASK, AiToolKind.CHANGE_EVENT, AiToolKind.DELETE_EVENT, AiToolKind.ANSWER_INVITATION,
+        AiToolKind.REPORT_SPAM, AiToolKind.BLOCK_SENDER, AiToolKind.UNSUBSCRIBE, AiToolKind.MOVE_TO_TRASH -> StepKind.SUGGEST
         AiToolKind.LIST_FILTERS -> StepKind.FILTERS
         AiToolKind.READ_AWAY -> StepKind.AWAY
         else -> StepKind.OTHER

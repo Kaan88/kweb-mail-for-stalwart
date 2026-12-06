@@ -1,5 +1,110 @@
 [
  {
+  "when": "answer the party",
+  "calls": [
+   {
+    "name": "list_events",
+    "arguments": {
+     "from": "{today}",
+     "query": "Probe party"
+    }
+   }
+  ],
+  "then": [
+   {
+    "name": "answer_invitation",
+    "arguments": {
+     "event_id": "{first_id}",
+     "answer": "accept"
+    }
+   }
+  ]
+ },
+ {
+  "when": "spam it",
+  "calls": [
+   {
+    "name": "search_mail",
+    "arguments": {
+     "query": "Probe junk",
+     "limit": 1
+    }
+   }
+  ],
+  "then": [
+   {
+    "name": "report_spam",
+    "arguments": {
+     "message_ids": [
+      "{first_id}"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "when": "bin it",
+  "calls": [
+   {
+    "name": "search_mail",
+    "arguments": {
+     "query": "Probe junk",
+     "limit": 1
+    }
+   }
+  ],
+  "then": [
+   {
+    "name": "move_to_trash",
+    "arguments": {
+     "message_ids": [
+      "{first_id}"
+     ]
+    }
+   }
+  ]
+ },
+ {
+  "when": "block it",
+  "calls": [
+   {
+    "name": "search_mail",
+    "arguments": {
+     "query": "Probe junk",
+     "limit": 1
+    }
+   }
+  ],
+  "then": [
+   {
+    "name": "block_sender",
+    "arguments": {
+     "message_id": "{first_id}"
+    }
+   }
+  ]
+ },
+ {
+  "when": "leave the list",
+  "calls": [
+   {
+    "name": "search_mail",
+    "arguments": {
+     "query": "Probe list",
+     "limit": 1
+    }
+   }
+  ],
+  "then": [
+   {
+    "name": "unsubscribe",
+    "arguments": {
+     "message_id": "{first_id}"
+    }
+   }
+  ]
+ },
+ {
   "when": "move the meeting",
   "calls": [
    {

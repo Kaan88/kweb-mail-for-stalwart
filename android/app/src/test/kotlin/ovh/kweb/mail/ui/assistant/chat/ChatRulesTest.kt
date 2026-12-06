@@ -127,6 +127,16 @@ class ChatRulesTest {
         override fun wholeSeriesTime() = "Series time"
         override fun lastingDays(start: String, days: Int) = "$start, $days days"
         override fun andMore(list: String, more: Int) = "$list and $more more"
+        override fun answer(status: String) = "answer:$status"
+        override fun blockAction() = "to Trash"
+        override fun unsubscribeRequest(host: String) = "request to $host"
+        override fun unsubscribeMail(address: String) = "mail to $address"
+        override fun replyWarning(organiser: String) = "reply to $organiser"
+        override fun spamWarning(count: Int) = "spam $count"
+        override fun blockWarning(address: String) = "block $address"
+        override fun unsubscribeWarning() = "leaves the list"
+        override fun trashWarning(count: Int) = "trash $count"
+        override fun filtersStart(rules: Int) = "filters on, $rules rules"
     }
 
     private fun settings(enabled: Boolean = true, consented: Boolean = true, allowChat: Boolean = true, chatConsented: Boolean = true) = AiSettings(
@@ -484,6 +494,25 @@ class ChatRulesTest {
         assertEquals("Deletes (GUEST)", ChatRules.warning(AiProposal("p", AiRisk.CONFIRM, delete), Words))
         val unknown = ChatRules.applyFailed(delete, CoreException.Temporary("offline")) as CardState.Failed
         assertTrue(unknown.canUndo && unknown.canRetry)
+    }
+
+    @Test fun mailCardsSayWhatIsSentAndToWhom() {
+        val zone = java.time.ZoneId.of("UTC")
+        val answer = AiChange.AnswerInvitation("e1", "Party", "2026-11-20T10:00:00", false, null, 3600uL, "Europe/Istanbul", "declined", "accepted", "bo@example.test (Bo)")
+        val lines = ChatRules.detailLines(answer, Words, Locale.UK, zone)
+        assertTrue(lines.contains(DetailLine(DetailField.ANSWER, "answer:declined")))
+        assertTrue(lines.contains(DetailLine(DetailField.SENT_TO, "bo@example.test (Bo)")))
+        assertEquals("reply to bo@example.test (Bo)", ChatRules.warning(AiProposal("p", AiRisk.CONFIRM, answer), Words))
+        val leave = AiChange.Unsubscribe(listOf(ref("m1")), "lists.example.org", "leave@lists.example.org", "unsubscribe", "")
+        assertEquals(listOf("request to lists.example.org", "mail to leave@lists.example.org", "unsubscribe"),
+            ChatRules.detailLines(leave, Words, Locale.UK, zone).map { it.value })
+        assertEquals("leaves the list", ChatRules.warning(AiProposal("p", AiRisk.CONFIRM, leave), Words))
+        val trash = AiChange.MoveToTrash(listOf(ref("m1"), ref("m2")))
+        assertEquals(2, ChatRules.messages(trash).size)
+        assertEquals("trash 2", ChatRules.warning(AiProposal("p", AiRisk.CONFIRM, trash), Words))
+        val block = AiChange.BlockSender("x@example.test", listOf(ref("m1")), 3u)
+        assertEquals(ChangeKind.BLOCK_SENDER, ChatRules.kind(block))
+        assertEquals("filters on, 3 rules", ChatRules.detailLines(block, Words, Locale.UK, zone).last().value)
     }
 
     @Test fun titlesAndPlurals() {

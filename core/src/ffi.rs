@@ -2643,6 +2643,26 @@ impl Core {
 
 impl Core {
     /// What the unsubscribe headers of a message offer (network).
+    /// Leaves the list by its one-click request only (the assistant's card showed no mail):
+    /// refused when the list takes none, or its address is on a private network.
+    pub(crate) fn unsubscribe_one_click_only(&self, message_id: &str) -> Result<()> {
+        let options = self.unsubscribe_options(message_id)?;
+        let Some(address) = &options.one_click else {
+            return Err(Error::invalid("This list takes no one-click request."));
+        };
+        match self.rt.block_on(crate::unsubscribe::post_one_click(address))? {
+            crate::unsubscribe::Posted::Done => Ok(()),
+            crate::unsubscribe::Posted::NotAllowed => {
+                Err(Error::invalid("The list's address is on a private network, so the app does not ask it."))
+            }
+        }
+    }
+
+    /// How the list that sent the message can be left, for the assistant's card.
+    pub(crate) fn unsubscribe_options_for(&self, message_id: &str) -> Result<crate::unsubscribe::Options> {
+        self.unsubscribe_options(message_id)
+    }
+
     fn unsubscribe_options(&self, message_id: &str) -> Result<crate::unsubscribe::Options> {
         let (urls, post) = self.with_connection(|conn| async move { conn.unsubscribe_headers(message_id).await })?;
         Ok(crate::unsubscribe::read(&urls, post.as_deref()))

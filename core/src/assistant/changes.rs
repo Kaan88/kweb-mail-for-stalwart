@@ -15,7 +15,7 @@ use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime};
 use serde_json::Value;
 
 use super::{
-    abilities, events, prompts, tasks,
+    abilities, events, mail_acts, prompts, tasks,
     tools::{
         bool_arg, check_id, id_arg, int_arg, optional_id, text_arg, zone_of, Env, Look, Reader, ACTIONS_OFF,
         MESSAGES_PER_CHANGE, NO_FOLDER, NO_MESSAGE,
@@ -98,6 +98,44 @@ pub trait Writer {
     ) -> std::result::Result<Option<String>, (Error, Option<String>)>;
     /// Puts back what `delete_event_checked` kept.
     fn restore_event(&self, snapshot: &str) -> Result<()>;
+    /// Makes the filters run (`on`) or stop, as the filter screen's switch does. Returns whether
+    /// they ran before.
+    fn set_filters_running(&self, on: bool) -> Result<bool>;
+    /// Which script the server runs now and which one is the filters (their ids).
+    fn filter_scripts(&self) -> Result<Scripts>;
+    /// Makes `id` the script the server runs (None: none), only while `while_active` is the one
+    /// that runs; when another one runs (the user changed it), nothing is done.
+    fn activate_script_while(&self, id: Option<&str>, while_active: &str) -> Result<bool>;
+    /// Reports the messages as spam (`is_spam`) or as not spam.
+    fn report_spam(&self, ids: &[String], is_spam: bool) -> Result<()>;
+    /// Moves the messages to the Trash (never destroys one).
+    fn move_to_trash(&self, ids: &[String]) -> Result<()>;
+    /// Answers an invitation; the server sends the reply to the organiser. With `expect`, only
+    /// while the user's answer is still that one.
+    fn respond_to_event(&self, id: &str, answer: &str, expect: Option<&str>) -> Result<()>;
+    /// Leaves the list that sent the message, only while it still offers exactly what the card
+    /// showed (the one-click host and the mail address).
+    fn unsubscribe(&self, message_id: &str, expected: &ListWay) -> Result<()>;
+}
+
+/// The scripts as the server has them: the one it runs and the filters' own.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Scripts {
+    pub active: Option<String>,
+    pub filters: Option<String>,
+    /// The away message answers (on its own, or inside the filters).
+    pub away_on: bool,
+    /// The away message's own script.
+    pub vacation: Option<String>,
+}
+
+/// The way out of a list as a card showed it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ListWay {
+    pub one_click_host: Option<String>,
+    pub mail_to: Option<String>,
+    pub mail_subject: Option<String>,
+    pub mail_body: Option<String>,
 }
 
 /// How an applied change is taken back.
@@ -157,6 +195,29 @@ pub enum Undo {
     /// A deleted event or occurrence put back from its snapshot.
     RestoreEvent {
         snapshot: String,
+    },
+    /// Messages marked not spam again, then moved back where they were.
+    NotSpam {
+        ids: Vec<String>,
+        back: Vec<Action>,
+    },
+    /// A block rule taken out again (the filters as they were), and the filters stopped again when
+    /// they did not run before.
+    Unblock {
+        before: String,
+        after: String,
+        /// The script that ran before the block (None: none), put back while the filters still run.
+        previous_active: Option<String>,
+        filters_id: Option<String>,
+        /// The away message answered before the block: it answers again after the Undo.
+        away_was_on: bool,
+    },
+    /// The answer to an invitation sent again as it was (another reply to the organiser).
+    Answer {
+        id: String,
+        answer: String,
+        /// The answer the change sent: the Undo goes only while it is still that one.
+        expect: String,
     },
 }
 
@@ -227,6 +288,11 @@ pub fn propose(reader: &dyn Reader, env: &Env<'_>, kind: AiToolKind, args: &serd
             return tasks::propose(&look, env, kind, args)
         }
         AiToolKind::ChangeEvent | AiToolKind::DeleteEvent => return events::propose(&look, env, kind, args),
+        AiToolKind::AnswerInvitation
+        | AiToolKind::ReportSpam
+        | AiToolKind::BlockSender
+        | AiToolKind::Unsubscribe
+        | AiToolKind::MoveToTrash => return mail_acts::propose(&look, env, kind, args),
         _ => return refuse(NOT_A_CHANGE),
     }
     let ids = ids_arg(args)?;
@@ -267,7 +333,7 @@ pub fn propose(reader: &dyn Reader, env: &Env<'_>, kind: AiToolKind, args: &serd
 }
 
 /// 1 to 50 distinct ids, in the order given.
-fn ids_arg(args: &Value) -> Result<Vec<String>> {
+pub(super) fn ids_arg(args: &Value) -> Result<Vec<String>> {
     let list = match args.get("message_ids") {
         Some(Value::Array(list)) => list,
         None | Some(Value::Null) => return refuse(NO_IDS),
@@ -298,7 +364,7 @@ fn archive_folder(folders: &[Mailbox]) -> Result<&Mailbox> {
     folders.iter().find(|f| role_of(f).as_deref() == Some("archive")).ok_or_else(|| Error::invalid(NO_ARCHIVE))
 }
 
-fn role_of(folder: &Mailbox) -> Option<String> {
+pub(super) fn role_of(folder: &Mailbox) -> Option<String> {
     folder.role.as_deref().map(|r| r.trim().to_ascii_lowercase())
 }
 
@@ -323,7 +389,7 @@ fn target_folder<'a>(folders: &'a [Mailbox], id: &str) -> Result<&'a Mailbox> {
 
 /// A message can be archived or moved when it is in exactly one folder (so that Undo can put
 /// it back) and that folder is not Trash, Junk or Drafts (so that Undo never moves into one).
-fn movable(header: &MessageHeader, folders: &[Mailbox]) -> Result<()> {
+pub(super) fn movable(header: &MessageHeader, folders: &[Mailbox]) -> Result<()> {
     let [only] = header.mailbox_ids.as_slice() else {
         return refuse(NOT_ONE_FOLDER);
     };
@@ -484,6 +550,9 @@ pub fn risk(change: &AiChange) -> AiRisk {
     if events::is_own(change) {
         return events::risk(change);
     }
+    if mail_acts::is_own(change) {
+        return AiRisk::Confirm;
+    }
     if messages_of(change).len() > CONFIRM_ABOVE {
         AiRisk::Confirm
     } else {
@@ -575,6 +644,9 @@ pub fn apply(reader: &dyn Reader, writer: &dyn Writer, change: &AiChange) -> App
     }
     if events::is_own(change) {
         return events::apply(writer, change);
+    }
+    if mail_acts::is_own(change) {
+        return mail_acts::apply(&Look(reader), writer, change);
     }
     // The inverse is complete before anything is done.
     match plan(&Look(reader), change) {
@@ -698,6 +770,34 @@ pub fn undo(writer: &dyn Writer, undo: &Undo) -> Result<()> {
             writer.change_event_fields(id, recurrence_id.as_deref(), from, to, *role, guests)
         }
         Undo::RestoreEvent { snapshot } => writer.restore_event(snapshot),
+        Undo::NotSpam { ids, back } => {
+            writer.report_spam(ids, false)?;
+            writer.submit_all(back)
+        }
+        Undo::Answer { id, answer, expect } => writer.respond_to_event(id, answer, Some(expect)),
+        Undo::Unblock { before, after, previous_active, filters_id, away_was_on } => {
+            mail_acts::unblock_rules(writer, before, after)?;
+            match filters_id {
+                // What ran before (other filters or nothing) runs again, unless the user switched
+                // something else on since; and the away message answers again when it did.
+                Some(filters) if previous_active.as_deref() != Some(filters.as_str()) => {
+                    // Read before anything stops: an away message the user ended since stays ended.
+                    let away = writer.away()?;
+                    // The away message is switched on through its own path (which activates its
+                    // script), not by naming its script.
+                    let target = if *away_was_on { None } else { previous_active.as_deref() };
+                    let switched = writer.activate_script_while(target, filters)?;
+                    // A second try after the first stopped the filters but did not get the away
+                    // message back: nothing runs now, so its step is done here.
+                    let half_done = !switched && writer.filter_scripts()?.active.is_none();
+                    if *away_was_on && ((switched && away.is_enabled) || half_done) {
+                        writer.set_away(&AwayMessage { is_enabled: true, ..away }, true)?;
+                    }
+                    Ok(())
+                }
+                _ => Ok(()),
+            }
+        }
     }
 }
 
@@ -712,6 +812,7 @@ pub fn may_retry(undo: &Undo) -> bool {
             | Undo::Recreate { .. }
             | Undo::EventFields { .. }
             | Undo::RestoreEvent { .. }
+            | Undo::Unblock { .. }
     )
 }
 

@@ -923,6 +923,16 @@ pub enum AiToolKind {
     ChangeEvent,
     /// Suggests deleting an event, or one occurrence of it; done only on the user's tap.
     DeleteEvent,
+    /// Suggests answering an invitation; a reply goes to the organiser on the user's tap.
+    AnswerInvitation,
+    /// Suggests reporting messages as spam; done only on the user's tap.
+    ReportSpam,
+    /// Suggests blocking a sender with a filter rule; done only on the user's tap.
+    BlockSender,
+    /// Suggests leaving a mailing list; the request goes out only on the user's tap.
+    Unsubscribe,
+    /// Suggests moving messages to the Trash; done only on the user's tap.
+    MoveToTrash,
 }
 
 /// A tool the model is using now. `detail` is plain text of at most 80 characters (the query, a subject,
@@ -1077,6 +1087,55 @@ pub enum AiChange {
         guests: Vec<String>,
         role: DeleteRole,
         zone: Option<String>,
+    },
+    /// An invitation answered: `answer` is "accepted", "tentative" or "declined". The server sends
+    /// the reply to `organiser`. `previous` is the user's answer when suggested (an Undo sends that
+    /// one again, when it is one of the three). Done only by its own tap.
+    AnswerInvitation {
+        event_id: String,
+        title: String,
+        start: String,
+        all_day: bool,
+        zone: Option<String>,
+        /// The length of the event, checked again at the tap with the rest of its time.
+        duration_secs: u64,
+        /// The event's own time zone as the server has it (None: floating), checked at the tap.
+        time_zone: Option<String>,
+        answer: String,
+        previous: Option<String>,
+        /// The address the reply goes to, then the organiser's name: "boss@example.org (Boss)".
+        organiser: String,
+    },
+    /// Messages reported as spam: moved to Junk and marked so (the server learns from it). Done
+    /// only by its own tap; its Undo marks them not spam and puts them back.
+    ReportSpam {
+        messages: Vec<AiMessageRef>,
+    },
+    /// A filter rule "Blocked: address" first in the filters: mail from exactly that address goes
+    /// to the Trash from now on. `messages` is the one message it was suggested from (it stays
+    /// where it is). Done only by its own tap; its Undo puts the filters back.
+    BlockSender {
+        address: String,
+        messages: Vec<AiMessageRef>,
+        /// The filters do not run yet: they are switched on with the block, and this many other
+        /// rules start running too. None: they run already.
+        starts_filters: Option<u32>,
+    },
+    /// Leaving the list that sent `messages` (one message): a one-click request to the host
+    /// `one_click_host` when the list takes one, else (or when that is refused) a mail to
+    /// `mail_to` from the user's default address. Sends a request; cannot be undone.
+    Unsubscribe {
+        messages: Vec<AiMessageRef>,
+        one_click_host: Option<String>,
+        mail_to: Option<String>,
+        /// Exactly the subject and text of the mail, when one is sent.
+        mail_subject: Option<String>,
+        mail_body: Option<String>,
+    },
+    /// Messages moved to the Trash (not destroyed). Done only by its own tap; its Undo moves them
+    /// back.
+    MoveToTrash {
+        messages: Vec<AiMessageRef>,
     },
 }
 

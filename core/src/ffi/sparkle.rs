@@ -784,4 +784,5 @@ fn one_at_a_time(change: &crate::model::AiChange) -> bool {
     crate::assistant::abilities::is_own(change)
         || crate::assistant::tasks::one_at_a_time(change)
         || crate::assistant::events::one_at_a_time(change)
+        || crate::assistant::mail_acts::is_own(change)
 }

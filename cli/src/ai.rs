@@ -671,6 +671,11 @@ fn tool_name(kind: AiToolKind) -> &'static str {
         AiToolKind::DeleteTask => "suggest deleting a task",
         AiToolKind::ChangeEvent => "suggest changing an event",
         AiToolKind::DeleteEvent => "suggest deleting an event",
+        AiToolKind::AnswerInvitation => "suggest answering an invitation",
+        AiToolKind::ReportSpam => "suggest reporting spam",
+        AiToolKind::BlockSender => "suggest blocking a sender",
+        AiToolKind::Unsubscribe => "suggest leaving a list",
+        AiToolKind::MoveToTrash => "suggest moving to the Trash",
         AiToolKind::AddTask => "suggest a task",
         AiToolKind::ListFilters => "list filter rules",
         AiToolKind::ReadAway => "read the away message",
@@ -847,6 +852,11 @@ pub fn proposal_text(n: usize, proposal: &AiProposal) -> String {
                 None,
             )
         }
+        AiChange::AnswerInvitation { .. }
+        | AiChange::ReportSpam { .. }
+        | AiChange::BlockSender { .. }
+        | AiChange::Unsubscribe { .. }
+        | AiChange::MoveToTrash { .. } => (String::new(), None),
         AiChange::DeleteEvent { event_id, recurrence_id, series, fields, role, guests, .. } => {
             let which = match (recurrence_id, series) {
                 (Some(rid), _) => format!("the occurrence {} of ", line(rid)),
@@ -866,8 +876,53 @@ pub fn proposal_text(n: usize, proposal: &AiProposal) -> String {
             (format!("DELETE {which}the event {} at {}{told}", named(&fields.title, event_id), fields.start), None)
         }
     };
+    let (title, messages) = match &proposal.change {
+        AiChange::AnswerInvitation { event_id, title: event, answer, organiser, start, .. } => (
+            format!("answer {} at {start}: {answer}\n  A reply goes to {}.", named(event, event_id), line(organiser)),
+            None,
+        ),
+        AiChange::ReportSpam { messages } => (format!("REPORT {} as spam (to Junk)", count(messages)), Some(messages)),
+        AiChange::BlockSender { address, messages, starts_filters } => {
+            let on = match starts_filters {
+                Some(n) => format!("\n  Your filters are switched on too ({n} other rules start running)."),
+                None => String::new(),
+            };
+            (
+                format!("BLOCK {}: a filter rule sends their mail to the Trash from now on{on}", line(address)),
+                Some(messages),
+            )
+        }
+        AiChange::Unsubscribe { messages, one_click_host, mail_to, mail_subject, mail_body } => {
+            let mail = |to: &str| {
+                format!(
+                    "a mail to {} from your default address, subject \"{}\", text \"{}\"",
+                    line(to),
+                    line(mail_subject.as_deref().unwrap_or("")),
+                    line(mail_body.as_deref().unwrap_or(""))
+                )
+            };
+            let how = match (one_click_host, mail_to) {
+                (Some(host), Some(to)) => format!("a request to {}; if refused, {}", line(host), mail(to)),
+                (Some(host), None) => format!("a request to {}", line(host)),
+                (None, Some(to)) => mail(to),
+                (None, None) => "nothing".to_string(),
+            };
+            (format!("LEAVE the list: sends {how}"), Some(messages))
+        }
+        AiChange::MoveToTrash { messages } => (format!("MOVE {} to the Trash", count(messages)), Some(messages)),
+        _ => (title, messages),
+    };
     let mut out = format!("Suggestion {n}: {title}");
-    if matches!(proposal.change, AiChange::DeleteEvent { .. }) {
+    if matches!(
+        proposal.change,
+        AiChange::AnswerInvitation { .. }
+            | AiChange::ReportSpam { .. }
+            | AiChange::BlockSender { .. }
+            | AiChange::Unsubscribe { .. }
+            | AiChange::MoveToTrash { .. }
+    ) {
+        out.push_str("\n  Careful: only done when you say yes to this one suggestion.");
+    } else if matches!(proposal.change, AiChange::DeleteEvent { .. }) {
         out.push_str("\n  Careful: this deletes. Only done when you say yes to this one suggestion.");
     } else if matches!(proposal.change, AiChange::DeleteTask { .. }) {
         out.push_str("\n  Careful: this deletes the task. Only done when you say yes to this one suggestion.");

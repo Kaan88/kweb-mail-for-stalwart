@@ -406,6 +406,21 @@ pub fn label_id_for(name: &str) -> String {
     }
 }
 
+/// A rule as the filter editor's JSON.
+pub(super) fn json_of(rule: &Rule) -> String {
+    rule_json(rule)
+}
+
+/// A rule from the filter editor's JSON.
+pub(super) fn rule_from_json(text: &str) -> Result<Rule> {
+    rule_of_json(text)
+}
+
+/// A folder's path as the filter editor names it.
+pub(super) fn folder_path(folders: &[Mailbox], id: &str) -> Option<String> {
+    path_of(folders, id)
+}
+
 fn rule_json(rule: &Rule) -> String {
     rule.to_j().to_json()
 }

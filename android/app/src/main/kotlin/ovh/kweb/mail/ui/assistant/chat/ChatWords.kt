@@ -93,6 +93,31 @@ interface ChatWords {
 
     /** "Ann, Bo and 3 more". */
     fun andMore(list: String, more: Int): String
+
+    /** "Accept", "Maybe", "Decline" for "accepted", "tentative", "declined". */
+    fun answer(status: String): String
+
+    /** What a block rule does. */
+    fun blockAction(): String
+
+    /** "A one-click request to <host>". */
+    fun unsubscribeRequest(host: String): String
+
+    /** "A mail to <address>, from your default address". */
+    fun unsubscribeMail(address: String): String
+
+    fun replyWarning(organiser: String): String
+
+    fun spamWarning(count: Int): String
+
+    fun blockWarning(address: String): String
+
+    fun unsubscribeWarning(): String
+
+    fun trashWarning(count: Int): String
+
+    /** "Your filters are switched on too: 3 other rules start running". */
+    fun filtersStart(rules: Int): String
 }
 
 /** The chat's wording from the string resources. */
@@ -143,6 +168,11 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
         ChangeKind.DELETE_TASK -> resources.getString(R.string.chat_delete_task_q, target)
         ChangeKind.CHANGE_EVENT -> resources.getString(R.string.chat_change_event_q, target)
         ChangeKind.DELETE_EVENT -> resources.getString(R.string.chat_delete_event_q, target)
+        ChangeKind.ANSWER_INVITATION -> resources.getString(R.string.chat_answer_q, target)
+        ChangeKind.REPORT_SPAM -> resources.getQuantityString(R.plurals.chat_spam_q, count, count)
+        ChangeKind.BLOCK_SENDER -> resources.getString(R.string.chat_block_q, target)
+        ChangeKind.UNSUBSCRIBE -> resources.getString(R.string.chat_unsubscribe_q)
+        ChangeKind.MOVE_TO_TRASH -> resources.getQuantityString(R.plurals.chat_trash_q, count, count)
     }
 
     override fun done(kind: ChangeKind, count: Int, target: String): String = when (kind) {
@@ -170,6 +200,11 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
         ChangeKind.DELETE_TASK -> resources.getString(R.string.chat_task_deleted, target)
         ChangeKind.CHANGE_EVENT -> resources.getString(R.string.chat_event_changed, target)
         ChangeKind.DELETE_EVENT -> resources.getString(R.string.chat_event_deleted, target)
+        ChangeKind.ANSWER_INVITATION -> resources.getString(R.string.chat_answered, target)
+        ChangeKind.REPORT_SPAM -> resources.getQuantityString(R.plurals.chat_spam_done, count, count)
+        ChangeKind.BLOCK_SENDER -> resources.getString(R.string.chat_blocked, target)
+        ChangeKind.UNSUBSCRIBE -> resources.getString(R.string.chat_unsubscribed)
+        ChangeKind.MOVE_TO_TRASH -> resources.getQuantityString(R.plurals.chat_trash_done, count, count)
     }
 
     override fun warning(count: Int): String = resources.getQuantityString(R.plurals.chat_warning, count, count)
@@ -223,6 +258,32 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
     override fun none(): String = resources.getString(R.string.chat_field_none)
 
     override fun wholeSeriesTime(): String = resources.getString(R.string.chat_event_series_time)
+
+    override fun answer(status: String): String = resources.getString(
+        when (status) {
+            "accepted" -> R.string.chat_answer_accept
+            "tentative" -> R.string.chat_answer_maybe
+            else -> R.string.chat_answer_decline
+        },
+    )
+
+    override fun blockAction(): String = resources.getString(R.string.chat_block_action)
+
+    override fun unsubscribeRequest(host: String): String = resources.getString(R.string.chat_unsubscribe_request, host)
+
+    override fun unsubscribeMail(address: String): String = resources.getString(R.string.chat_unsubscribe_mail, address)
+
+    override fun replyWarning(organiser: String): String = resources.getString(R.string.chat_answer_warning, organiser)
+
+    override fun spamWarning(count: Int): String = resources.getQuantityString(R.plurals.chat_spam_warning, count, count)
+
+    override fun blockWarning(address: String): String = resources.getString(R.string.chat_block_warning, address)
+
+    override fun unsubscribeWarning(): String = resources.getString(R.string.chat_unsubscribe_warning)
+
+    override fun filtersStart(rules: Int): String = resources.getQuantityString(R.plurals.chat_block_filters_on, rules, rules)
+
+    override fun trashWarning(count: Int): String = resources.getQuantityString(R.plurals.chat_trash_warning, count, count)
 
     override fun andMore(list: String, more: Int): String =
         resources.getQuantityString(R.plurals.chat_guests_more, more, list, more)

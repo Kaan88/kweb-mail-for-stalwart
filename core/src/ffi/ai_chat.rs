@@ -197,6 +197,47 @@ impl Reader for CoreReader<'_> {
             crate::filters::bulwark::store::away_as_it_answers(&conn).await
         })
     }
+
+    fn unsubscribe_options(&self, message_id: &str) -> Result<crate::unsubscribe::Options> {
+        self.check()?;
+        self.core.unsubscribe_options_for(message_id)
+    }
+
+    fn own_addresses(&self) -> Result<Vec<String>> {
+        self.check()?;
+        // From the server, not the cache: an address missing here would let the user block themself.
+        let identities = self
+            .core
+            .with_connection_within(Some(TOOL_BUDGET), |conn| async move { conn.identities().await })
+            .map_err(|e| match e {
+                e @ Error::SignInNeeded { .. } => e,
+                _ => Error::invalid("the user's addresses could not be read"),
+            })?;
+        let mut own: Vec<String> = identities.iter().map(|i| i.email.trim().to_lowercase()).collect();
+        if let Some(account) = self.core.account() {
+            own.push(account.username.trim().to_lowercase());
+        }
+        Ok(own)
+    }
+
+    fn filter_scripts(&self) -> Result<crate::assistant::changes::Scripts> {
+        self.check()?;
+        self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move {
+            let name = match filter_store::load(&conn).await {
+                Ok(loaded) => Some(loaded.view.script_name),
+                Err(Error::Invalid { .. }) => None,
+                Err(e) => return Err(e),
+            };
+            let list = conn.sieve_scripts().await?;
+            let away_on = filter_store::away_as_it_answers(&conn).await.map(|a| a.is_enabled).unwrap_or(false);
+            Ok(crate::assistant::changes::Scripts {
+                active: list.scripts.iter().find(|s| s.is_active).map(|s| s.id.clone()),
+                filters: name.and_then(|n| list.scripts.iter().find(|s| s.name == n).map(|s| s.id.clone())),
+                away_on,
+                vacation: list.scripts.iter().find(|s| s.name == "vacation").map(|s| s.id.clone()),
+            })
+        })
+    }
 }
 
 /// What an approved suggestion is done with. Made by `ai_apply` and `ai_undo` only. It cannot
@@ -420,6 +461,119 @@ impl Writer for CoreWriter<'_> {
             Some(id) => self.core.store.agenda_forget_event(self.check()?, id),
             None => Ok(()),
         }
+    }
+
+    fn set_filters_running(&self, on: bool) -> Result<bool> {
+        self.check()?;
+        let result = self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move {
+            let loaded = filter_store::load(&conn).await?;
+            let was = loaded.view.active;
+            if was != on {
+                filter_store::set_enabled(&conn, Some(&loaded.state), on).await?;
+            }
+            Ok(was)
+        });
+        // The filter screen reads again before its next write.
+        self.core.lock().filters_state = None;
+        result
+    }
+
+    fn filter_scripts(&self) -> Result<crate::assistant::changes::Scripts> {
+        self.check()?;
+        self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move {
+            let name = match filter_store::load(&conn).await {
+                Ok(loaded) => Some(loaded.view.script_name),
+                Err(Error::Invalid { .. }) => None,
+                Err(e) => return Err(e),
+            };
+            let list = conn.sieve_scripts().await?;
+            let away_on = filter_store::away_as_it_answers(&conn).await.map(|a| a.is_enabled).unwrap_or(false);
+            Ok(crate::assistant::changes::Scripts {
+                active: list.scripts.iter().find(|s| s.is_active).map(|s| s.id.clone()),
+                filters: name.and_then(|n| list.scripts.iter().find(|s| s.name == n).map(|s| s.id.clone())),
+                away_on,
+                vacation: list.scripts.iter().find(|s| s.name == "vacation").map(|s| s.id.clone()),
+            })
+        })
+    }
+
+    fn activate_script_while(&self, id: Option<&str>, while_active: &str) -> Result<bool> {
+        self.check()?;
+        let result = self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move {
+            let list = conn.sieve_scripts().await?;
+            let active = list.scripts.iter().find(|s| s.is_active).map(|s| s.id.as_str());
+            if active != Some(while_active) {
+                return Ok(false);
+            }
+            // A script deleted since cannot run again: then none does (the Undo must not fail forever).
+            let id = id.filter(|id| list.scripts.iter().any(|s| s.id == *id));
+            conn.sieve_activate(id, &list.state).await.map(|_| true)
+        });
+        self.core.lock().filters_state = None;
+        result
+    }
+
+    fn report_spam(&self, ids: &[String], is_spam: bool) -> Result<()> {
+        let account_id = self.check()?;
+        let result = actions::submit_spam(&self.core.store, account_id, ids, is_spam);
+        self.core.poke();
+        result
+    }
+
+    fn move_to_trash(&self, ids: &[String]) -> Result<()> {
+        let account_id = self.check()?;
+        // To the Trash only: a message there already is never destroyed by this (the card refused it,
+        // and it is checked again here).
+        let trash = self
+            .core
+            .store
+            .mailbox_by_role(account_id, "trash")?
+            .ok_or_else(|| Error::invalid("The account has no Trash folder."))?;
+        let mut moves = Vec::new();
+        for id in ids {
+            let message = self
+                .core
+                .store
+                .get_message(account_id, id)?
+                .ok_or_else(|| Error::invalid("one of these messages is no longer there"))?;
+            if message.mailbox_ids.contains(&trash.id) {
+                return Err(Error::invalid("one of these messages is in the Trash already"));
+            }
+            moves.push(Action::Move { message_id: id.clone(), mailbox_id: trash.id.clone() });
+        }
+        let result = actions::submit_all(&self.core.store, account_id, &moves);
+        self.core.poke();
+        result
+    }
+
+    fn respond_to_event(&self, id: &str, answer: &str, expect: Option<&str>) -> Result<()> {
+        self.check()?;
+        if let Some(expect) = expect {
+            // An Undo: only while the answer is still the one the change sent.
+            let now = self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move {
+                conn.event_detail_strict(id, None).await
+            })?;
+            if now.my_status.as_deref() != Some(expect) {
+                return Err(Error::invalid("the answer changed since; answer it from the event"));
+            }
+        }
+        self.core
+            .with_connection_within(Some(TOOL_BUDGET), |conn| async move { conn.respond_to_event(id, answer).await })?;
+        self.core.store.agenda_forget_event(self.check()?, id)
+    }
+
+    fn unsubscribe(&self, message_id: &str, expected: &crate::assistant::changes::ListWay) -> Result<()> {
+        self.check()?;
+        // The list must still offer exactly what the card showed.
+        let options = self.core.unsubscribe_options_for(message_id)?;
+        if crate::assistant::mail_acts::list_way(&options)? != *expected {
+            return Err(Error::invalid("the way to leave this list changed since it was suggested"));
+        }
+        // Only the ways the card showed: without a mail on the card, no mail is sent.
+        if expected.mail_to.is_none() {
+            return self.core.unsubscribe_one_click_only(message_id);
+        }
+        self.core.unsubscribe(message_id.to_string())
     }
 
     fn remove_new_folder(&self, id: &str) -> Result<()> {
@@ -1022,8 +1176,14 @@ impl Core {
             // One write that did not go through: nothing changed, so it can be tried again.
             // A task: a refusal closes the card, as the app shows it; a delete whose outcome is not
             // known keeps its copy to make it again; anything else can be tried again.
-            (Err(Error::Invalid { .. }), change) if calendar_change(change) => {
+            (Err(Error::Invalid { .. }), change)
+                if calendar_change(change) || crate::assistant::mail_acts::is_own(change) =>
+            {
                 (State::Failed(None), Some("could not be done"))
+            }
+            // A reply, a request or a move whose answer did not come may have been done.
+            (Err(_), change) if crate::assistant::mail_acts::is_own(change) => {
+                (State::Failed(applied.undo), Some("may have been done"))
             }
             (Err(_), change) if calendar_change(change) && applied.undo.is_some() => {
                 (State::Failed(applied.undo), Some("may not have been done"))
