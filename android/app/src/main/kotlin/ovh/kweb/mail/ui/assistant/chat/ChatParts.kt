@@ -352,6 +352,7 @@ private fun DetailFields(change: AiChange, words: ChatWords) {
                             ChatRules.DetailField.WHEN -> R.string.chat_detail_when
                             ChatRules.DetailField.PLACE -> R.string.chat_detail_place
                             ChatRules.DetailField.NOTES -> R.string.chat_detail_notes
+                            ChatRules.DetailField.SENT_TO -> R.string.chat_detail_sent_to
                         },
                     ),
                     color = colors.onSurfaceVariant,
@@ -408,7 +409,8 @@ private fun ClosedCard(card: ChatItem.Card, words: ChatWords, onApprove: () -> U
     val state = card.state
     val done = state is CardState.Applied || state == CardState.Undoing || state == CardState.Undone
     val status: String? = when (state) {
-        CardState.Undone -> stringResource(R.string.chat_undone)
+        CardState.Undone ->
+            stringResource(if (ChatRules.undoneTellsGuests(change)) R.string.chat_undone_guests else R.string.chat_undone)
         CardState.Declined -> stringResource(R.string.chat_declined)
         is CardState.Applied -> state.notice.ifBlank { null } ?: if (state.automatically) stringResource(R.string.chat_done_automatically) else null
         is CardState.Failed -> state.message.resolve(LocalResources.current)

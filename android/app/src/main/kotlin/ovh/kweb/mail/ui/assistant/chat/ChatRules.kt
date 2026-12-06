@@ -442,7 +442,7 @@ object ChatRules {
 
     // ---- the fields of a filter, away or new label or folder card ----
 
-    enum class DetailField { NAME, STATE, MATCH, CONDITION, ACTION, STOP, SPAM, PERIOD, BEFORE, SUBJECT, TEXT, FROM, UNTIL, IN, DUE, WHICH, WHEN, PLACE, NOTES }
+    enum class DetailField { NAME, STATE, MATCH, CONDITION, ACTION, STOP, SPAM, PERIOD, BEFORE, SUBJECT, TEXT, FROM, UNTIL, IN, DUE, WHICH, WHEN, PLACE, NOTES, SENT_TO }
 
     data class DetailLine(val field: DetailField, val value: String)
 
@@ -487,8 +487,11 @@ object ChatRules {
                 add(DetailLine(DetailField.IN, change.calendarName))
             }
             is AiChange.ChangeEvent -> {
-                which(change.recurrenceId, change.series, words)?.let { add(DetailLine(DetailField.WHICH, it)) }
                 val (old, new) = change.before to change.after
+                // A whole series moves its time of day only; the card says so.
+                val seriesTime = change.series && old.start != new.start
+                (if (seriesTime) words.wholeSeriesTime() else which(change.recurrenceId, change.series, words))
+                    ?.let { add(DetailLine(DetailField.WHICH, it)) }
                 add(DetailLine(DetailField.NAME, new.title))
                 add(DetailLine(DetailField.WHEN, `when`(new, words, locale, change.zone)))
                 if (new.location.isNotBlank()) add(DetailLine(DetailField.PLACE, new.location))
@@ -501,6 +504,7 @@ object ChatRules {
                     if (old.description != new.description) add(old.description.ifBlank { words.none() })
                 }
                 if (was.isNotEmpty()) add(DetailLine(DetailField.BEFORE, was.joinToString(" · ")))
+                if (change.guestsTold && change.guests.isNotEmpty()) add(DetailLine(DetailField.SENT_TO, change.guests.joinToString(", ")))
             }
             is AiChange.DeleteEvent -> {
                 which(change.recurrenceId, change.series, words)?.let { add(DetailLine(DetailField.WHICH, it)) }
@@ -508,6 +512,7 @@ object ChatRules {
                 add(DetailLine(DetailField.WHEN, `when`(change.fields, words, locale, change.zone)))
                 if (change.fields.location.isNotBlank()) add(DetailLine(DetailField.PLACE, change.fields.location))
                 add(DetailLine(DetailField.IN, change.calendarName))
+                if (change.guests.isNotEmpty()) add(DetailLine(DetailField.SENT_TO, change.guests.joinToString(", ")))
             }
             else -> {}
         }
@@ -551,11 +556,18 @@ object ChatRules {
         else -> null
     }
 
-    /** When an event is: its start (a date for all day) and, timed, its length. */
+    /** When an event is: its start (a date for all day) and its length (days for all day). */
     fun `when`(fields: AiEventFields, words: ChatWords, locale: Locale, zone: String?): String {
         val start = due(fields.start, fields.allDay, words, locale, zone)
-        return if (fields.allDay || fields.durationSecs == 0uL) start else words.lasting(start, (fields.durationSecs / 60uL).toInt())
+        return when {
+            fields.durationSecs == 0uL -> start
+            fields.allDay -> words.lastingDays(start, (fields.durationSecs / 86_400uL).toInt().coerceAtLeast(1))
+            else -> words.lasting(start, (fields.durationSecs / 60uL).toInt())
+        }
     }
+
+    /** After an Undo: a change of a meeting the guests heard about is told to them again. */
+    fun undoneTellsGuests(change: AiChange): Boolean = change is AiChange.ChangeEvent && change.guestsTold
 
     private fun moment(at: Long, locale: Locale, zone: java.time.ZoneId): String =
         DateTimeFormatter.ofLocalizedDateTime(FormatStyle.FULL, FormatStyle.SHORT).withLocale(locale)

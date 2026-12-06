@@ -316,7 +316,8 @@ fn description(kind: AiToolKind) -> &'static str {
         AiToolKind::ChangeEvent => {
             "Suggests changing one calendar entry (by its id from list_events): its title, start, length, \
              place or description; what is left out stays. For a repeating entry say which: \"this\" with the \
-             occurrence's recurrence_id, or \"all\". A meeting the user organises with guests is changed with an \
+             occurrence's recurrence_id, or \"all\" (for the whole series only the time of day of the start \
+             can change; its first date stays). A meeting the user organises with guests is changed with an \
              update to the guests; an invitation from someone else cannot be changed. The user sees a card and \
              decides."
         }
@@ -572,7 +573,8 @@ fn filter_schema(kind: AiToolKind) -> Value {
     json!({ "type": "object", "properties": properties, "required": required })
 }
 
-/// What a tool call gave.
+/// What a tool call gave. One lives for one call at a time, so its size does not matter.
+#[allow(clippy::large_enum_variant)]
 pub enum Outcome {
     /// Framed text for the model.
     Text(String),
@@ -1908,6 +1910,7 @@ pub(crate) mod fake {
             recurrence_id: Option<&str>,
             before: &crate::model::AiEventFields,
             after: &crate::model::AiEventFields,
+            _role: crate::model::DeleteRole,
         ) -> Result<()> {
             self.calls.borrow_mut().push(Call::EventFields(
                 id.to_string(),

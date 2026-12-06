@@ -1049,6 +1049,8 @@ pub enum AiChange {
         before: AiEventFields,
         after: AiEventFields,
         guests_told: bool,
+        /// Who the update goes to (name and address), when `guests_told`.
+        guests: Vec<String>,
         /// The event's own time zone when it is not the phone's.
         zone: Option<String>,
     },
@@ -1062,6 +1064,8 @@ pub enum AiChange {
         series: bool,
         calendar_name: String,
         fields: AiEventFields,
+        /// Who the cancellation goes to, when `role` is `Organiser`.
+        guests: Vec<String>,
         role: DeleteRole,
         zone: Option<String>,
     },

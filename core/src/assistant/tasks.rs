@@ -59,7 +59,7 @@ pub fn one_at_a_time(change: &AiChange) -> bool {
 
 /// A title as a card shows it: one line, at most [`TITLE_CHARS`] characters. The checks compare
 /// the same form, so a card never stands for a task it does not show.
-pub(super) fn shown(title: &str) -> String {
+pub(crate) fn shown(title: &str) -> String {
     prompts::flatten(title).trim().chars().take(TITLE_CHARS).collect()
 }
 

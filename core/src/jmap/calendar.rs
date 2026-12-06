@@ -155,6 +155,22 @@ fn split_utc(at: &str, zone: Option<&str>) -> (Option<String>, Option<String>) {
 
 /// The name of the first location that has one. An override can replace the whole `locations`
 /// map or patch single entries with JSON-pointer keys (`locations/l1/name`).
+/// The places an occurrence has: its override's map (or the series'), with the override's
+/// `locations/…` path patches applied.
+pub(super) fn effective_locations(event: &Value, patch: Option<&Value>) -> BTreeMap<String, Value> {
+    let own = patch.and_then(|p| p.get("locations")).or(event.get("locations"));
+    let mut places: BTreeMap<String, Value> = match own {
+        Some(Value::Object(map)) => map.iter().map(|(id, l)| (id.clone(), l.clone())).collect(),
+        _ => BTreeMap::new(),
+    };
+    if let Some(Value::Object(patch)) = patch {
+        for (key, value) in patch {
+            apply_location_patch(&mut places, key, value);
+        }
+    }
+    places
+}
+
 pub(super) fn first_location(event: &Value, patch: Option<&Value>) -> String {
     let own = patch.and_then(|p| p.get("locations")).or(event.get("locations"));
     let mut places: BTreeMap<String, Value> = match own {

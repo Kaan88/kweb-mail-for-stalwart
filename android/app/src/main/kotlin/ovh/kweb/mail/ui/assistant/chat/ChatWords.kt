@@ -84,6 +84,12 @@ interface ChatWords {
 
     /** A field that was empty. */
     fun none(): String
+
+    /** "The whole series: only the time of day changes". */
+    fun wholeSeriesTime(): String
+
+    /** "Wednesday …, 2 days". */
+    fun lastingDays(start: String, days: Int): String
 }
 
 /** The chat's wording from the string resources. */
@@ -212,4 +218,9 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
         resources.getQuantityString(R.plurals.chat_event_lasting, minutes, start, minutes)
 
     override fun none(): String = resources.getString(R.string.chat_field_none)
+
+    override fun wholeSeriesTime(): String = resources.getString(R.string.chat_event_series_time)
+
+    override fun lastingDays(start: String, days: Int): String =
+        resources.getQuantityString(R.plurals.chat_event_lasting_days, days, start, days)
 }

@@ -83,6 +83,7 @@ pub trait Writer {
         recurrence_id: Option<&str>,
         before: &crate::model::AiEventFields,
         after: &crate::model::AiEventFields,
+        role: crate::model::DeleteRole,
     ) -> Result<()>;
     /// Reads the event, lets `check` refuse it, and deletes it (or the occurrence) as of that
     /// read. Returns what puts it back, None when the guests were told. When it is not known
@@ -147,6 +148,8 @@ pub enum Undo {
         recurrence_id: Option<String>,
         from: crate::model::AiEventFields,
         to: crate::model::AiEventFields,
+        /// The role the card showed: the Undo tells the guests again as the change did.
+        role: crate::model::DeleteRole,
     },
     /// A deleted event or occurrence put back from its snapshot.
     RestoreEvent {
@@ -688,8 +691,8 @@ pub fn undo(writer: &dyn Writer, undo: &Undo) -> Result<()> {
             writer.change_task_due(id, (&from.0, from.1), (&to.0, to.1), Some(field)).map(|_| ())
         }
         Undo::Recreate { raw } => writer.recreate(raw).map(|_| ()),
-        Undo::EventFields { id, recurrence_id, from, to } => {
-            writer.change_event_fields(id, recurrence_id.as_deref(), from, to)
+        Undo::EventFields { id, recurrence_id, from, to, role } => {
+            writer.change_event_fields(id, recurrence_id.as_deref(), from, to, *role)
         }
         Undo::RestoreEvent { snapshot } => writer.restore_event(snapshot),
     }

@@ -9,6 +9,7 @@
 //! invitation the user only attends is never changed, and deleting it takes it off the user's own
 //! calendar without telling anyone. Own calendars only. No network code, no `Store`, no `Core`.
 
+use chrono::NaiveDateTime;
 use serde_json::Value;
 
 use super::{
@@ -30,6 +31,9 @@ const WHICH: &str = "that event repeats: say which with 'which': \"this\" (with 
 const NO_OCCURRENCE: &str = "'which' \"this\" needs the recurrence_id of the occurrence, from list_events";
 const NOT_REPEATING: &str = "that event does not repeat; leave out 'which' and 'recurrence_id'";
 const SAME: &str = "nothing would change";
+const SERIES_DATE: &str =
+    "for the whole series only the time of day can change; its first date stays. To move one day, \
+     change that occurrence (which \"this\")";
 const BAD_START: &str = "the argument 'start' must be a local date or date and time such as 2026-11-12T10:00:00";
 const CHANGED: &str = "the event changed since it was suggested";
 const TITLE_CHARS: usize = 300;
@@ -82,6 +86,20 @@ fn fields_of(detail: &EventDetail) -> AiEventFields {
     }
 }
 
+/// The guests a meeting's update or cancellation goes to: each one's name and address.
+fn guests_of(detail: &EventDetail) -> Vec<String> {
+    detail
+        .participants
+        .iter()
+        .filter(|p| !p.is_me)
+        .map(|p| match (p.name.trim(), p.email.trim()) {
+            ("", email) => email.to_string(),
+            (name, "") => name.to_string(),
+            (name, email) => format!("{name} <{email}>"),
+        })
+        .collect()
+}
+
 /// The event (or the occurrence) the arguments name, and whether that is a whole series.
 fn target(look: &Look<'_>, args: &Value) -> Result<(String, Option<String>, bool, EventDetail)> {
     let id = id_arg(args, "event_id")?;
@@ -104,6 +122,12 @@ fn target(look: &Look<'_>, args: &Value) -> Result<(String, Option<String>, bool
         (false, _, _) => refuse(NOT_REPEATING),
         (true, Some("all"), _) => Ok((id, None, true, series)),
         (true, Some("this"), Some(rid)) => {
+            // The occurrence as the app names it everywhere: one form only, or none at all.
+            let rid = NaiveDateTime::parse_from_str(rid.trim(), LOCAL_FORMAT)
+                .map(|at| at.format(LOCAL_FORMAT).to_string())
+                .map_err(|_| {
+                    Error::invalid("the recurrence_id must be one list_events gave, such as 2026-11-18T09:00:00")
+                })?;
             let one = look.event(&id, Some(&rid)).map_err(|e| match e {
                 Error::Invalid { .. } => {
                     Error::invalid("there is no such occurrence; use a recurrence_id from list_events")
@@ -147,16 +171,40 @@ pub(super) fn propose(look: &Look<'_>, env: &Env<'_>, kind: AiToolKind, args: &V
             after.description = bounded(args, "description", DESCRIPTION_CHARS, &before.description)?;
             if let Some(text) = text_arg(args, "start")?.map(str::trim).filter(|t| !t.is_empty()) {
                 let (at, only_date) = parse_start(text).ok_or_else(|| Error::invalid(BAD_START))?;
-                let at = in_task_zone(at, only_date, detail.input.time_zone.as_deref(), env)?;
+                let mut at = in_task_zone(at, only_date, detail.input.time_zone.as_deref(), env)?;
+                if series {
+                    // The whole series keeps its first date: only the time of day moves.
+                    let first = NaiveDateTime::parse_from_str(&before.start, LOCAL_FORMAT)
+                        .map(|f| f.date())
+                        .unwrap_or_else(|_| at.date());
+                    if at.date() != first && !only_date {
+                        return refuse(SERIES_DATE);
+                    }
+                    at = first.and_time(at.time());
+                }
                 after.start = at.format(LOCAL_FORMAT).to_string();
                 after.all_day = only_date;
             }
-            if let Some(minutes) = int_arg(args, "duration_minutes")? {
+            let minutes = int_arg(args, "duration_minutes")?;
+            if let Some(minutes) = minutes {
                 if !(1..=7 * 24 * 60).contains(&minutes) {
                     return refuse("'duration_minutes' must be between 1 and 10080");
                 }
                 after.duration_secs = minutes * 60;
             }
+            // A switch between all day and a time of day gets a length that fits it, unless one was given.
+            if after.all_day != before.all_day && minutes.is_none() {
+                after.duration_secs = if after.all_day { 86_400 } else { 3_600 };
+            }
+            // The shape the app's own editor allows (all day from midnight, whole days, a start it reads).
+            let mut input = detail.input.clone();
+            input.title = after.title.clone();
+            input.start = after.start.clone();
+            input.duration_secs = after.duration_secs;
+            input.all_day = after.all_day;
+            input.location = after.location.clone();
+            input.description = after.description.clone();
+            crate::jmap::validate_event(&input, &look.calendars()?, Some(&detail.input))?;
             if after == before {
                 return refuse(SAME);
             }
@@ -171,6 +219,7 @@ pub(super) fn propose(look: &Look<'_>, env: &Env<'_>, kind: AiToolKind, args: &V
                 before: AiEventFields { title: shown(&before.title), ..before },
                 after: AiEventFields { title: shown(&after.title), ..after },
                 guests_told: role == DeleteRole::Organiser,
+                guests: if role == DeleteRole::Organiser { guests_of(&detail) } else { Vec::new() },
                 zone,
             })
         }
@@ -180,6 +229,7 @@ pub(super) fn propose(look: &Look<'_>, env: &Env<'_>, kind: AiToolKind, args: &V
             series,
             calendar_name,
             fields: AiEventFields { title: shown(&before.title), ..before },
+            guests: if role == DeleteRole::Organiser { guests_of(&detail) } else { Vec::new() },
             role,
             zone,
         }),
@@ -194,13 +244,15 @@ pub(super) fn apply(writer: &dyn Writer, change: &AiChange) -> Applied {
         undo,
     };
     match change {
-        AiChange::ChangeEvent { event_id, recurrence_id, before, after, .. } => {
-            match writer.change_event_fields(event_id, recurrence_id.as_deref(), before, after) {
+        AiChange::ChangeEvent { event_id, recurrence_id, before, after, guests_told, .. } => {
+            let role = if *guests_told { DeleteRole::Organiser } else { DeleteRole::Alone };
+            match writer.change_event_fields(event_id, recurrence_id.as_deref(), before, after, role) {
                 Ok(()) => done(Some(Undo::EventFields {
                     id: event_id.clone(),
                     recurrence_id: recurrence_id.clone(),
                     from: after.clone(),
                     to: before.clone(),
+                    role,
                 })),
                 Err(e) => Applied { result: Err(e), undo: None },
             }

@@ -124,6 +124,8 @@ class ChatRulesTest {
         override fun wholeSeries() = "The whole series"
         override fun lasting(start: String, minutes: Int) = "$start, $minutes min"
         override fun none() = "(none)"
+        override fun wholeSeriesTime() = "Series time"
+        override fun lastingDays(start: String, days: Int) = "$start, $days days"
     }
 
     private fun settings(enabled: Boolean = true, consented: Boolean = true, allowChat: Boolean = true, chatConsented: Boolean = true) = AiSettings(
@@ -455,17 +457,23 @@ class ChatRulesTest {
         val zone = java.time.ZoneId.of("UTC")
         val old = uniffi.kweb_core.AiEventFields("Review", "2026-11-20T10:00:00", 3600uL, false, "Room 1", "")
         val new = old.copy(start = "2026-11-20T11:00:00", location = "Room 2")
-        val change = AiChange.ChangeEvent("e1", "2026-11-20T10:00:00", false, "Personal", old, new, true, null)
+        val change = AiChange.ChangeEvent("e1", "2026-11-20T10:00:00", false, "Personal", old, new, true, listOf("Bo <bo@example.test>"), null)
         val lines = ChatRules.detailLines(change, Words, Locale.UK, zone)
         assertEquals(DetailLine(DetailField.WHICH, "This occurrence only"), lines[0])
         assertEquals(DetailLine(DetailField.NAME, "Review"), lines[1])
         assertTrue(lines[2].field == DetailField.WHEN && lines[2].value.contains("11:00") && lines[2].value.endsWith("60 min"))
         assertEquals(DetailLine(DetailField.PLACE, "Room 2"), lines[3])
-        val was = lines.last()
+        assertEquals(DetailLine(DetailField.SENT_TO, "Bo <bo@example.test>"), lines.last())
+        assertTrue(ChatRules.undoneTellsGuests(change))
+        val was = lines[lines.size - 2]
         assertTrue(was.field == DetailField.BEFORE && was.value.contains("10:00") && was.value.contains("Room 1") && !was.value.contains("Review"))
         assertEquals("Guests get an update", ChatRules.warning(AiProposal("p", AiRisk.CONFIRM, change), Words))
         assertEquals(ChangeKind.CHANGE_EVENT, ChatRules.kind(change))
-        val delete = AiChange.DeleteEvent("e1", null, true, "Personal", old, uniffi.kweb_core.DeleteRole.GUEST, null)
+        val delete = AiChange.DeleteEvent("e1", null, true, "Personal", old, emptyList(), uniffi.kweb_core.DeleteRole.GUEST, null)
+        val series = AiChange.ChangeEvent("e1", null, true, "Personal", old, new, false, emptyList(), null)
+        assertEquals(DetailLine(DetailField.WHICH, "Series time"), ChatRules.detailLines(series, Words, Locale.UK, zone)[0])
+        val day = old.copy(allDay = true, start = "2026-11-20T00:00:00", durationSecs = 172_800uL)
+        assertTrue(ChatRules.`when`(day, Words, Locale.UK, null).endsWith("2 days"))
         assertEquals(DetailLine(DetailField.WHICH, "The whole series"), ChatRules.detailLines(delete, Words, Locale.UK, zone)[0])
         assertEquals("Deletes (GUEST)", ChatRules.warning(AiProposal("p", AiRisk.CONFIRM, delete), Words))
         val unknown = ChatRules.applyFailed(delete, CoreException.Temporary("offline")) as CardState.Failed

@@ -376,10 +376,11 @@ impl Writer for CoreWriter<'_> {
         recurrence_id: Option<&str>,
         before: &crate::model::AiEventFields,
         after: &crate::model::AiEventFields,
+        role: crate::model::DeleteRole,
     ) -> Result<()> {
         self.check()?;
         self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move {
-            conn.change_event_fields(id, recurrence_id, before, after).await
+            conn.change_event_fields(id, recurrence_id, before, after, role).await
         })?;
         self.core.store.agenda_forget_event(self.check()?, id)
     }

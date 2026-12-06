@@ -820,13 +820,17 @@ pub fn proposal_text(n: usize, proposal: &AiProposal) -> String {
         AiChange::DeleteTask { event_id, title, calendar_name, .. } => {
             (format!("DELETE the task {} from the calendar \"{}\"", named(title, event_id), line(calendar_name)), None)
         }
-        AiChange::ChangeEvent { event_id, recurrence_id, series, before, after, guests_told, .. } => {
+        AiChange::ChangeEvent { event_id, recurrence_id, series, before, after, guests_told, guests, .. } => {
             let which = match (recurrence_id, series) {
                 (Some(rid), _) => format!(" (only the occurrence {})", line(rid)),
                 (None, true) => " (the whole series)".to_string(),
                 (None, false) => String::new(),
             };
-            let told = if *guests_told { "\n  The guests get an update." } else { "" };
+            let told = if *guests_told {
+                format!("\n  The guests get an update. Sent to: {}", line(&guests.join(", ")))
+            } else {
+                String::new()
+            };
             (
                 format!(
                     "change the event {}{which}\n  from {} | {} | {} min | {}\n  to   {} | {} | {} min | {}{told}",
@@ -843,16 +847,21 @@ pub fn proposal_text(n: usize, proposal: &AiProposal) -> String {
                 None,
             )
         }
-        AiChange::DeleteEvent { event_id, recurrence_id, series, fields, role, .. } => {
+        AiChange::DeleteEvent { event_id, recurrence_id, series, fields, role, guests, .. } => {
             let which = match (recurrence_id, series) {
                 (Some(rid), _) => format!("the occurrence {} of ", line(rid)),
                 (None, true) => "the whole series ".to_string(),
                 (None, false) => String::new(),
             };
             let told = match role {
-                kweb_core::model::DeleteRole::Organiser => "\n  The guests get a cancellation; this cannot be undone.",
-                kweb_core::model::DeleteRole::Guest => "\n  Taken off your calendar only; the organiser is not told.",
-                _ => "",
+                kweb_core::model::DeleteRole::Organiser => format!(
+                    "\n  The guests get a cancellation; this cannot be undone. Sent to: {}",
+                    line(&guests.join(", "))
+                ),
+                kweb_core::model::DeleteRole::Guest => {
+                    "\n  Taken off your calendar only; the organiser is not told.".to_string()
+                }
+                _ => String::new(),
             };
             (format!("DELETE {which}the event {} at {}{told}", named(&fields.title, event_id), fields.start), None)
         }

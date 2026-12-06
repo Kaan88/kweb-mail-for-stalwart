@@ -1644,3 +1644,112 @@ fn a_meeting_the_user_organises_tells_the_guests_and_an_invitation_is_only_remov
     rig.core.ai_undo(delete.id).unwrap();
     assert!(rig.server.events().iter().any(|e| e["title"] == "Their party"));
 }
+
+#[test]
+fn a_meeting_that_gained_guests_after_its_card_is_not_changed_or_deleted() {
+    let rig = ready();
+    let id = rig.server.add_event(an_event("Plan"));
+    rig.core.calendars().unwrap();
+    let change = one_tool(&rig, "change_event", json!({"event_id": id, "title": "Plan B"})).proposals[0].clone();
+    let delete = one_tool(&rig, "delete_event", json!({"event_id": id})).proposals[0].clone();
+    // Someone made it a meeting with guests in between: the cards no longer say who is told.
+    let guests = with_guests(json!({}), true)["participants"].clone();
+    rig.server.patch_event(&id, json!({"participants": guests}));
+    assert!(refused(rig.core.ai_apply(change.id)).contains("changed"));
+    assert!(refused(rig.core.ai_apply(delete.id)).contains("changed"));
+    assert!(rig.server.event(&id).is_some() && rig.server.scheduled_events().is_empty());
+}
+
+#[test]
+fn the_shape_of_a_change_is_checked_and_the_series_keeps_its_first_date() {
+    let rig = ready();
+    let series = rig.server.add_event(a_series());
+    let single = rig.server.add_event(an_event("Talk"));
+    rig.core.calendars().unwrap();
+    // The whole series: only the time of day moves; another date is refused.
+    let card =
+        one_tool(&rig, "change_event", json!({"event_id": series, "which": "all", "start": "2026-11-20T10:00:00"}));
+    assert!(card.proposals.is_empty());
+    let card =
+        one_tool(&rig, "change_event", json!({"event_id": series, "which": "all", "start": "2026-11-16T10:00:00"}))
+            .proposals[0]
+            .clone();
+    assert!(
+        matches!(&card.change, AiChange::ChangeEvent { after, series: true, .. } if after.start == "2026-11-16T10:00:00")
+    );
+    // A single event made all day gets a whole day; a time of day on an all-day start is refused by the shape check.
+    let all_day =
+        one_tool(&rig, "change_event", json!({"event_id": single, "start": "2026-11-22"})).proposals[0].clone();
+    assert!(
+        matches!(&all_day.change, AiChange::ChangeEvent { after, .. } if after.all_day && after.duration_secs == 86_400)
+    );
+    let odd =
+        one_tool(&rig, "change_event", json!({"event_id": single, "start": "2026-11-22", "duration_minutes": 90}));
+    assert!(odd.proposals.is_empty(), "an all-day entry lasts whole days");
+    // A recurrence id in another spelling names the same occurrence; nonsense is refused.
+    let card = one_tool(
+        &rig,
+        "delete_event",
+        json!({"event_id": series, "which": "this", "recurrence_id": "2026-11-18T09:00:00"}),
+    );
+    assert_eq!(card.proposals.len(), 1);
+    let card =
+        one_tool(&rig, "delete_event", json!({"event_id": series, "which": "this", "recurrence_id": "18.11.2026"}));
+    assert!(card.proposals.is_empty());
+}
+
+#[test]
+fn an_occurrence_place_renames_only_its_first_place_and_a_long_title_is_kept_whole() {
+    let rig = ready();
+    let mut series = a_series();
+    series["locations"] =
+        json!({"a": {"@type": "Location", "name": "Room 1"}, "b": {"@type": "Location", "name": "Annex"}});
+    let id = rig.server.add_event(series);
+    rig.core.calendars().unwrap();
+    let rid = "2026-11-18T09:00:00";
+    let card = one_tool(
+        &rig,
+        "change_event",
+        json!({"event_id": id, "which": "this", "recurrence_id": rid, "location": "Room 9"}),
+    )
+    .proposals[0]
+        .clone();
+    rig.core.ai_apply(card.id.clone()).unwrap();
+    let places = rig.server.event(&id).unwrap()["recurrenceOverrides"][rid]["locations"].clone();
+    assert_eq!(
+        (places["a"]["name"].as_str(), places["b"]["name"].as_str()),
+        (Some("Room 9"), Some("Annex")),
+        "{places}"
+    );
+    rig.core.ai_undo(card.id).unwrap();
+    assert!(rig.server.event(&id).unwrap()["recurrenceOverrides"].get(rid).is_none());
+
+    // A title longer than a card shows is not cut by a change of something else.
+    let long = format!("Quarterly review {}", "x".repeat(400));
+    let mut event = an_event("Long");
+    event["title"] = json!(long);
+    let id = rig.server.add_event(event);
+    let card = one_tool(&rig, "change_event", json!({"event_id": id, "location": "Room 3"})).proposals[0].clone();
+    rig.core.ai_apply(card.id).unwrap();
+    assert_eq!(rig.server.event(&id).unwrap()["title"], json!(long));
+}
+
+#[test]
+fn the_guests_are_named_on_the_card_and_a_second_try_of_a_done_delete_is_done() {
+    let rig = ready();
+    let meeting = rig.server.add_event(with_guests(an_event("Review"), true));
+    rig.core.calendars().unwrap();
+    let card =
+        one_tool(&rig, "change_event", json!({"event_id": meeting, "title": "Review (moved)"})).proposals[0].clone();
+    assert!(
+        matches!(&card.change, AiChange::ChangeEvent { guests, .. } if guests == &vec!["Bo <bo@example.test>".to_string()])
+    );
+    let delete = one_tool(&rig, "delete_event", json!({"event_id": meeting})).proposals[0].clone();
+    assert!(matches!(&delete.change, AiChange::DeleteEvent { guests, .. } if guests.len() == 1));
+
+    // Gone already when the tap comes (the first answer was lost): done, nothing more to do.
+    let lunch = rig.server.add_event(an_event("Lunch"));
+    let delete = one_tool(&rig, "delete_event", json!({"event_id": lunch})).proposals[0].clone();
+    rig.server.remove_event(&lunch);
+    assert!(!rig.core.ai_apply(delete.id).unwrap().can_undo);
+}

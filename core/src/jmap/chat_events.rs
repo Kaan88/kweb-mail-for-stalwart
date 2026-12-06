@@ -9,6 +9,7 @@
 use serde_json::{json, Map, Value};
 
 use super::{
+    calendar::effective_locations,
     clock::format_duration,
     errors::is_state_mismatch,
     jscal,
@@ -23,6 +24,19 @@ use crate::{
 pub(crate) const EVENT_CHANGED: &str = "the event changed since it was suggested";
 pub(crate) const INVITATION: &str = "that event is an invitation from someone else; only its organiser can change it";
 const NOT_KNOWN: &str = "who is on that event could not be read; it is left alone";
+
+/// The fields as a card shows them: the title one line and at most 300 characters.
+fn as_card(fields: &AiEventFields) -> AiEventFields {
+    AiEventFields { title: crate::assistant::tasks::shown(&fields.title), ..fields.clone() }
+}
+
+/// The user's addresses; one that cannot be read leaves the role unknown, so nothing is done.
+async fn me_of(conn: &Connection) -> Result<Vec<String>> {
+    conn.my_addresses().await.map_err(|e| match e {
+        e @ Error::SignInNeeded { .. } => e,
+        _ => Error::invalid(NOT_KNOWN),
+    })
+}
 
 /// The fields of an event as a card shows them: the series (or the one event), or one occurrence.
 pub fn fields_of(event: &Value, me: &[String], recurrence_id: Option<&str>) -> Result<AiEventFields> {
@@ -39,36 +53,34 @@ pub fn fields_of(event: &Value, me: &[String], recurrence_id: Option<&str>) -> R
 }
 
 impl Connection {
-    /// The event as the server has it, its fields at `recurrence_id`, and the user's role on it.
-    pub async fn event_for_chat(&self, id: &str, recurrence_id: Option<&str>) -> Result<(AiEventFields, DeleteRole)> {
-        let (event, _) = self.event_get_in(&self.calendar_account_id(), id).await?;
-        let me = self.my_addresses().await?;
-        Ok((fields_of(&event, &me, recurrence_id)?, jscal::delete_role(&event, &me)))
-    }
-
     /// Changes the event (or one occurrence) from `before` to `after`, writing only the fields
-    /// that differ. Already `after`: nothing is written. Anything else than `before`: refused.
-    /// An event the user organises with guests is changed with an update to them.
+    /// that differ. Already `after`: nothing is written. Anything else than `before`, or a role
+    /// other than `role` (the card's): refused. An event the user organises with guests is
+    /// changed with an update to them.
     pub async fn change_event_fields(
         &self,
         id: &str,
         recurrence_id: Option<&str>,
         before: &AiEventFields,
         after: &AiEventFields,
+        role: DeleteRole,
     ) -> Result<()> {
         let account = self.calendar_account_id();
-        let me = self.my_addresses().await?;
-        let (event, _) = self.event_get_in(&account, id).await?;
-        let notify = match jscal::delete_role(&event, &me) {
+        let me = me_of(self).await?;
+        match role {
             DeleteRole::Guest => return Err(Error::invalid(INVITATION)),
             DeleteRole::Unknown => return Err(Error::invalid(NOT_KNOWN)),
-            role => role == DeleteRole::Organiser,
-        };
+            _ => {}
+        }
+        let notify = role == DeleteRole::Organiser;
         self.change(&account, id, notify, |event| {
-            if jscal::delete_role(event, &me) == DeleteRole::Guest {
-                return Err(Error::invalid(INVITATION));
+            match jscal::delete_role(event, &me) {
+                DeleteRole::Guest => return Err(Error::invalid(INVITATION)),
+                now if now != role => return Err(Error::invalid(EVENT_CHANGED)),
+                _ => {}
             }
-            let now = fields_of(event, &me, recurrence_id)?;
+            let full = fields_of(event, &me, recurrence_id)?;
+            let now = as_card(&full);
             if now == *after {
                 return Ok(json!({}));
             }
@@ -78,7 +90,10 @@ impl Connection {
             match recurrence_id {
                 None => {
                     let mut input = jscal::current_input(event).ok_or_else(|| Error::invalid(EVENT_CHANGED))?;
-                    input.title = after.title.clone();
+                    // A title the card shows shortened is kept whole when it is not changed.
+                    if after.title != now.title {
+                        input.title = after.title.clone();
+                    }
                     input.start = after.start.clone();
                     input.duration_secs = after.duration_secs;
                     input.all_day = after.all_day;
@@ -86,17 +101,18 @@ impl Connection {
                     input.description = after.description.clone();
                     jscal::update_patch(event, &input)
                 }
-                Some(rid) => occurrence_patch(event, rid, &now, after, &fields_of(event, &me, None)?),
+                Some(rid) => occurrence_patch(event, rid, &now, after, &as_card(&fields_of(event, &me, None)?)),
             }
         })
         .await
     }
 
     /// Reads the event, lets `check` refuse it (its fields at `recurrence_id` and the role), and
-    /// deletes it (or excludes the occurrence) as of that read. Returns what puts it back, or None
-    /// when the guests were told (a cancellation cannot be taken back). When the answer to the
-    /// delete is lost the event is read again: gone counts as deleted; when that fails too, the
-    /// error comes with the snapshot.
+    /// deletes it (or excludes the occurrence) as of that read; a change in between is read and
+    /// checked once more. One that is gone (or an occurrence already excluded) counts as done.
+    /// Returns what puts it back, or None when the guests were told (a cancellation cannot be
+    /// taken back) or nothing was there. When it is not known whether it was deleted, the error
+    /// comes with the snapshot.
     pub async fn delete_event_checked(
         &self,
         id: &str,
@@ -105,46 +121,65 @@ impl Connection {
     ) -> std::result::Result<Option<String>, (Error, Option<String>)> {
         let plain = |e: Error| (e, None);
         let account = self.calendar_account_id();
-        let me = self.my_addresses().await.map_err(plain)?;
-        let (event, state) = self.event_get_in(&account, id).await.map_err(plain)?;
-        let role = jscal::delete_role(&event, &me);
-        check(&fields_of(&event, &me, recurrence_id).map_err(plain)?, role).map_err(plain)?;
-        let notify = role == DeleteRole::Organiser;
-        if let Some(rid) = recurrence_id {
-            let previous = event["recurrenceOverrides"].get(rid).cloned().unwrap_or(Value::Null);
-            let snapshot = json!({ "kind": "occurrence", "id": id, "recurrenceId": rid, "previous": previous });
-            let keep = (!notify).then(|| snapshot.to_string());
-            // `change` reads again and builds the exclusion from that read, with its state.
-            self.change(&account, id, notify, |now| {
-                if fields_of(now, &me, Some(rid)).ok().as_ref() != fields_of(&event, &me, Some(rid)).ok().as_ref() {
-                    return Err(Error::invalid(EVENT_CHANGED));
-                }
-                jscal::exclude_patch(now, rid)
-            })
-            .await
-            .map_err(plain)?;
-            return Ok(keep);
-        }
-        let keep = (!notify).then(|| json!({ "kind": "event", "event": event }).to_string());
-        let mut args = json!({ "accountId": account, "destroy": [id] });
-        if let Some(state) = state {
-            args["ifInState"] = json!(state);
-        }
-        if notify {
-            args["sendSchedulingMessages"] = json!(true);
-        }
-        match self.calendar_call(&[("CalendarEvent/set", args)]).await {
-            Err(e) if is_state_mismatch(&e) => Err((Error::invalid(EVENT_CHANGED), None)),
-            Err(e) => match self.event_get_in(&account, id).await {
-                Err(Error::Invalid { .. }) => Ok(keep),
-                Ok(_) => Err((e, None)),
-                Err(_) => Err((e, keep)),
-            },
-            Ok(responses) => {
-                response(&responses, "CalendarEvent/set").and_then(|set| destroyed(set, id)).map_err(plain)?;
-                Ok(keep)
+        let me = me_of(self).await.map_err(plain)?;
+        for _ in 0..2 {
+            let (event, state) = match self.event_get_in(&account, id).await {
+                Ok(read) => read,
+                Err(Error::Invalid { .. }) => return Ok(None),
+                Err(e) => return Err(plain(e)),
+            };
+            let role = jscal::delete_role(&event, &me);
+            let fields = match fields_of(&event, &me, recurrence_id) {
+                Ok(fields) => fields,
+                // The occurrence is excluded already: done.
+                Err(Error::Invalid { .. }) if recurrence_id.is_some() => return Ok(None),
+                Err(e) => return Err(plain(e)),
+            };
+            check(&as_card(&fields), role).map_err(plain)?;
+            let notify = role == DeleteRole::Organiser;
+            if let Some(rid) = recurrence_id {
+                let previous = event["recurrenceOverrides"].get(rid).cloned().unwrap_or(Value::Null);
+                let snapshot = json!({ "kind": "occurrence", "id": id, "recurrenceId": rid, "previous": previous });
+                let keep = (!notify).then(|| snapshot.to_string());
+                let read = (as_card(&fields), role);
+                let done = self
+                    .change(&account, id, notify, |now| {
+                        let fields_now = fields_of(now, &me, Some(rid)).map(|f| as_card(&f));
+                        if fields_now.ok() != Some(read.0.clone()) || jscal::delete_role(now, &me) != read.1 {
+                            return Err(Error::invalid(EVENT_CHANGED));
+                        }
+                        jscal::exclude_patch(now, rid)
+                    })
+                    .await;
+                return match done {
+                    Ok(()) => Ok(keep),
+                    Err(e @ (Error::Invalid { .. } | Error::SignInNeeded { .. })) => Err((e, None)),
+                    Err(e) => Err((e, keep)),
+                };
             }
+            let keep = (!notify).then(|| json!({ "kind": "event", "event": event }).to_string());
+            let mut args = json!({ "accountId": account, "destroy": [id] });
+            if let Some(state) = state {
+                args["ifInState"] = json!(state);
+            }
+            if notify {
+                args["sendSchedulingMessages"] = json!(true);
+            }
+            return match self.calendar_call(&[("CalendarEvent/set", args)]).await {
+                // Changed since the read: read and check once more.
+                Err(e) if is_state_mismatch(&e) => continue,
+                Err(e) => match self.event_get_in(&account, id).await {
+                    Err(Error::Invalid { .. }) => Ok(keep),
+                    Ok(_) => Err((e, None)),
+                    Err(_) => Err((e, keep)),
+                },
+                Ok(responses) => {
+                    response(&responses, "CalendarEvent/set").and_then(|set| destroyed(set, id)).map_err(plain)?;
+                    Ok(keep)
+                }
+            };
         }
+        Err((Error::invalid(EVENT_CHANGED), None))
     }
 
     /// Puts back what [`Connection::delete_event_checked`] kept: the event made again with its uid
@@ -163,7 +198,9 @@ impl Connection {
 }
 
 /// The override of one occurrence with the fields of `after` that differ from `now`. The whole
-/// overrides map is set (Stalwart refuses a patch into a map the event does not have yet).
+/// overrides map is set (Stalwart refuses a patch into a map the event does not have yet). A key
+/// this change writes whose value is the series' own again is taken out; keys it did not write
+/// are left as they were.
 fn occurrence_patch(
     event: &Value,
     rid: &str,
@@ -175,37 +212,55 @@ fn occurrence_patch(
         return Err(Error::invalid("one occurrence cannot be made all-day or timed; change the series"));
     }
     let mut overrides = event["recurrenceOverrides"].as_object().cloned().unwrap_or_default();
-    let mut entry: Map<String, Value> = overrides.get(rid).and_then(Value::as_object).cloned().unwrap_or_default();
+    let old = overrides.get(rid).cloned();
+    let mut entry: Map<String, Value> = old.as_ref().and_then(Value::as_object).cloned().unwrap_or_default();
+    // (key, value, whether it is the series' own again)
+    let mut written: Vec<(&str, Value, bool)> = Vec::new();
     if now.title != after.title {
-        entry.insert("title".into(), json!(after.title));
+        written.push(("title", json!(after.title), after.title == series.title));
     }
     if now.start != after.start {
-        entry.insert("start".into(), json!(after.start));
+        written.push(("start", json!(after.start), after.start == rid));
     }
     if now.duration_secs != after.duration_secs {
-        entry.insert("duration".into(), json!(format_duration(after.duration_secs)));
+        written.push((
+            "duration",
+            json!(format_duration(after.duration_secs)),
+            after.duration_secs == series.duration_secs,
+        ));
     }
     if now.description != after.description {
-        entry.insert("description".into(), json!(after.description));
+        written.push(("description", json!(after.description), after.description == series.description));
     }
     if now.location != after.location {
+        // The occurrence's own places, with only the first named one renamed (or taken out).
+        let mut places = effective_locations(event, old.as_ref());
+        let first =
+            places.iter().find(|(_, l)| l["name"].as_str().is_some_and(|n| !n.is_empty())).map(|(k, _)| k.clone());
         let place = after.location.trim();
-        entry.insert(
-            "locations".into(),
-            if place.is_empty() { json!({}) } else { json!({ "l1": { "@type": "Location", "name": place } }) },
-        );
+        match (first, place.is_empty()) {
+            (Some(key), true) => {
+                places.remove(&key);
+            }
+            (Some(key), false) => {
+                if let Some(l) = places.get_mut(&key) {
+                    l["name"] = json!(place);
+                }
+            }
+            (None, true) => {}
+            (None, false) => {
+                places.insert("l1".into(), json!({ "@type": "Location", "name": place }));
+            }
+        }
+        entry.retain(|k, _| !k.starts_with("locations/"));
+        let map: Map<String, Value> = places.into_iter().collect();
+        written.push(("locations", Value::Object(map), after.location == series.location));
     }
-    // What is now the series' own again is no longer overridden (an Undo leaves no trace).
-    let same = [
-        ("title", after.title == series.title),
-        ("start", after.start == rid),
-        ("duration", after.duration_secs == series.duration_secs),
-        ("description", after.description == series.description),
-        ("locations", after.location == series.location),
-    ];
-    for (key, back) in same {
-        if back {
+    for (key, value, series_again) in written {
+        if series_again {
             entry.remove(key);
+        } else {
+            entry.insert(key.to_string(), value);
         }
     }
     if entry.is_empty() {

@@ -75,6 +75,7 @@ use errors::from_jmap;
 pub use errors::{is_cannot_calculate_changes, is_forbidden, is_unauthorized};
 pub use features::RawSnippet;
 pub use files::UploadResume;
+pub use jscal::validate as validate_event;
 pub use jscal::{check_span, sort as sort_agenda};
 pub use manage::{
     check_prefix as check_masked_prefix, is_security_refusal, new_two_step, AccountInfo, CredentialKind,
