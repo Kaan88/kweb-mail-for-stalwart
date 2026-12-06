@@ -78,6 +78,8 @@ const DETAIL_CHARS: usize = 80;
 /// Limits of the fields of a line.
 const FROM_CHARS: usize = 120;
 const LINE_TEXT_CHARS: usize = 200;
+/// The preview of a line in a long search (more than 30 results).
+const SHORT_PREVIEW_CHARS: usize = 60;
 const DESCRIPTION_CHARS: usize = 4_000;
 
 const NO_TOOL: &str = "there is no such tool";
@@ -232,7 +234,7 @@ fn schema(kind: AiToolKind) -> Value {
             json!({
                 "query": text("The words to look for."),
                 "folder_id": text("Search only this folder (an id from list_folders). Leave out to search all mail."),
-                "limit": { "type": "integer", "minimum": 1, "maximum": 20, "description": "How many, 10 if left out." },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 100, "description": "How many, 20 if left out; at most 100." },
             }),
             &["query"],
         ),
@@ -619,7 +621,7 @@ fn flags(header: &MessageHeader) -> String {
 }
 
 /// `id=… | thread=… | date | from | subject | preview | unread/starred`.
-fn message_line(header: &MessageHeader, zone: Tz, with_thread: bool) -> String {
+fn message_line(header: &MessageHeader, zone: Tz, with_thread: bool, preview_chars: usize) -> String {
     let thread = if with_thread { format!("thread={} | ", field(&header.thread_id, ID_CHARS)) } else { String::new() };
     format!(
         "id={} | {thread}{} | {} | {} | {} | {}",
@@ -627,7 +629,7 @@ fn message_line(header: &MessageHeader, zone: Tz, with_thread: bool) -> String {
         minute(wall(header.received_at, zone)),
         field(&sender(header), FROM_CHARS),
         field(&header.subject, LINE_TEXT_CHARS),
-        field(&header.preview, LINE_TEXT_CHARS),
+        field(&header.preview, preview_chars),
         flags(header)
     )
 }
@@ -654,10 +656,17 @@ fn search_mail(look: &Look<'_>, zone: Tz, args: &Value) -> Result<Vec<String>> {
     if let Some(id) = &folder {
         known_folder(look, id)?;
     }
-    let limit = limit_arg(args, 10, 20)?;
+    let limit = limit_arg(args, 20, 100)?;
     let found = look.search(query, folder.as_deref(), limit)?;
     let shown: Vec<&MessageHeader> = found.messages.iter().take(limit as usize).collect();
     let mut lines = vec![count_line(shown.len(), "found")];
+    if found.messages.len() > shown.len() {
+        lines[0] = format!(
+            "{} of {} messages found, the newest first, with the local date and time they arrived.",
+            shown.len(),
+            found.messages.len()
+        );
+    }
     if found.from_cache {
         lines.push(
             "The server could not be reached: these are only matches among the mail kept on the phone \
@@ -665,7 +674,9 @@ fn search_mail(look: &Look<'_>, zone: Tz, args: &Value) -> Result<Vec<String>> {
                 .into(),
         );
     }
-    lines.extend(shown.into_iter().map(|h| message_line(h, zone, true)));
+    // A long list gets short previews, so that more of it fits in a result.
+    let preview = if limit > 30 { SHORT_PREVIEW_CHARS } else { LINE_TEXT_CHARS };
+    lines.extend(shown.into_iter().map(|h| message_line(h, zone, true, preview)));
     Ok(lines)
 }
 
@@ -675,7 +686,7 @@ fn list_messages(look: &Look<'_>, zone: Tz, args: &Value) -> Result<Vec<String>>
     let found = look.list(&folder.id, limit)?;
     let shown: Vec<&MessageHeader> = found.iter().take(limit as usize).collect();
     let mut lines = vec![count_line(shown.len(), "in this folder")];
-    lines.extend(shown.into_iter().map(|h| message_line(h, zone, true)));
+    lines.extend(shown.into_iter().map(|h| message_line(h, zone, true, LINE_TEXT_CHARS)));
     Ok(lines)
 }
 
@@ -742,7 +753,7 @@ fn read_thread(look: &Look<'_>, zone: Tz, args: &Value) -> Result<Vec<String>> {
     if older > 0 {
         lines.push(format!("The {older} older ones were left out."));
     }
-    lines.extend(all[older..].iter().map(|h| message_line(h, zone, false)));
+    lines.extend(all[older..].iter().map(|h| message_line(h, zone, false, LINE_TEXT_CHARS)));
     Ok(lines)
 }
 
@@ -1548,6 +1559,27 @@ mod tests {
     }
 
     #[test]
+    fn a_search_gives_up_to_a_hundred_results() {
+        let fake = Fake::with_mail(150);
+        for i in 1..=150 {
+            fake.edit(&format!("m{i}"), |m| m.preview = "p".into());
+        }
+        let count = |args: Value| text(&fake, "search_mail", args).lines().count();
+        assert_eq!(count(json!({ "query": "Subject" })), 21, "twenty by default");
+        assert_eq!(count(json!({ "query": "Subject", "limit": 100 })), 101);
+        assert_eq!(count(json!({ "query": "Subject", "limit": 5000 })), 101, "never more than a hundred");
+        // A long search gets short previews; a short one keeps the long ones.
+        for i in 1..=150 {
+            fake.edit(&format!("m{i}"), |m| m.preview = format!("Subject {}", "p".repeat(150)));
+        }
+        let long = text(&fake, "search_mail", json!({ "query": "Subject", "limit": 100 }));
+        assert!(long.lines().nth(1).unwrap().contains(&"p".repeat(40)), "{long}");
+        assert!(!long.lines().nth(1).unwrap().contains(&"p".repeat(61)), "{long}");
+        let short = text(&fake, "search_mail", json!({ "query": "Subject", "limit": 30 }));
+        assert!(short.lines().nth(1).unwrap().contains(&"p".repeat(150)));
+    }
+
+    #[test]
     fn searching_and_listing_give_one_line_a_message() {
         let fake = Fake::with_mail(25);
         fake.edit("m2", |m| {
@@ -1557,8 +1589,8 @@ mod tests {
         });
         let out = text(&fake, "search_mail", json!({ "query": "Subject" }));
         let lines: Vec<&str> = out.lines().collect();
-        assert_eq!(lines.len(), 11, "ten by default");
-        assert_eq!(lines[0], "10 messages found, the newest first, with the local date and time they arrived.");
+        assert_eq!(lines.len(), 21, "twenty by default");
+        assert_eq!(lines[0], "20 messages found, the newest first, with the local date and time they arrived.");
         // 1_794_000_000 is 2026-11-06 21:20 UTC, 00:20 the next day in Istanbul.
         assert_eq!(
             lines[1],
@@ -1567,7 +1599,7 @@ mod tests {
                 .replace('>', "&gt;")
         );
         assert!(lines[2].ends_with("| read, starred, has files"));
-        assert_eq!(text(&fake, "search_mail", json!({ "query": "Subject", "limit": 99 })).lines().count(), 21);
+        assert_eq!(text(&fake, "search_mail", json!({ "query": "Subject", "limit": 99 })).lines().count(), 26);
         assert_eq!(text(&fake, "search_mail", json!({ "query": "Subject", "limit": 0 })).lines().count(), 2);
         assert_eq!(text(&fake, "search_mail", json!({ "query": "nothing like it" })), "No messages found.");
         fake.from_cache.set(true);

@@ -86,7 +86,11 @@ fn no_place(input: &Input<'_>, timed: &[&Occurrence], out: &mut Vec<Finding>) {
         let mails: Vec<&MessageHeader> = input
             .recent_mail
             .iter()
-            .filter(|m| now - m.received_at <= OPEN_MAILS_DAYS * 86_400 && title_matches(&e.title, &m.subject))
+            .filter(|m| {
+                now - m.received_at <= OPEN_MAILS_DAYS * 86_400
+                    && !super::is_encrypted(input, m)
+                    && title_matches(&e.title, &m.subject)
+            })
             .collect();
         let mut f = Finding::new(AttentionRule::NoPlace, AttentionFamily::Calendar, HomeTile::NextEvent, &key(e));
         f.names = vec![e.title.clone()];

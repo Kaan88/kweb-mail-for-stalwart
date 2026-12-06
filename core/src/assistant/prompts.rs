@@ -129,8 +129,8 @@ for mail that mentions the entry (its title, the people, the time). When you fin
 link, answer with one line in exactly this form:
 FOUND | message id | the place or the meeting link
 The message id is the one the tools gave for the mail it is in; the last field is the place or the \
-link only, as written in the mail, on one line, without the character |. If you find nothing \
-certain, answer with the single word NONE. Never guess.";
+link only, copied word for word from that mail (it is checked against the mail), on one line, \
+without the character |. If you find nothing certain, answer with the single word NONE. Never guess.";
 
 /// The answer is read by `catchup::parse`.
 const CATCHUP: &str = "\

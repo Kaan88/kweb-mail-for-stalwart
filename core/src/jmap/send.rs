@@ -449,6 +449,25 @@ impl Connection {
         Ok(out)
     }
 
+    /// For each of these messages whether its top content type says it is encrypted (`multipart/encrypted`,
+    /// `application/pkcs7-mime`). Its own request, so that a server that refuses the header cannot disturb
+    /// [`Connection::receivers`]. A message the server no longer has is left out.
+    pub async fn encrypted_flags(&self, ids: &[String]) -> Result<Vec<(String, bool)>> {
+        let property = "header:Content-Type:asText:all";
+        let mut out = Vec::with_capacity(ids.len());
+        for chunk in ids.chunks(self.get_batch()) {
+            let args = json!({ "accountId": self.account_id, "ids": chunk, "properties": ["id", property] });
+            let responses = self.call(&[MAIL_CAPABILITY], &[("Email/get", args)]).await?;
+            let get = response(&responses, "Email/get")?;
+            for email in get["list"].as_array().into_iter().flatten() {
+                let Some(id) = email["id"].as_str() else { continue };
+                let content_type = strings(&email[property]).into_iter().next().unwrap_or_default();
+                out.push((id.to_string(), crate::crypto::content_type_is_encrypted(&content_type)));
+            }
+        }
+        Ok(out)
+    }
+
     /// Marks the message a reply or forward was made from as answered or forwarded.
     pub async fn mark_source(&self, email_id: &str, forwarded: bool) -> Result<()> {
         let keyword = if forwarded { "$forwarded" } else { "$answered" };

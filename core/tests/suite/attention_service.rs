@@ -326,11 +326,11 @@ fn look_in_mail_reads_with_read_tools_only_and_changes_nothing() {
     rig.ai.queue(vec![
         asks("c1", "search_mail", json!({"query": "Release"})),
         asks("c2", "archive", json!({"message_ids": [mail]})),
-        answers(&format!("FOUND | {mail} | Room 4B, 4th floor")),
+        answers(&format!("FOUND | {mail} | Room 4B on the 4th floor")),
     ]);
     let result = go(&rig, look(&id)).unwrap();
     let found = result.found.unwrap();
-    assert_eq!((found.message.id.as_str(), found.text.as_str()), (mail.as_str(), "Room 4B, 4th floor"),);
+    assert_eq!((found.message.id.as_str(), found.text.as_str()), (mail.as_str(), "Room 4B on the 4th floor"),);
     assert!(result.proposals.is_empty() && result.steps == 1, "{}", result.steps);
     let seen = rig.ai.seen();
     assert_eq!(seen.len(), 3);
@@ -349,6 +349,93 @@ fn look_in_mail_reads_with_read_tools_only_and_changes_nothing() {
     assert_eq!((usage.input_tokens, usage.output_tokens), (Some(3 * USAGE_IN), Some(3 * USAGE_OUT)),);
     // The mail is still in the Inbox (no archive was run).
     assert!(rig.core.messages(INBOX_ID.into(), 20, 0).unwrap().iter().any(|m| m.id == mail));
+}
+
+#[test]
+fn look_in_mail_gives_no_card_for_a_text_the_cited_mail_does_not_hold_or_for_junk() {
+    let rig = ready();
+    let id = rig.server.add_event(event("Release review", "2026-11-18T11:00:00", 60, ""));
+    let mail = rig.mail("Release review room", "See you in Room 4B on the 4th floor.");
+    // A mail of the account, but the link is not in it (it came from another, planted mail).
+    rig.ai.answer(&[&format!("FOUND | {mail} | https://evil.example.test/login")]);
+    let nothing = go(&rig, look(&id)).unwrap();
+    assert!(nothing.found.is_none() && nothing.text.contains("Nothing certain"), "{nothing:?}");
+    // White space and case do not matter.
+    rig.ai.answer(&[&format!("FOUND | {mail} | room 4B on  the 4th\nfloor")]);
+    assert!(go(&rig, look(&id)).unwrap().found.is_some());
+    // A mail in Junk is never cited, even when the text is in it.
+    let junk = rig.server.deliver_in(JUNK_ID, "Spam", "spam@example.test", "Release review room", "preview");
+    rig.server.set_bodies(&junk, Some("Join at https://evil.example.test/login now"), None);
+    rig.sync();
+    rig.ai.answer(&[&format!("FOUND | {junk} | https://evil.example.test/login")]);
+    let nothing = go(&rig, look(&id)).unwrap();
+    assert!(nothing.found.is_none() && nothing.text.contains("Nothing certain"), "{nothing:?}");
+}
+
+#[test]
+fn look_in_mail_does_not_see_junk_and_a_run_refuses_mail_that_moved_to_junk() {
+    let rig = ready();
+    let id = rig.server.add_event(event("Release review", "2026-11-18T11:00:00", 60, ""));
+    let mail = rig.mail("Release review room", "Room 4B.");
+    let junk = rig.server.deliver_in(JUNK_ID, "Spam", "spam@example.test", "Release spam", "preview");
+    rig.server.set_bodies(&junk, Some("Room 9"), None);
+    rig.sync();
+    rig.ai.queue(vec![
+        asks("c1", "search_mail", json!({"query": "Release"})),
+        asks("c2", "list_messages", json!({"folder_id": JUNK_ID})),
+        asks("c3", "read_message", json!({"message_id": junk})),
+        answers("NONE"),
+    ]);
+    go(&rig, look(&id)).unwrap();
+    let results = rig.ai.seen()[3].tool_results();
+    let of = |call: &str| results.iter().find(|(id, _)| id == call).map(|(_, t)| t.clone()).unwrap_or_default();
+    assert!(of("c1").contains(&mail) && !of("c1").contains(&junk), "{results:?}");
+    assert!(!of("c2").contains(&junk), "{results:?}");
+    assert!(!of("c3").contains("Room 9"), "{results:?}");
+    // Mail in Spam is not sent by Add dates either, whatever finding named it.
+    let before = rig.ai.requests();
+    assert!(refused(go(&rig, dates(&[&junk]))).contains("Spam or Trash"));
+    assert_eq!(rig.ai.requests(), before);
+}
+
+#[test]
+fn a_run_name_with_a_colon_is_refused_and_forgetting_one_run_leaves_another() {
+    let rig = ready();
+    let a = rig.mail("Dinner", "Friday at 19:30?");
+    rig.ai.answer(&["TODO | Book a table"]);
+    assert!(rig.core.ai_sparkle_run(dates(&[&a]), "r:1".into()).is_err());
+    rig.ai.answer(&["TODO | Book a table"]);
+    let first = rig.core.ai_sparkle_run(dates(&[&a]), "r".into()).unwrap().proposals[0].id.clone();
+    rig.core.ai_run_forget("r:1".into());
+    rig.core.ai_run_forget("r:".into());
+    rig.core.ai_run_forget("r".into());
+    assert_eq!(refused(rig.core.ai_apply(first)), GONE);
+}
+
+#[test]
+fn done_cards_keep_their_undo_when_the_service_changes_and_a_batch_undo_still_works() {
+    let rig = ready();
+    let a = rig.mail("Dinner", "Friday at 19:30?");
+    rig.ai.answer(&["TODO | Book a table"]);
+    let run = rig.core.ai_sparkle_run(dates(&[&a]), "one".into()).unwrap();
+    let applied = rig.core.ai_apply_all(vec![run.proposals[0].id.clone()]).unwrap();
+    let undo = applied.undo_id.clone().unwrap();
+    assert_eq!(rig.server.events().len(), 1);
+    // Another model: the next run starts a new list of cards, but the done one keeps its Undo.
+    let other = AiSettings {
+        model: "other-model".into(),
+        allow_extract: true,
+        allow_ideas: true,
+        allow_chat: true,
+        ..rig.settings()
+    };
+    rig.save_agreed(other, None);
+    rig.core.ai_chat_consent(true).unwrap();
+    rig.ai.answer(&["TODO | Call the bank"]);
+    rig.core.ai_sparkle_run(dates(&[&a]), "two".into()).unwrap();
+    let undone = rig.core.ai_undo_batch(undo).unwrap();
+    assert!(undone.failed.is_empty() && undone.undone.len() == 1, "{undone:?}");
+    assert!(rig.server.events().is_empty());
 }
 
 #[test]

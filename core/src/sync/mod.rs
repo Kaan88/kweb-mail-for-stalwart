@@ -53,6 +53,7 @@ pub async fn sync(conn: &Connection, store: &Store, account_id: &str) -> Result<
     // The other recipients of mail the cache holds none for (new mail, and after an update the whole window,
     // newest first, a batch per pass). Best effort: until they are in, such mail keeps the default channel.
     let filled = fill_receivers(conn, store, account_id).await;
+    fill_encrypted(conn, store, account_id).await;
     let changed = mailboxes.changed || messages.changed || filled;
     if changed {
         // Server data may have overwritten what the user already did offline.
@@ -77,6 +78,43 @@ async fn fill_receivers(conn: &Connection, store: &Store, account_id: &str) -> b
     let mut all = found.clone();
     all.extend(ids.iter().filter(|id| !known.contains(id.as_str())).map(|id| (id.clone(), Vec::new())));
     store.set_receivers(account_id, &all).is_ok()
+}
+
+/// When a server last refused the content-type request, per account (Unix seconds); not asked again for
+/// [`ENCRYPTED_BACKOFF_SECS`].
+static ENCRYPTED_REFUSED: std::sync::Mutex<Vec<(String, i64)>> = std::sync::Mutex::new(Vec::new());
+const ENCRYPTED_BACKOFF_SECS: i64 = 6 * 3600;
+
+/// Reads the content type of the newest cached messages that have no answer yet and stores whether each is
+/// encrypted. A request of its own: whatever goes wrong here changes nothing else (the other recipients
+/// are fetched apart), and after a failure it is not tried again for a few hours. Until a message has its
+/// flag the attention rules and the assistant know encrypted mail only by armor in the preview.
+async fn fill_encrypted(conn: &Connection, store: &Store, account_id: &str) {
+    let now = chrono::Utc::now().timestamp();
+    {
+        let refused = ENCRYPTED_REFUSED.lock().unwrap_or_else(|e| e.into_inner());
+        if refused.iter().any(|(a, at)| a == account_id && now - at < ENCRYPTED_BACKOFF_SECS) {
+            return;
+        }
+    }
+    let Ok(ids) = store.encrypted_missing(account_id, RECEIVERS_PER_PASS) else { return };
+    if ids.is_empty() {
+        return;
+    }
+    match conn.encrypted_flags(&ids).await {
+        Ok(found) => {
+            let known: HashSet<&str> = found.iter().map(|(id, _)| id.as_str()).collect();
+            let mut all = found.clone();
+            // A message the server no longer has is answered too, so it is not asked again and again.
+            all.extend(ids.iter().filter(|id| !known.contains(id.as_str())).map(|id| (id.clone(), false)));
+            let _ = store.set_encrypted(account_id, &all);
+        }
+        Err(_) => {
+            let mut refused = ENCRYPTED_REFUSED.lock().unwrap_or_else(|e| e.into_inner());
+            refused.retain(|(a, _)| a != account_id);
+            refused.push((account_id.to_string(), now));
+        }
+    }
 }
 
 /// Ids in the order given, each once.
@@ -205,6 +243,7 @@ pub async fn resync_messages(conn: &Connection, store: &Store, account_id: &str)
     // The other recipients and delivery headers are fetched again too, so that the per-address
     // notification choices are not applied to mail without them.
     fill_receivers(conn, store, account_id).await;
+    fill_encrypted(conn, store, account_id).await;
     Ok(outcome)
 }
 

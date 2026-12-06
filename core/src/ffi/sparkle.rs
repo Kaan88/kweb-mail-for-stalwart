@@ -185,7 +185,8 @@ impl Core {
     /// is what the service reported, `None` when it said nothing (the answer and the key are never in
     /// an error or a log).
     pub fn ai_sparkle_run(&self, task: AiSparkle, run_id: String) -> Result<AiSparkleResult> {
-        if run_id.trim().is_empty() || run_id.chars().count() > RUN_NAME_CHARS {
+        // No colon: a card is `sparkle~<run>:<number>`, and the name must not reach into another run's cards.
+        if run_id.trim().is_empty() || run_id.chars().count() > RUN_NAME_CHARS || run_id.contains(':') {
             return Err(Error::invalid("the run needs a name"));
         }
         // The slot first: from here on `ai_cancel` and `sign_out` see this run.
@@ -208,8 +209,10 @@ impl Core {
                     instructions: &settings.instructions,
                     usage: Usage::default(),
                 };
+                // What the run reads never comes from Spam or Trash.
+                let reading = NoJunk::new(&reader)?;
                 let looked =
-                    logic::look(&mut model, &reader, &env, &prep.prepared.system, &prep.prepared.user, &mut |_| {})?;
+                    logic::look(&mut model, &reading, &env, &prep.prepared.system, &prep.prepared.user, &mut |_| {})?;
                 (looked.answer, model.usage, looked.steps)
             }
             _ => {
@@ -295,7 +298,19 @@ impl Core {
                         // Only a mail of this account's own cache: an id that is not there is not an answer.
                         let header = self.store.get_message(&account_id, &id)?.ok_or_else(unreadable)?;
                         let folders = self.store.list_mailboxes(&account_id)?;
-                        result.found = Some(AiFound { message: message_ref(&header, &folders), text });
+                        // Not a mail of Spam or Trash or an encrypted one, and the place or link must stand in
+                        // the mail it is attributed to (a planted mail cannot lend its words to another).
+                        let body = match self.off_limits(&account_id, &header, &folders)? {
+                            true => None,
+                            false => Some(reader.body(&id).map_err(|_| unreadable())?),
+                        };
+                        // A citation that does not hold is not an answer: nothing certain was found.
+                        match body.filter(|b| logic::cited_text_is_in(&text, &request::mail_input(&header, b).text)) {
+                            Some(_) => {
+                                result.found = Some(AiFound { message: message_ref(&header, &folders), text });
+                            }
+                            None => result.text = "Nothing certain was found in your mail.".into(),
+                        }
                     }
                     None => result.text = "Nothing certain was found in your mail.".into(),
                 }
@@ -389,6 +404,10 @@ impl Core {
     /// Drops the cards of the run `run_id` that still wait (or were declined or taken back): the host
     /// calls it when the user dismisses the result. A card that was done keeps its Undo. Never fails.
     pub fn ai_run_forget(&self, run_id: String) {
+        // A card id is `sparkle~<run>:<number>`: a name with a colon could reach the cards of another run.
+        if run_id.contains(':') {
+            return;
+        }
         let prefix = format!("{RUN_CARD}{run_id}:");
         if let Some(book) = self.runs_lock().as_mut() {
             book.entries.retain(|e| {
@@ -467,7 +486,7 @@ impl Core {
                 }
                 let mut mails = Vec::new();
                 for id in ids {
-                    let (header, body) = self.source(account_id, id)?;
+                    let (header, body) = self.run_source(account_id, id)?;
                     prep.senders.push(sender(&header));
                     mails.push(request::mail_input(&header, &body));
                 }
@@ -526,7 +545,7 @@ impl Core {
             AiSparkle::CheckTheMail { task_id, message_id, today, time_zone } => {
                 usable(today)?;
                 let found = self.entry_named(&reader, today, time_zone, zone, task_id, true, |_| true)?;
-                let (header, body) = self.source(account_id, message_id)?;
+                let (header, body) = self.run_source(account_id, message_id)?;
                 prep.senders.push(sender(&header));
                 prep.tasks = 1;
                 prep.prepared = request::build_check(&found.title, &request::mail_input(&header, &body))?;
@@ -534,13 +553,51 @@ impl Core {
             }
             AiSparkle::ReplyIdeas { message_id } => {
                 let task = AiTask::ReplyIdeas { message_id: message_id.clone() };
-                let (header, _) = self.source(account_id, message_id)?;
+                let (header, _) = self.run_source(account_id, message_id)?;
                 prep.senders.push(sender(&header));
                 prep.prepared = self.ai_prepare(account_id, &task)?;
                 prep.kind = Kind::Ideas;
             }
         }
         Ok(prep)
+    }
+
+    /// Whether a cached message must not go to the assistant by a sparkle run: it is in Spam or Trash,
+    /// or it is encrypted (known from its content type at sync, or by armor in the preview). The attention
+    /// rules leave such mail out already; this is the check at the time of the run.
+    fn off_limits(
+        &self,
+        account_id: &str,
+        header: &crate::model::MessageHeader,
+        folders: &[crate::model::Mailbox],
+    ) -> Result<bool> {
+        let junk = header
+            .mailbox_ids
+            .iter()
+            .any(|id| folders.iter().any(|f| f.id == *id && matches!(f.role.as_deref(), Some("junk" | "trash"))));
+        let armor = header.preview.trim_start().starts_with("-----BEGIN PGP")
+            || header.preview.contains("-----BEGIN PGP MESSAGE");
+        Ok(junk || armor || self.store.is_encrypted(account_id, &header.id)?)
+    }
+
+    /// [`Core::source`] for a sparkle run, after the check that the mail is still not in Spam or Trash
+    /// and not encrypted (it may have moved since the finding was made).
+    fn run_source(
+        &self,
+        account_id: &str,
+        message_id: &str,
+    ) -> Result<(crate::model::MessageHeader, crate::model::MessageBody)> {
+        let header = self
+            .store
+            .get_message(account_id, message_id)?
+            .ok_or_else(|| Error::invalid(format!("the message '{message_id}' is not in the cache")))?;
+        let folders = self.store.list_mailboxes(account_id)?;
+        if self.off_limits(account_id, &header, &folders)? {
+            return Err(Error::invalid(
+                "this mail is in Spam or Trash or is encrypted, so it is not sent to the assistant",
+            ));
+        }
+        self.source(account_id, message_id)
     }
 
     /// The one calendar entry (`task` false) or task (true) with this id, from the agenda of the
@@ -585,6 +642,16 @@ impl Core {
         if !keep {
             let mut fresh = assistant::chat::Chat::new("sparkle", account_id);
             fresh.origin = Some(origin);
+            // Cards already done keep their Undo (and the batch lists that name them stay true) when
+            // the service or model changes; only what still waits belongs to the old service.
+            if let Some(old) = book.take().filter(|b| b.account_id == account_id) {
+                fresh.next = old.next;
+                fresh.entries = old
+                    .entries
+                    .into_iter()
+                    .filter(|e| matches!(e.state, State::Applied(_) | State::Failed(_)))
+                    .collect();
+            }
             *book = Some(fresh);
         }
         let Some(book) = book.as_mut() else { return Vec::new() };
@@ -607,6 +674,85 @@ impl Core {
                 .unwrap_or(0);
             book.entries.remove(at);
         }
+        // A batch Undo names cards by id: one that is not kept any more is not named any longer.
+        let kept: HashSet<&str> = book.entries.iter().map(|e| e.proposal.id.as_str()).collect();
+        let mut batches = self.batches.lock().unwrap_or_else(|e| e.into_inner());
+        for (_, ids) in batches.list.iter_mut() {
+            ids.retain(|id| !id.starts_with(RUN_CARD) || kept.contains(id.as_str()));
+        }
+        batches.list.retain(|(_, ids)| !ids.is_empty());
         out
+    }
+}
+
+/// The reader of a "Look in mail" run: the account's own reader, but what lies in Spam or Trash is not
+/// there for it (not in a search, a list, a conversation, a header or a body). The mail it reads is
+/// the user's, but a mail the user put out of sight is not looked through on the user's behalf.
+struct NoJunk<'a> {
+    inner: &'a dyn Reader,
+    hidden: HashSet<String>,
+}
+
+impl<'a> NoJunk<'a> {
+    fn new(inner: &'a dyn Reader) -> Result<Self> {
+        let hidden = inner
+            .folders()?
+            .into_iter()
+            .filter(|f| matches!(f.role.as_deref(), Some("junk" | "trash")))
+            .map(|f| f.id)
+            .collect();
+        Ok(NoJunk { inner, hidden })
+    }
+
+    fn shown(&self, m: &crate::model::MessageHeader) -> bool {
+        !m.mailbox_ids.iter().any(|id| self.hidden.contains(id))
+    }
+}
+
+impl Reader for NoJunk<'_> {
+    fn folders(&self) -> Result<Vec<crate::model::Mailbox>> {
+        self.inner.folders()
+    }
+    fn list(&self, mailbox_id: &str, limit: u32) -> Result<Vec<crate::model::MessageHeader>> {
+        if self.hidden.contains(mailbox_id) {
+            return Ok(Vec::new());
+        }
+        Ok(self.inner.list(mailbox_id, limit)?.into_iter().filter(|m| self.shown(m)).collect())
+    }
+    fn search(&self, query: &str, mailbox_id: Option<&str>, limit: u32) -> Result<crate::model::SearchResult> {
+        if mailbox_id.is_some_and(|id| self.hidden.contains(id)) {
+            return Ok(crate::model::SearchResult { messages: Vec::new(), from_cache: false });
+        }
+        let mut found = self.inner.search(query, mailbox_id, limit)?;
+        found.messages.retain(|m| self.shown(m));
+        Ok(found)
+    }
+    fn header(&self, id: &str) -> Result<Option<crate::model::MessageHeader>> {
+        Ok(self.inner.header(id)?.filter(|m| self.shown(m)))
+    }
+    fn body(&self, id: &str) -> Result<crate::model::MessageBody> {
+        match self.inner.header(id)? {
+            Some(h) if self.shown(&h) => self.inner.body(id),
+            Some(_) => Err(Error::invalid("that message is in Spam or Trash")),
+            None => Err(Error::invalid("that message is not in the mail on the phone")),
+        }
+    }
+    fn thread(&self, thread_id: &str) -> Result<Vec<crate::model::MessageHeader>> {
+        Ok(self.inner.thread(thread_id)?.into_iter().filter(|m| self.shown(m)).collect())
+    }
+    fn labels(&self) -> Result<Vec<crate::model::Label>> {
+        self.inner.labels()
+    }
+    fn labels_of(&self, ids: &[String]) -> Result<std::collections::HashMap<String, Vec<String>>> {
+        self.inner.labels_of(ids)
+    }
+    fn calendars(&self) -> Result<Vec<crate::model::Calendar>> {
+        self.inner.calendars()
+    }
+    fn agenda(&self, from: i64, to: i64, zone: &str) -> Result<crate::model::Agenda> {
+        self.inner.agenda(from, to, zone)
+    }
+    fn event(&self, id: &str, recurrence_id: Option<&str>) -> Result<crate::model::EventDetail> {
+        self.inner.event(id, recurrence_id)
     }
 }
