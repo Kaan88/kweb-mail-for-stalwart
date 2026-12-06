@@ -10,6 +10,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -21,12 +23,14 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
@@ -41,6 +45,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
+import android.widget.Toast
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import ovh.kweb.mail.R
 
 /**
@@ -48,28 +55,62 @@ import ovh.kweb.mail.R
  * address; the answer can carry words from a mail, so nothing opens by itself.
  */
 @Composable
-fun MarkdownText(text: String, modifier: Modifier = Modifier, color: Color = MaterialTheme.colorScheme.onSurface) {
-    val blocks = remember(text) { Markdown.parse(text) }
+fun MarkdownText(
+    text: String,
+    modifier: Modifier = Modifier,
+    color: Color = MaterialTheme.colorScheme.onSurface,
+    style: TextStyle = MaterialTheme.typography.bodyLarge,
+) {
+    // Read off the main thread; while an answer arrives each new text replaces the one still being read, and the
+    // last finished reading stays on screen meanwhile.
+    val parsed by produceState<List<Block>?>(null, text) { value = withContext(Dispatchers.Default) { Markdown.parse(text) } }
     var asked by remember { mutableStateOf<String?>(null) }
     val colors = MaterialTheme.colorScheme
-    val body = MaterialTheme.typography.bodyLarge
     val onLink: (String) -> Unit = { asked = it }
-    SelectionContainer {
-        Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            for (block in blocks) Piece(block, body, color, onLink)
+    val blocks = parsed
+    if (blocks == null) {
+        SelectionContainer { Text(text, modifier, style = style, color = color) }
+    } else {
+        SelectionContainer {
+            Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (block in blocks) Piece(block, style, color, onLink)
+            }
         }
     }
     asked?.let { url ->
         val handler = LocalUriHandler.current
-        AlertDialog(
-            onDismissRequest = { asked = null },
-            title = { Text(stringResource(R.string.md_link_title)) },
-            text = { Text(stringResource(R.string.md_link_text, url), color = colors.onSurfaceVariant) },
-            confirmButton = {
-                TextButton(onClick = { asked = null; runCatching { handler.openUri(url) } }) { Text(stringResource(R.string.md_link_open)) }
-            },
-            dismissButton = { TextButton(onClick = { asked = null }) { Text(stringResource(R.string.cancel)) } },
-        )
+        val context = LocalContext.current
+        val facts = remember(url) { Markdown.facts(url) }
+        if (facts == null) {
+            asked = null
+        } else {
+            AlertDialog(
+                onDismissRequest = { asked = null },
+                title = { Text(stringResource(R.string.md_link_title)) },
+                text = {
+                    Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (facts.host != null) {
+                            Text(stringResource(R.string.md_link_host), style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                            Text(facts.host, style = MaterialTheme.typography.titleMedium)
+                            Text(stringResource(R.string.md_link_full), style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                            Text(facts.address, style = MaterialTheme.typography.bodyMedium)
+                        } else {
+                            Text(stringResource(R.string.md_link_to), style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
+                            Text(facts.recipient.orEmpty(), style = MaterialTheme.typography.titleMedium)
+                            for (field in facts.fields) Text(field, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant)
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        asked = null
+                        val opened = runCatching { handler.openUri(facts.address) }.isSuccess
+                        if (!opened) Toast.makeText(context, R.string.md_link_failed, Toast.LENGTH_SHORT).show()
+                    }) { Text(stringResource(R.string.md_link_open)) }
+                },
+                dismissButton = { TextButton(onClick = { asked = null }) { Text(stringResource(R.string.cancel)) } },
+            )
+        }
     }
 }
 

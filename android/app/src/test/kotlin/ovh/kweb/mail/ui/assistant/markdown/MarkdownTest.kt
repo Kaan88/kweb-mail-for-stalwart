@@ -93,8 +93,10 @@ class MarkdownTest {
     @Test fun linksOnlyForSafeSchemes() {
         assertEquals(listOf(Run("site", link = "https://x.org/a(b)")), runs("[site](https://x.org/a(b))"))
         assertEquals(listOf(Run("mail", link = "mailto:a@b.org")), runs("[mail](mailto:a@b.org)"))
-        assertEquals(listOf(Run("bad")), runs("[bad](javascript:alert(1))"))
-        assertEquals(listOf(Run("intent")), runs("[intent](intent://x#Intent;end)"))
+        // An address that is not offered is not hidden behind its words.
+        assertEquals(listOf(Run("bad (javascript:alert(1))")), runs("[bad](javascript:alert(1))"))
+        assertEquals(listOf(Run("intent (intent://x#Intent;end)")), runs("[intent](intent://x#Intent;end)"))
+        assertEquals("https", Markdown.facts("HTTPS://x.org/p")!!.address.substringBefore(':'))
         assertTrue(Markdown.openable("https://x.org"))
         assertFalse(Markdown.openable("javascript:alert(1)"))
         assertFalse(Markdown.openable("https://x.org/a b"))
@@ -117,7 +119,52 @@ class MarkdownTest {
         )
     }
 
-    @Test fun plainLineIsOneLine() = assertEquals("Title and text", Markdown.plainLine("# Title\n\nand **text**"))
+    @Test fun disguisedAddressesAreRefused() {
+        assertFalse(Markdown.openable("https://good.com@evil.com/"))
+        assertFalse(Markdown.openable("https://good.com\u2215@evil.com/"))
+        assertFalse(Markdown.openable("https://good.com/\u202Eexe.txt"))
+        assertFalse(Markdown.openable("https://goo\u200Bd.com/"))
+        assertFalse(Markdown.openable("https://good.com\\@evil.com/"))
+        assertFalse(Markdown.openable("https://x.org/\uE000"))
+        assertFalse(Markdown.openable("https://x.org/" + "a".repeat(600)))
+        assertFalse(Markdown.openable("https:/x.org"))
+        assertFalse(Markdown.openable("https://"))
+    }
+
+    @Test fun aLookalikeHostShowsAsPunycode() {
+        assertEquals("xn--pple-43d.com", Markdown.facts("https://\u0430pple.com/login")!!.host)
+        assertEquals("example.org", Markdown.facts("https://Example.org:8080/a?b=c")!!.host)
+        assertEquals("[::1]", Markdown.facts("http://[::1]/")!!.host)
+    }
+
+    @Test fun mailtoShowsRecipientAndFieldsApart() {
+        val f = Markdown.facts("mailto:a@b.org?cc=c@d.org&subject=Hi")!!
+        assertEquals("a@b.org", f.recipient)
+        assertEquals(listOf("cc=c@d.org", "subject=Hi"), f.fields)
+    }
+
+    @Test fun aLinkOfSeveralStylesKeepsItsAddressOnceInTheCopy() {
+        assertEquals("a b (https://x.org)", Markdown.plain("[a **b**](https://x.org)"))
+    }
+
+    @Test fun fencesFollowTheirRules() {
+        // The opener may not have a backtick after its words; the closer is backticks only, as many as the opener.
+        assertTrue(Markdown.parse("```a`b\ncode\n```").none { it is Block.Code })
+        assertEquals(Block.Code("x\n```y"), Markdown.parse("````\nx\n```y\n````").single())
+        assertTrue(Markdown.parse("````\nx\n```").none { it is Block.Code })
+    }
+
+    @Test fun dunderNamesStayAsTheyAre() {
+        assertEquals(listOf(Run("see __init__.py now")), runs("see __init__.py now"))
+        assertEquals(listOf(Run("a "), Run("b", bold = true), Run(".")), runs("a __b__."))
+    }
+
+    @Test fun marksInsideCodeAreNotClosers() = assertEquals(
+        listOf(Run("a "), Run("b ", italic = true), Run("*", italic = true, code = true), Run(" c", italic = true)),
+        runs("a *b `*` c*"),
+    )
+
+    @Test fun leadingSpacesOfAParagraphStay() = assertEquals(listOf(Run("a\n  b")), para("a\n  b"))
 
     @Test fun streamingPrefixesNeverFail() {
         val text = "# Head\n\nSome **bold *mix* text** and `code` [a link](https://x.org/y) end.\n\n```\ncode\n```\n\n- a\n  - b\n> q\n"
@@ -133,6 +180,8 @@ class MarkdownTest {
             "_a ".repeat(70_000),
             "- x\n".repeat(30_000),
             "> ".repeat(20_000) + "a",
+            "[a](".repeat(50_000),
+            "[a](b ".repeat(50_000),
             "word *emph* and **bold** and `code`. ".repeat(10_000),
         )
         val start = System.nanoTime()

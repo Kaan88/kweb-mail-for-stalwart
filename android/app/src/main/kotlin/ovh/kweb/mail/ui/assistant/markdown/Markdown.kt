@@ -40,17 +40,81 @@ object Markdown {
         return out.toString().trim('\n')
     }
 
-    /** One line of a text (a title, a preview) without marks. */
-    fun plainLine(source: String): String = plain(source).replace(Regex("\\s*\n+\\s*"), " ").trim()
+    /** What a reader should see before opening an address: where it goes, said plainly. */
+    data class Facts(val address: String, val host: String?, val recipient: String?, val fields: List<String>)
+
+    private const val MAX_OPEN = 500
+
+    /** The facts of [url], or null when the app does not offer to open it (only http, https and mailto, nothing disguised). */
+    fun facts(url: String): Facts? {
+        val u = url.trim()
+        if (u.isEmpty() || u.length > MAX_OPEN) return null
+        var j = 0
+        while (j < u.length) {
+            val cp = u.codePointAt(j)
+            if (Character.isWhitespace(cp) || Character.isISOControl(cp) || cp == '\\'.code) return null
+            when (Character.getType(cp).toByte()) {
+                Character.FORMAT, Character.PRIVATE_USE, Character.UNASSIGNED, Character.SURROGATE -> return null
+            }
+            j += Character.charCount(cp)
+        }
+        val colon = u.indexOf(':')
+        if (colon <= 0) return null
+        val scheme = u.substring(0, colon).lowercase()
+        val rest = u.substring(colon + 1)
+        val address = "$scheme:$rest"
+        when (scheme) {
+            "http", "https" -> {
+                if (!rest.startsWith("//")) return null
+                val end = rest.indexOfAny(charArrayOf('/', '?', '#'), 2).let { if (it < 0) rest.length else it }
+                val authority = rest.substring(2, end)
+                if (authority.isEmpty() || '@' in authority) return null
+                val hostPart: String
+                if (authority.startsWith("[")) {
+                    val close = authority.indexOf(']')
+                    if (close < 0) return null
+                    if (authority.length > close + 1 && !authority.substring(close + 1).matches(PORT)) return null
+                    hostPart = authority.substring(0, close + 1)
+                } else {
+                    val colonAt = authority.lastIndexOf(':')
+                    if (colonAt >= 0) {
+                        if (!authority.substring(colonAt).matches(PORT)) return null
+                        hostPart = authority.substring(0, colonAt)
+                    } else {
+                        hostPart = authority
+                    }
+                }
+                if (hostPart.isEmpty()) return null
+                val shown: String
+                if (hostPart.all { it.code < 128 }) {
+                    if (!hostPart.matches(ASCII_HOST)) return null
+                    val parsed = runCatching { java.net.URI(address) }.getOrNull()
+                    if (parsed == null || parsed.host == null || parsed.userInfo != null) return null
+                    shown = hostPart.lowercase()
+                } else {
+                    // A host with letters of other scripts is shown as punycode, so a lookalike shows itself.
+                    val ascii = runCatching { java.net.IDN.toASCII(hostPart, java.net.IDN.USE_STD3_ASCII_RULES) }.getOrNull() ?: return null
+                    if (!ascii.matches(ASCII_HOST)) return null
+                    shown = ascii.lowercase()
+                }
+                return Facts(address, shown, null, emptyList())
+            }
+            "mailto" -> {
+                val q = rest.indexOf('?')
+                val who = if (q < 0) rest else rest.substring(0, q)
+                if (who.isEmpty() || runCatching { java.net.URI(address) }.isFailure) return null
+                val fields = if (q < 0) emptyList() else rest.substring(q + 1).split('&').filter { it.isNotEmpty() }
+                return Facts(address, null, who, fields)
+            }
+            else -> return null
+        }
+    }
+
+    private val PORT = Regex(":[0-9]{0,5}")
+    private val ASCII_HOST = Regex("[A-Za-z0-9.\\-]+|\\[[0-9A-Fa-f:.]+]")
 
     /** Whether [url] is one the app offers to open. */
-    fun openable(url: String): Boolean {
-        val u = url.trim()
-        if (u.isEmpty() || u.length > MAX_URL || u.any { it.isWhitespace() || it.isISOControl() }) return false
-        val lower = u.lowercase()
-        return (lower.startsWith("http://") && lower.length > 7) || (lower.startsWith("https://") && lower.length > 8) ||
-            (lower.startsWith("mailto:") && lower.length > 7)
-    }
+    fun openable(url: String): Boolean = facts(url) != null
 
     // ---- blocks ----
 
@@ -84,7 +148,21 @@ object Markdown {
         return count >= 3
     }
 
-    private fun isFence(line: String) = line.trimStart().startsWith("```")
+    /** The number of backticks of a fence that opens a code block (three or more, none in the words after it); else 0. */
+    private fun fenceOpen(line: String): Int {
+        val t = line.trimStart()
+        var n = 0
+        while (n < t.length && t[n] == '`') n++
+        return if (n >= 3 && '`' !in t.substring(n)) n else 0
+    }
+
+    /** A line of backticks only, at least [n] of them, closes a code block. */
+    private fun fenceClose(line: String, n: Int): Boolean {
+        val t = line.trim()
+        return t.length >= n && t.all { it == '`' }
+    }
+
+    private fun isFence(line: String) = fenceOpen(line) > 0
     private fun isQuote(line: String) = line.trimStart().startsWith(">")
 
     private fun startsBlock(line: String): Boolean =
@@ -97,8 +175,9 @@ object Markdown {
             val line = lines[i]
             if (line.isBlank()) { i++; continue }
             if (isFence(line)) {
+                val ticks = fenceOpen(line)
                 var end = i + 1
-                while (end < lines.size && !lines[end].trimStart().startsWith("```")) end++
+                while (end < lines.size && !fenceClose(lines[end], ticks)) end++
                 if (end < lines.size) {
                     out += Block.Code(lines.subList(i + 1, end).joinToString("\n"))
                     i = end + 1
@@ -131,10 +210,10 @@ object Markdown {
                 i = next
                 continue
             }
-            val para = StringBuilder(line.trim())
+            val para = StringBuilder(line.trimEnd())
             i++
             while (i < lines.size && lines[i].isNotBlank() && !(startsBlock(lines[i]) && !(isQuote(lines[i]) && depth >= MAX_QUOTE_DEPTH))) {
-                para.append('\n').append(lines[i].trim())
+                para.append('\n').append(lines[i].trimEnd())
                 i++
             }
             out += Block.Paragraph(inline(para.toString()))
@@ -263,9 +342,11 @@ object Markdown {
                         val link = link(i, to)
                         if (link == null) { plain.append(c); i++ } else {
                             flush()
-                            val ok = openable(link.url)
-                            val inner = if (ok) look.copy(link = link.url.trim(), linked = true) else look
+                            val facts = facts(link.url)
+                            val inner = if (facts != null) look.copy(link = facts.address, linked = true) else look
                             if (depth < MAX_DEPTH) run(link.labelStart, link.labelEnd, inner, depth + 1) else emit(link.label, inner)
+                            // An address the app will not open is not hidden behind its words.
+                            if (facts == null && link.url.isNotBlank() && link.url != link.label) emit(" (" + link.url + ")", look)
                             i = link.end
                         }
                     }
@@ -326,20 +407,36 @@ object Markdown {
             return scan(from, to, c, len, false)
         }
 
+        /** An underscore closes only before a space, the end or a mark of punctuation: not in "__init__.py". */
+        private fun underscoreEnd(at: Int): Boolean {
+            if (at >= s.length) return true
+            val a = s[at]
+            if (a.isWhitespace() || a in ",;:!?)]}\"'-") return true
+            if (a == '.') return at + 1 >= s.length || s[at + 1].isWhitespace()
+            return false
+        }
+
         private fun scan(from: Int, to: Int, c: Char, len: Int, exact: Boolean): Int {
             val key = (2L shl 40) or (c.code.toLong() shl 8) or (len.toLong() shl 4) or (if (exact) 1L else 0L)
             if (key in failed) return -1
             var j = from
             while (j < to) {
                 val d = s[j]
-                if (d == '\\') { j += 2; continue }
+                if (d == '\\' && j + 1 < to && s[j + 1] in ESCAPABLE) { j += 2; continue }
+                if (d == '`') {
+                    var k = 1
+                    while (j + k < to && s[j + k] == '`') k++
+                    val close = findTicks(j + k, to, k)
+                    j = if (close >= 0) close + k else j + k
+                    continue
+                }
                 if (d == c) {
                     var n = 1
                     while (j + n < to && s[j + n] == c) n++
                     val prev = if (j > 0) s[j - 1] else ' '
                     val after = if (j + n < s.length) s[j + n] else ' '
                     val fits = if (exact) n == len else n >= len
-                    if (fits && j > from && !prev.isWhitespace() && (c == '*' || !word(after))) return j + n - len
+                    if (fits && j > from && !prev.isWhitespace() && (c == '*' || underscoreEnd(j + n))) return j + n - len
                     j += n
                 } else {
                     j++
@@ -367,18 +464,27 @@ object Markdown {
             var k = urlStart
             var parens = 1
             val urlLimit = minOf(to, urlStart + MAX_URL)
+            // The address ends at a space or the closing bracket; a "[" or a line end means this was no link.
             while (k < urlLimit) {
                 val d = s[k]
-                if (d == '\n') return null
+                if (d == '[' || d == '\n') return null
+                if (d.isWhitespace()) break
                 if (d == '(') parens++
                 if (d == ')') { parens--; if (parens == 0) break }
                 k++
             }
-            if (k >= urlLimit || s[k] != ')') return null
-            var raw = s.substring(urlStart, k).trim()
-            // A title after the address ("address \"title\"") is dropped.
-            val space = raw.indexOfFirst { it.isWhitespace() }
-            if (space >= 0) raw = raw.substring(0, space)
+            if (k >= urlLimit) return null
+            var raw = s.substring(urlStart, k)
+            if (s[k].isWhitespace()) {
+                // A title after the address ("address "title"") is dropped.
+                while (k < to && s[k] == ' ') k++
+                if (k >= to || (s[k] != '"' && s[k] != '\'')) return null
+                val quote = s[k]
+                val titleEnd = s.indexOf(quote, k + 1).takeIf { it in 0..minOf(to - 1, k + 200) } ?: return null
+                k = titleEnd + 1
+                while (k < to && s[k] == ' ') k++
+                if (k >= to || s[k] != ')') return null
+            }
             if (raw.startsWith("<") && raw.endsWith(">") && raw.length >= 2) raw = raw.substring(1, raw.length - 1)
             return Link(s.substring(at + 1, j), at + 1, j, raw, k + 1)
         }
@@ -389,10 +495,16 @@ object Markdown {
     // ---- plain text ----
 
     private fun plainRuns(runs: List<Run>): String = buildString {
-        for (r in runs) {
+        for ((index, r) in runs.withIndex()) {
             append(r.text)
-            // A link whose words differ from its address keeps the address, so a copy does not hide it.
-            if (r.link != null && r.text != r.link && r.text != r.link.removePrefix("mailto:")) append(" (").append(r.link).append(')')
+            // A link whose words differ from its address keeps the address, once, after its last piece.
+            val link = r.link
+            if (link != null && runs.getOrNull(index + 1)?.link != link) {
+                var from = index
+                while (from > 0 && runs[from - 1].link == link) from--
+                val words = runs.subList(from, index + 1).joinToString("") { it.text }
+                if (words != link && words != link.removePrefix("mailto:")) append(" (").append(link).append(')')
+            }
         }
     }
 

@@ -172,7 +172,7 @@ private fun DoneBlock(run: SparkleRun, actions: SparkleActions, vm: SparkleRunVi
             if (result.ideas.isNotEmpty()) IdeasCard(run, result.ideas, vm)
             if (result.text.isNotBlank() && result.found == null && result.ideas.isEmpty()) {
                 RcCard {
-                    MarkdownText(plainLine(run))
+                    MarkdownText(plainLine(run), style = MaterialTheme.typography.bodyMedium)
                     Actions { QuietButton(stringResource(R.string.att_run_ok)) { vm.dismissExtras(run.id) } }
                 }
             }

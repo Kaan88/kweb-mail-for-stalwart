@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="md_link_title">Open this link?</string>
-    <string name="md_link_text">The answer links to this address. Check it before you open it:\n\n%1$s</string>
+    <string name="md_link_host">Goes to</string>
+    <string name="md_link_full">Full address</string>
+    <string name="md_link_to">Writes to</string>
     <string name="md_link_open">Open</string>
+    <string name="md_link_failed">No app could open this address</string>
 </resources>
