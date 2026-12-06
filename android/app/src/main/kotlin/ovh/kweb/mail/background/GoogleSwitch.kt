@@ -186,13 +186,14 @@ class GoogleSwitch(private val settings: Settings, private val backend: PushBack
      * Counts a failure of Play services itself, or a server out of reach while nothing subscribed works ([works]
      * false), and returns the count in a row. A server out of reach while the old road still stands counts nothing, nor
      * does the core asking to wait for the server's minute between setups; a failure with no road counts at most once
-     * in [ModeRules.ROADLESS_COUNT_GAP_MS], so retries close together (app start, a check) do not end it early.
+     * in [ModeRules.ROADLESS_COUNT_GAP_MS], so retries close together (app start, a check) do not end it early (a clock
+     * set back counts as the time having passed).
      */
     private fun failuresAfter(failure: SwitchOutcome.Failed, works: Boolean): Int {
         val playServices = failure.reason == FallbackReason.NoPlayServices || failure.reason == FallbackReason.RegistrationRefused
         val now = backend.nowMillis()
         val roadless = failure.reason == FallbackReason.Unreachable && !works && !failure.waiting &&
-            (settings.pushRoadlessAt == 0L || now - settings.pushRoadlessAt >= ModeRules.ROADLESS_COUNT_GAP_MS)
+            (settings.pushRoadlessAt == 0L || now - settings.pushRoadlessAt !in 0 until ModeRules.ROADLESS_COUNT_GAP_MS)
         if (roadless) settings.pushRoadlessAt = now
         if (playServices || roadless) settings.pushFailures = settings.pushFailures + 1
         return settings.pushFailures

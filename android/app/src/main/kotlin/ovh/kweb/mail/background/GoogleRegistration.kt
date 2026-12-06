@@ -153,15 +153,14 @@ object GoogleRegistration {
 
     /**
      * Whether a broadcast to the receivers guarded by [PERMISSION_SEND] may be believed. The permission must be
-     * Google's: defined by Play services or the services framework, by a package signed like Play services
-     * ([ownerSignedLikeGms]), or by a system app ([ownerIsSystem]); on a phone without them any app can define it and so
-     * send to them. When Android names the sender (API 34 on, only if the sender shares it), that must be Play services
-     * or the services framework too.
+     * Google's: defined by Play services (by name, which also lets microG in), or by a package signed like Play services
+     * ([ownerSignedLikeGms]) or a system app ([ownerIsSystem]), as the services framework is; the framework's name alone
+     * is not enough. On a phone without them any app can define it and so send to them. When Android names the sender
+     * (API 34 on, only if the sender shares it), that must be Play services or the services framework.
      */
     fun senderTrusted(permissionOwner: String?, ownerSignedLikeGms: Boolean, ownerIsSystem: Boolean, sentFrom: String?): Boolean {
-        val google = setOf(GMS_PACKAGE, GSF_PACKAGE)
-        val owner = permissionOwner != null && (permissionOwner in google || ownerSignedLikeGms || ownerIsSystem)
-        return owner && (sentFrom == null || sentFrom in google)
+        val owner = permissionOwner != null && (permissionOwner == GMS_PACKAGE || ownerSignedLikeGms || ownerIsSystem)
+        return owner && (sentFrom == null || sentFrom == GMS_PACKAGE || sentFrom == GSF_PACKAGE)
     }
 
     /** [senderTrusted] for a broadcast [receiver] is handling now. */

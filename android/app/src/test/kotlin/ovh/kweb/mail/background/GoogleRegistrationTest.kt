@@ -183,8 +183,9 @@ class GoogleRegistrationTest {
         val t = { owner: String?, signed: Boolean, system: Boolean, from: String? -> GoogleRegistration.senderTrusted(owner, signed, system, from) }
         assertTrue(t(gms, false, false, null))
         assertTrue(t(gms, false, false, gms))
-        assertTrue("the services framework defines it on some phones", t(gsf, false, false, null))
-        assertTrue(t(gsf, false, false, gsf))
+        assertTrue("the services framework, a system app, defines it on some phones", t(gsf, false, true, null))
+        assertTrue(t(gsf, true, false, gsf))
+        assertFalse("the framework's name alone is not enough", t(gsf, false, false, null))
         assertTrue("a package signed like Play services", t("com.google.android.other", true, false, null))
         assertTrue("a system app", t("com.vendor.push", false, true, null))
         assertFalse("another app defined the permission", t("com.evil", false, false, null))

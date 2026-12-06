@@ -578,6 +578,16 @@ fn subscribing_again_with_the_same_token_extends_and_sets_the_current_types() {
     assert_eq!(types, want);
 }
 
+#[test]
+fn a_second_setup_within_the_minute_asks_to_wait_in_the_words_the_app_matches() {
+    let rig = Rig::registered();
+    // Android's GoogleSwitch.WAIT_WORDS matches this wording: change both together.
+    match rig.core.web_push_subscribe(SECOND_TOKEN.into()) {
+        Err(Error::Temporary { msg }) => assert!(msg.contains("was set up a moment ago"), "{msg}"),
+        other => panic!("{other:?}"),
+    }
+}
+
 // ---- renew ----------------------------------------------------------------------------------
 
 #[test]

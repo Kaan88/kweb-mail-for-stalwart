@@ -64,6 +64,11 @@ class ModeRulesTest {
         assertEquals(false, ModeRules.googleRegistered(G, null, now, carried = true))
         assertEquals(true, ModeRules.googleRegistered(G, WebPushState.Registered(5, null), now, carried = true))
         assertNull(ModeRules.googleRegistered(C, null, now, carried = true))
+        // A mark left by a race is cleared once the push stands, and only then.
+        assertTrue(ModeRules.carriedIsStale(G, WebPushState.Registered(5, null)))
+        assertFalse(ModeRules.carriedIsStale(G, WebPushState.Verifying(1)))
+        assertFalse(ModeRules.carriedIsStale(G, null))
+        assertFalse(ModeRules.carriedIsStale(C, WebPushState.Registered(5, null)))
         val gone = ModeRules.Delivery("Work", G, ModeRules.googleRegistered(G, WebPushState.Gone, now), id = "acc1")
         assertEquals("acc1", gone.id)
         assertTrue(ModeRules.mustRunService(listOf(gone)))

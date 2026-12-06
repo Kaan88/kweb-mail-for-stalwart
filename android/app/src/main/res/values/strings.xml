@@ -43,6 +43,7 @@
     <string name="service_entry_needed">The always-on entry is shown because the permanent connection is needed for %1$s.</string>
     <string name="service_entry_google_failed">Google registration failed for %1$s, using the connection.</string>
     <string name="delivery_start_failed">Android did not let the connection start: %1$s</string>
+    <string name="push_untrusted_dropped">A push message whose sender was not Google was dropped at %1$s; a check looked instead.</string>
     <plurals name="last_push_seconds">
         <item quantity="one">Last push %d second ago</item>
         <item quantity="other">Last push %d seconds ago</item>

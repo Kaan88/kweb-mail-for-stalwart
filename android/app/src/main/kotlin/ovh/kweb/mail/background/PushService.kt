@@ -304,6 +304,8 @@ class PushService : Service() {
                 val settings = Settings.of(context, it)
                 val mode = settings.deliveryMode
                 val state = if (mode == DeliveryMode.Google) open[it.id]?.let { s -> runCatching { s.core.webPushState() }.getOrNull() } else null
+                // A mark a service run wrote after a registration had already cleared it (a race) goes here.
+                if (settings.pushCarried && ModeRules.carriedIsStale(mode, state)) settings.pushCarried = false
                 val registered = ModeRules.googleRegistered(mode, state, now, carried = mode == DeliveryMode.Google && settings.pushCarried)
                 ModeRules.Delivery(names.getValue(it.id), mode, registered, id = it.id)
             }

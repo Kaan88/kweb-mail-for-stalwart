@@ -107,6 +107,10 @@ object ModeRules {
         else -> true
     }
 
+    /** Whether a kept "carried" mark is stale: the account's push stands again (it is cleared then). */
+    fun carriedIsStale(mode: DeliveryMode, state: WebPushState?): Boolean =
+        mode == DeliveryMode.Google && state is WebPushState.Registered
+
     /** A failure with no road counts toward a fallback at most once in this time (the 15-minute check's period). */
     const val ROADLESS_COUNT_GAP_MS = 15L * 60 * 1000
 

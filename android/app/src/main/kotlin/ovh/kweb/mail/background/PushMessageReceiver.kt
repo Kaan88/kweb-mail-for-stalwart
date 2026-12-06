@@ -26,6 +26,7 @@ class PushMessageReceiver : BroadcastReceiver() {
             // all (a phone this check misjudges), a check looks instead, so the account is never silently deaf.
             Log.w(Background.TAG, "dropped a push message from a sender that is not Play services: checking instead")
             runCatching { CheckScheduler.checkSoon(context.applicationContext) }
+            runCatching { ServiceLog.of(context).recordUntrustedPush(System.currentTimeMillis()) }
             return
         }
         if (isOrderedBroadcast) resultCode = Activity.RESULT_OK

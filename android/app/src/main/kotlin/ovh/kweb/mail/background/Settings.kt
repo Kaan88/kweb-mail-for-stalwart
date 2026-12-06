@@ -326,10 +326,20 @@ class ServiceLog(private val values: KeyValues) {
         ticks.value = ticks.value + 1
     }
 
+    /** When a push message was last dropped because its sender was not Google's (the kind only), or null. */
+    val lastUntrustedPush: Long?
+        get() = values.getLong(UNTRUSTED_AT, 0L).takeIf { it > 0 }
+
+    fun recordUntrustedPush(atMillis: Long) {
+        values.putLong(UNTRUSTED_AT, atMillis)
+        ticks.value = ticks.value + 1
+    }
+
     companion object {
         private const val FILE = "service"
         private const val FAILURE_AT = "start_failure_at"
         private const val FAILURE_TEXT = "start_failure_text"
+        private const val UNTRUSTED_AT = "untrusted_push_at"
 
         @Volatile private var instance: ServiceLog? = null
 
