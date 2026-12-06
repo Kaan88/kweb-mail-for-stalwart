@@ -1584,7 +1584,7 @@ fn one_occurrence_is_changed_or_deleted_and_put_back() {
     assert_eq!(event["title"], "Standup", "the series stays");
     rig.core.ai_undo(card.id).unwrap();
     let back = rig.server.event(&id).unwrap();
-    assert_ne!(back["recurrenceOverrides"][rid]["title"], "Planning");
+    assert!(back["recurrenceOverrides"].get(rid).is_none(), "no trace is left: {back}");
 
     let delete = one_tool(&rig, "delete_event", json!({"event_id": id, "which": "this", "recurrence_id": rid}))
         .proposals[0]

@@ -16,7 +16,7 @@ A rule with `calls` asks for those tools; the next request (with their results) 
 with the first lines of each result, so what the tool gave can be seen on the screen. A rule
 with `text` answers that. No rule matches: the stub says so. `{today}` in an argument becomes
 today's date. A rule may have `then`: calls made after the first ones, with `{first_id}` the first
-`id=` their results named; a `read_message` whose result names a next offset is called again
+`id=` their results named (`{first_recurrence}` the first `recurrence=`); a `read_message` whose result names a next offset is called again
 with it until the mail was read to its end. The script is read again on every request, so it can be changed while it runs.
 """
 
@@ -80,10 +80,15 @@ def answer(messages, script):
                     break
                 recent.insert(0, text_of(m.get("content")))
             results = "\n".join(recent)
-            first = re.search(r"id=(\S+)", results)
+            # An entry's own line starts with its id (a calendar's line says "calendar id=").
+            first = re.search(r"(?m)^id=(\S+)", results) or re.search(r"id=(\S+)", results)
+            recurrence = re.search(r"recurrence=(\S+)", results)
+            names = {
+                "{first_id}": first.group(1) if first else "",
+                "{first_recurrence}": recurrence.group(1) if recurrence else "",
+            }
             calls = [
-                {"id": f"then_{i}", "name": c["name"],
-                 "arguments": json.dumps(fill(c.get("arguments", {}), {"{first_id}": first.group(1) if first else ""}))}
+                {"id": f"then_{i}", "name": c["name"], "arguments": json.dumps(fill(c.get("arguments", {}), names))}
                 for i, c in enumerate(rule["then"])
             ]
             return "", calls

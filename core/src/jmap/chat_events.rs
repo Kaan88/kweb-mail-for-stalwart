@@ -86,7 +86,7 @@ impl Connection {
                     input.description = after.description.clone();
                     jscal::update_patch(event, &input)
                 }
-                Some(rid) => occurrence_patch(event, rid, &now, after),
+                Some(rid) => occurrence_patch(event, rid, &now, after, &fields_of(event, &me, None)?),
             }
         })
         .await
@@ -164,7 +164,13 @@ impl Connection {
 
 /// The override of one occurrence with the fields of `after` that differ from `now`. The whole
 /// overrides map is set (Stalwart refuses a patch into a map the event does not have yet).
-fn occurrence_patch(event: &Value, rid: &str, now: &AiEventFields, after: &AiEventFields) -> Result<Value> {
+fn occurrence_patch(
+    event: &Value,
+    rid: &str,
+    now: &AiEventFields,
+    after: &AiEventFields,
+    series: &AiEventFields,
+) -> Result<Value> {
     if now.all_day != after.all_day {
         return Err(Error::invalid("one occurrence cannot be made all-day or timed; change the series"));
     }
@@ -189,6 +195,27 @@ fn occurrence_patch(event: &Value, rid: &str, now: &AiEventFields, after: &AiEve
             if place.is_empty() { json!({}) } else { json!({ "l1": { "@type": "Location", "name": place } }) },
         );
     }
-    overrides.insert(rid.to_string(), Value::Object(entry));
-    Ok(json!({ "recurrenceOverrides": overrides }))
+    // What is now the series' own again is no longer overridden (an Undo leaves no trace).
+    let same = [
+        ("title", after.title == series.title),
+        ("start", after.start == rid),
+        ("duration", after.duration_secs == series.duration_secs),
+        ("description", after.description == series.description),
+        ("locations", after.location == series.location),
+    ];
+    for (key, back) in same {
+        if back {
+            entry.remove(key);
+        }
+    }
+    if entry.is_empty() {
+        overrides.remove(rid);
+    } else {
+        overrides.insert(rid.to_string(), Value::Object(entry));
+    }
+    Ok(if overrides.is_empty() {
+        json!({ "recurrenceOverrides": null })
+    } else {
+        json!({ "recurrenceOverrides": overrides })
+    })
 }

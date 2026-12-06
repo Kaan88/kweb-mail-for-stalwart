@@ -1,5 +1,92 @@
 [
  {
+  "when": "move the meeting",
+  "calls": [
+   {
+    "name": "list_events",
+    "arguments": {
+     "from": "{today}",
+     "query": "Probe meeting"
+    }
+   }
+  ],
+  "then": [
+   {
+    "name": "change_event",
+    "arguments": {
+     "event_id": "{first_id}",
+     "start": "{today}T23:15:00",
+     "location": "Room 2"
+    }
+   }
+  ]
+ },
+ {
+  "when": "drop the meeting",
+  "calls": [
+   {
+    "name": "list_events",
+    "arguments": {
+     "from": "{today}",
+     "query": "Probe meeting"
+    }
+   }
+  ],
+  "then": [
+   {
+    "name": "delete_event",
+    "arguments": {
+     "event_id": "{first_id}"
+    }
+   }
+  ]
+ },
+ {
+  "when": "skip the standup",
+  "calls": [
+   {
+    "name": "list_events",
+    "arguments": {
+     "from": "{today}",
+     "query": "Probe standup"
+    }
+   }
+  ],
+  "then": [
+   {
+    "name": "delete_event",
+    "arguments": {
+     "event_id": "{first_id}",
+     "which": "this",
+     "recurrence_id": "{first_recurrence}"
+    }
+   }
+  ]
+ },
+ {
+  "when": "rename the standup",
+  "calls": [
+   {
+    "name": "list_events",
+    "arguments": {
+     "from": "{today}",
+     "query": "Probe standup"
+    }
+   }
+  ],
+  "then": [
+   {
+    "name": "change_event",
+    "arguments": {
+     "event_id": "{first_id}",
+     "which": "this",
+     "recurrence_id": "{first_recurrence}",
+     "title": "Probe planning"
+    }
+   }
+  ]
+ },
+ {
   "when": "reminder",
   "calls": [
    {
