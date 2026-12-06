@@ -83,6 +83,9 @@ fn mail_may_finish(input: &Input<'_>, open: &[&Occurrence], out: &mut Vec<Findin
         let words = patterns::significant_words(&t.title);
         let tokens = patterns::file_names_and_numbers(&t.title);
         let hit = input.mail.iter().filter(|m| c.now - m.received_at <= MAIL_DAYS * 86_400).find(|m| {
+            if !super::from_a_person(m) || super::is_encrypted(input, m) {
+                return false;
+            }
             let subject = patterns::bare_subject(&m.subject);
             let shared_words = patterns::shared_stems(&words, &patterns::significant_words(subject));
             shared_words >= 2 || !tokens.is_disjoint(&patterns::file_names_and_numbers(subject))

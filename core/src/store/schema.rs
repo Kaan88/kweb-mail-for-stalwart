@@ -337,6 +337,12 @@ pub(super) const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE drafts ADD COLUMN formats TEXT;
     ",
+    // 17: whether a message is encrypted (its top content type is multipart/encrypted or
+    // application/pkcs7-mime), read from the server with the other recipients. NULL until fetched, so
+    // the attention rules and the assistant know without looking at the text.
+    "
+    ALTER TABLE messages ADD COLUMN encrypted INTEGER;
+    ",
 ];
 
 /// Runs the migrations the database has not seen yet, each in its own transaction.

@@ -91,6 +91,29 @@ fn a_finding_goes_when_its_data_changes() {
 }
 
 #[test]
+fn mail_encrypted_by_its_content_type_gets_no_finding_even_without_armor_in_the_preview() {
+    let rig = Rig::new();
+    rig.core.check_once(Shade::Unknown).unwrap();
+    let plain = rig.server.deliver_at("Merve", "merve@example.test", "Call?", "Could we talk Fri 19:30?", now() - 3600);
+    let sealed =
+        rig.server.deliver_at("Dan", "dan@example.test", "Call too?", "Could we talk Fri 19:30?", now() - 3600);
+    let smime = rig.server.deliver_at("Eve", "eve@example.test", "Call 3?", "Could we talk Fri 19:30?", now() - 3600);
+    rig.server.set_delivery_headers(&plain, &[("Content-Type", "multipart/mixed; boundary=x")]);
+    rig.server.set_delivery_headers(
+        &sealed,
+        &[("Content-Type", "multipart/encrypted; protocol=\"application/pgp-encrypted\"")],
+    );
+    rig.server.set_delivery_headers(&smime, &[("Content-Type", "application/pkcs7-mime; smime-type=enveloped-data")]);
+    // The pass stores the mail and then reads the content type of what it has not read it for.
+    rig.core.check_once(Shade::Unknown).unwrap();
+    rig.core.messages(INBOX.into(), 20, 0).unwrap();
+    let list = rig.core.attention_findings(AttentionPlace::MailRows, ZONE.into(), now(), true).unwrap();
+    let mut senders: Vec<String> = list.iter().map(|f| f.names[0].clone()).collect();
+    senders.sort();
+    assert_eq!(senders, vec!["Maria Keller".to_string(), "Merve".to_string()], "{senders:?}");
+}
+
+#[test]
 fn the_switches_and_mail_findings() {
     let rig = Rig::new();
     rig.core.check_once(Shade::Unknown).unwrap();

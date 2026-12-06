@@ -166,6 +166,7 @@ impl Core {
             }
         }
 
+        let encrypted = self.store.encrypted_ids(&account_id)?;
         let input = attention::Input {
             clock: Clock { now, zone },
             entries: &entries,
@@ -176,6 +177,7 @@ impl Core {
             my_last_in_thread: &mine,
             sent: &sent,
             last_other_in_thread: &others,
+            encrypted: &encrypted,
             settings: &settings,
         };
         let dismissed = load_dismissed(&self.store, &account_id)?;

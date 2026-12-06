@@ -4,8 +4,8 @@
 use std::collections::HashSet;
 
 use super::{
-    address_is_a_person, from_a_person, limits::*, patterns, AttentionFamily, AttentionRule, Finding, HomeTile, Input,
-    PhoneAction, Prefill, ServiceAction,
+    address_is_a_person, from_a_person, is_encrypted, limits::*, patterns, AttentionFamily, AttentionRule, Finding,
+    HomeTile, Input, PhoneAction, Prefill, ServiceAction,
 };
 use crate::model::MessageHeader;
 
@@ -15,11 +15,6 @@ fn sender(m: &MessageHeader) -> String {
     } else {
         m.from_name.clone()
     }
-}
-
-/// Mail whose text is not in the cache: nothing to read.
-fn is_encrypted(m: &MessageHeader) -> bool {
-    m.preview.trim_start().starts_with("-----BEGIN PGP") || m.preview.contains("-----BEGIN PGP MESSAGE")
 }
 
 fn prefill(m: &MessageHeader, found: Option<patterns::Found>, is_task: bool) -> Prefill {
@@ -50,7 +45,7 @@ pub fn rules(input: &Input<'_>, out: &mut Vec<Finding>) {
     let c = &input.clock;
     let now_local = c.now_local();
     for m in input.mail {
-        if c.now - m.received_at > MAIL_DAYS * 86_400 || !from_a_person(m) || is_encrypted(m) {
+        if c.now - m.received_at > MAIL_DAYS * 86_400 || !from_a_person(m) || is_encrypted(input, m) {
             continue;
         }
         if input.own_addresses.contains(&m.from_email.to_lowercase()) {
@@ -119,7 +114,7 @@ pub fn follow_ups(input: &Input<'_>, out: &mut Vec<Finding>) {
             continue;
         }
         let age = c.now - m.received_at;
-        if !(FOLLOW_UP_MIN_DAYS * 86_400..=FOLLOW_UP_MAX_DAYS * 86_400).contains(&age) || is_encrypted(m) {
+        if !(FOLLOW_UP_MIN_DAYS * 86_400..=FOLLOW_UP_MAX_DAYS * 86_400).contains(&age) || is_encrypted(input, m) {
             continue;
         }
         // Only a mail that waits for an answer: one that asks nothing ("the notes are attached")

@@ -61,6 +61,7 @@ struct World {
     mine: HashMap<String, i64>,
     sent: Vec<MessageHeader>,
     others: HashMap<String, i64>,
+    encrypted: HashSet<String>,
     settings: AttentionSettings,
 }
 
@@ -78,6 +79,7 @@ impl World {
             my_last_in_thread: &self.mine,
             sent: &self.sent,
             last_other_in_thread: &self.others,
+            encrypted: &self.encrypted,
             settings: &self.settings,
         })
     }
@@ -264,6 +266,31 @@ fn a_mail_may_finish_a_task() {
     assert!(w.rules().contains(&AttentionRule::MailMayFinish));
     w.mail = vec![mail("m", "x@example.com", "Invoice for the garden", "", at(16, 9, 0))];
     assert!(!w.rules().contains(&AttentionRule::MailMayFinish));
+}
+
+#[test]
+fn encrypted_mail_and_machines_do_not_feed_the_task_and_place_rules() {
+    // A mail known to be encrypted by its content type (no armor in the preview) finishes no task.
+    let mut w = world(vec![task("t", "Sign Contract-v3", at(17, 0, 0), true)]);
+    w.mail = vec![mail("m", "dan@example.com", "Contract-v3 signed copy", "", at(16, 18, 2))];
+    assert!(w.rules().contains(&AttentionRule::MailMayFinish));
+    w.encrypted.insert("m".to_string());
+    assert!(!w.rules().contains(&AttentionRule::MailMayFinish));
+    // A notification sender finishes none either.
+    w.encrypted.clear();
+    w.mail = vec![mail("m", "no-reply@shop.example", "Contract-v3 signed copy", "", at(16, 18, 2))];
+    assert!(!w.rules().contains(&AttentionRule::MailMayFinish));
+    // An encrypted mail is not offered as one that mentions an event without a place.
+    let mut w = world(vec![event("r", "Release review", at(17, 11, 0), 60, "")]);
+    w.mail = vec![mail("m1", "mira@example.com", "Release plan: review notes", "", at(12, 9, 0))];
+    w.encrypted.insert("m1".to_string());
+    assert_eq!(w.one(AttentionRule::NoPlace).count, 0);
+    // The mail rules also honour the flag.
+    let mut w = world(vec![]);
+    w.mail = vec![mail("a", "dan@example.com", "Fri 19:30", "", at(16, 9, 0))];
+    assert_eq!(w.run().len(), 1);
+    w.encrypted.insert("a".to_string());
+    assert!(w.run().is_empty());
 }
 
 #[test]

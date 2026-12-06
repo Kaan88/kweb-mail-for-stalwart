@@ -232,7 +232,7 @@ fn schema(kind: AiToolKind) -> Value {
             json!({
                 "query": text("The words to look for."),
                 "folder_id": text("Search only this folder (an id from list_folders). Leave out to search all mail."),
-                "limit": { "type": "integer", "minimum": 1, "maximum": 20, "description": "How many, 10 if left out." },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 100, "description": "How many, 20 if left out; at most 100." },
             }),
             &["query"],
         ),
@@ -654,7 +654,7 @@ fn search_mail(look: &Look<'_>, zone: Tz, args: &Value) -> Result<Vec<String>> {
     if let Some(id) = &folder {
         known_folder(look, id)?;
     }
-    let limit = limit_arg(args, 10, 20)?;
+    let limit = limit_arg(args, 20, 100)?;
     let found = look.search(query, folder.as_deref(), limit)?;
     let shown: Vec<&MessageHeader> = found.messages.iter().take(limit as usize).collect();
     let mut lines = vec![count_line(shown.len(), "found")];
@@ -1548,6 +1548,18 @@ mod tests {
     }
 
     #[test]
+    fn a_search_gives_up_to_a_hundred_results() {
+        let fake = Fake::with_mail(150);
+        for i in 1..=150 {
+            fake.edit(&format!("m{i}"), |m| m.preview = "p".into());
+        }
+        let count = |args: Value| text(&fake, "search_mail", args).lines().count();
+        assert_eq!(count(json!({ "query": "Subject" })), 21, "twenty by default");
+        assert_eq!(count(json!({ "query": "Subject", "limit": 100 })), 101);
+        assert_eq!(count(json!({ "query": "Subject", "limit": 5000 })), 101, "never more than a hundred");
+    }
+
+    #[test]
     fn searching_and_listing_give_one_line_a_message() {
         let fake = Fake::with_mail(25);
         fake.edit("m2", |m| {
@@ -1557,8 +1569,8 @@ mod tests {
         });
         let out = text(&fake, "search_mail", json!({ "query": "Subject" }));
         let lines: Vec<&str> = out.lines().collect();
-        assert_eq!(lines.len(), 11, "ten by default");
-        assert_eq!(lines[0], "10 messages found, the newest first, with the local date and time they arrived.");
+        assert_eq!(lines.len(), 21, "twenty by default");
+        assert_eq!(lines[0], "20 messages found, the newest first, with the local date and time they arrived.");
         // 1_794_000_000 is 2026-11-06 21:20 UTC, 00:20 the next day in Istanbul.
         assert_eq!(
             lines[1],
@@ -1567,7 +1579,7 @@ mod tests {
                 .replace('>', "&gt;")
         );
         assert!(lines[2].ends_with("| read, starred, has files"));
-        assert_eq!(text(&fake, "search_mail", json!({ "query": "Subject", "limit": 99 })).lines().count(), 21);
+        assert_eq!(text(&fake, "search_mail", json!({ "query": "Subject", "limit": 99 })).lines().count(), 26);
         assert_eq!(text(&fake, "search_mail", json!({ "query": "Subject", "limit": 0 })).lines().count(), 2);
         assert_eq!(text(&fake, "search_mail", json!({ "query": "nothing like it" })), "No messages found.");
         fake.from_cache.set(true);

@@ -324,7 +324,17 @@ pub struct Input<'a> {
     pub sent: &'a [MessageHeader],
     /// For a thread id: the newest message in it that is not from the user (Unix seconds).
     pub last_other_in_thread: &'a HashMap<String, i64>,
+    /// Ids of the cached messages known to be encrypted by their content type (the text is not readable).
+    pub encrypted: &'a HashSet<String>,
     pub settings: &'a AttentionSettings,
+}
+
+/// Mail whose text is not in the cache: nothing to read. Known from the content type (read at sync) or,
+/// for mail not looked at yet, from inline PGP armor in the preview.
+pub(crate) fn is_encrypted(input: &Input<'_>, m: &MessageHeader) -> bool {
+    input.encrypted.contains(&m.id)
+        || m.preview.trim_start().starts_with("-----BEGIN PGP")
+        || m.preview.contains("-----BEGIN PGP MESSAGE")
 }
 
 /// Runs the rules of the families that are on. The findings are sorted by the time they matter.

@@ -72,6 +72,28 @@ impl State {
     }
 }
 
+/// Whether a top-level content type means the text of the message cannot be read from its parts:
+/// OpenPGP (`multipart/encrypted`) and S/MIME (`application/pkcs7-mime`, also the opaque signed form).
+pub fn content_type_is_encrypted(content_type: &str) -> bool {
+    let kind = content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    matches!(kind.as_str(), "multipart/encrypted" | "application/pkcs7-mime" | "application/x-pkcs7-mime")
+}
+
+#[cfg(test)]
+mod content_type_tests {
+    use super::content_type_is_encrypted as enc;
+
+    #[test]
+    fn encrypted_content_types_are_told_from_plain_ones() {
+        assert!(enc("multipart/encrypted; protocol=\"application/pgp-encrypted\"; boundary=x"));
+        assert!(enc("  Application/PKCS7-MIME; smime-type=enveloped-data; name=smime.p7m"));
+        assert!(!enc("multipart/signed; protocol=\"application/pgp-signature\""));
+        assert!(!enc("multipart/mixed; boundary=x"));
+        assert!(!enc("text/plain; charset=utf-8"));
+        assert!(!enc(""));
+    }
+}
+
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

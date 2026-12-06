@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use crate::{
     actions,
     jmap::{self, Changes, Connection},
-    model::{Mailbox, MessageHeader},
+    model::{Address, Mailbox, MessageHeader},
     store::Store,
     Result,
 };
@@ -73,10 +73,12 @@ async fn fill_receivers(conn: &Connection, store: &Store, account_id: &str) -> b
     }
     let Ok(found) = conn.receivers(&ids).await else { return false };
     // A message the server no longer has gets an empty answer too, so it is not asked again and again.
-    let known: HashSet<&str> = found.iter().map(|(id, _)| id.as_str()).collect();
-    let mut all = found.clone();
+    let known: HashSet<&str> = found.iter().map(|(id, ..)| id.as_str()).collect();
+    let mut all: Vec<(String, Vec<Address>)> = found.iter().map(|(id, a, _)| (id.clone(), a.clone())).collect();
     all.extend(ids.iter().filter(|id| !known.contains(id.as_str())).map(|id| (id.clone(), Vec::new())));
-    store.set_receivers(account_id, &all).is_ok()
+    let mut flags: Vec<(String, bool)> = found.iter().map(|(id, _, e)| (id.clone(), *e)).collect();
+    flags.extend(ids.iter().filter(|id| !known.contains(id.as_str())).map(|id| (id.clone(), false)));
+    store.set_receivers(account_id, &all).is_ok() & store.set_encrypted(account_id, &flags).is_ok()
 }
 
 /// Ids in the order given, each once.

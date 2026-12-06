@@ -41,7 +41,7 @@ impl Store {
     pub fn receivers_missing(&self, account_id: &str, limit: usize) -> Result<Vec<String>> {
         self.read(|c| {
             let mut stmt = c.prepare(
-                "SELECT id FROM messages WHERE account_id = ?1 AND recv_json IS NULL
+                "SELECT id FROM messages WHERE account_id = ?1 AND (recv_json IS NULL OR encrypted IS NULL)
                  ORDER BY received_at DESC, id DESC LIMIT ?2",
             )?;
             let rows = stmt.query_map(rusqlite::params![account_id, limit as i64], |r| r.get(0))?;
@@ -59,6 +59,40 @@ impl Store {
                 stmt.execute(rusqlite::params![account_id, id, json])?;
             }
             Ok(())
+        })
+    }
+
+    /// Records whether messages are encrypted (by their content type). A message that is not cached any
+    /// more is skipped.
+    pub fn set_encrypted(&self, account_id: &str, list: &[(String, bool)]) -> Result<()> {
+        self.write(|c| {
+            let mut stmt = c.prepare_cached("UPDATE messages SET encrypted = ?3 WHERE account_id = ?1 AND id = ?2")?;
+            for (id, encrypted) in list {
+                stmt.execute(rusqlite::params![account_id, id, *encrypted as i64])?;
+            }
+            Ok(())
+        })
+    }
+
+    /// The ids of the cached messages known to be encrypted.
+    pub fn encrypted_ids(&self, account_id: &str) -> Result<std::collections::HashSet<String>> {
+        self.read(|c| {
+            let mut stmt = c.prepare_cached("SELECT id FROM messages WHERE account_id = ?1 AND encrypted = 1")?;
+            let rows = stmt.query_map([account_id], |r| r.get::<_, String>(0))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    /// Whether this cached message is known to be encrypted.
+    pub fn is_encrypted(&self, account_id: &str, id: &str) -> Result<bool> {
+        self.read(|c| {
+            let found: Option<i64> = rusqlite::OptionalExtension::optional(c.query_row(
+                "SELECT encrypted FROM messages WHERE account_id = ?1 AND id = ?2",
+                [account_id, id],
+                |r| r.get::<_, Option<i64>>(0),
+            ))?
+            .flatten();
+            Ok(found == Some(1))
         })
     }
 

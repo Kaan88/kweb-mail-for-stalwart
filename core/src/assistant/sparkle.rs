@@ -347,6 +347,19 @@ pub fn parse_found(answer: &str) -> Result<Option<(String, String)>> {
     }
 }
 
+/// Whether the place or link a "Look in mail" answer names really stands in the mail it cites: the
+/// answer's text, with every run of white space made one space (and quotes or an ellipsis the model put
+/// around it taken off), occurs in the mail's text, ignoring case. A model that was led by a spam mail
+/// to cite another mail gets no card from it.
+pub fn cited_text_is_in(text: &str, mail_text: &str) -> bool {
+    let squash = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase();
+    let cleaned = squash(text);
+    let quotes = ['"', '\'', '`', '\u{201c}', '\u{201d}', '\u{2018}', '\u{2019}', '<', '>'];
+    let needle = cleaned.trim_matches(quotes).trim_end_matches(['.', '\u{2026}']).trim();
+    // A tiny fragment says nothing about where it came from.
+    needle.chars().count() >= 3 && squash(mail_text).contains(needle)
+}
+
 /// Whether an answer is only the word NONE (Add dates: nothing found).
 pub fn is_nothing(answer: &str) -> bool {
     let lines: Vec<&str> = answer.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
@@ -457,6 +470,17 @@ pub fn look(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_cited_text_must_stand_in_the_mail() {
+        let mail = "Hi all,\nJoin us:\n  https://meet.example.test/x?a=1\n  Room   4, second floor\nBye";
+        assert!(super::cited_text_is_in("https://meet.example.test/x?a=1", mail));
+        assert!(super::cited_text_is_in("\"Room 4, second floor\"", mail));
+        assert!(super::cited_text_is_in("room 4,\nsecond floor...", mail));
+        assert!(!super::cited_text_is_in("https://evil.example.test/login", mail));
+        assert!(!super::cited_text_is_in("   ", mail));
+        assert!(!super::cited_text_is_in("ab", "ab cd"));
+    }
+
     use super::*;
     use crate::model::AiSettings;
 
