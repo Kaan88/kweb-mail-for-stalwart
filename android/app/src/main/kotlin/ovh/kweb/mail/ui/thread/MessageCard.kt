@@ -462,6 +462,7 @@ private fun LoadedBody(
 ) {
     val html = body.html
     val foldAll = QuoteFolding.foldAll(messageCount)
+    val forward = remember(header.subject) { QuoteFolding.isForwardSubject(header.subject) }
     val size = ovh.kweb.mail.ui.UiPrefs(LocalContext.current).textSize
     if (html != null) {
         var blocked by remember(header.id) { mutableStateOf(false) }
@@ -517,7 +518,7 @@ private fun LoadedBody(
         // Quoted text is wrapped in <details> (no script needed); the mail's own text is kept as it is.
         val quoteLabel = stringResource(R.string.thread_quote_label)
         // Web addresses written as text become links (WebLinks).
-        val folded = remember(html, quoteLabel, foldAll) { QuoteFolding.foldHtml(WebLinks.html(html), quoteLabel, foldAll) }
+        val folded = remember(html, quoteLabel, foldAll, forward) { QuoteFolding.foldHtml(WebLinks.html(html), quoteLabel, foldAll, forward) }
         MailWebView(
             html = folded,
             allowRemote = remoteAllowed,
@@ -532,7 +533,7 @@ private fun LoadedBody(
     } else {
         // On the same light inset as HTML mail, so both kinds of message look alike.
         val text = body.text.orEmpty().trimEnd()
-        val parts = remember(text, foldAll) { QuoteFolding.splitText(text, foldAll) }
+        val parts = remember(text, foldAll, forward) { QuoteFolding.splitText(text, foldAll, forward) }
         val linkColor = MaterialTheme.colorScheme.primary
         val textStyle = MaterialTheme.typography.bodyMedium.let { it.copy(fontSize = it.fontSize * size.factor, lineHeight = it.lineHeight * size.factor) }
         SelectionContainer {

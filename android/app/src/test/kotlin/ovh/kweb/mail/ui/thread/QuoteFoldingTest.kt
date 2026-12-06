@@ -212,6 +212,33 @@ class QuoteFoldingTest {
         assertEquals(1, Regex("<details").findAll(out).count())
     }
 
+    @Test fun anOutlookForwardIsNotFolded() {
+        val html = outlookWeb.replace("Thanks, see below.", "FYI")
+        assertEquals(html, QuoteFolding.foldHtml(html, label, foldAll = true, forward = true))
+        assertTrue(QuoteFolding.foldHtml(html, label, foldAll = true).contains("<details"))
+    }
+
+    @Test fun anOutlookReplyToAForwardIsStillFolded() {
+        val subject = "RE: FW: contract"
+        assertFalse(QuoteFolding.isForwardSubject(subject))
+        val out = QuoteFolding.foldHtml(outlookWeb, label, foldAll = true, forward = QuoteFolding.isForwardSubject(subject))
+        assertTrue(out.contains("<details"))
+    }
+
+    @Test fun forwardSubjectsAreRecognised() {
+        for (s in listOf("FW: contract", "Fwd: contract", "fw:x", "WG: Vertrag", "[EXT] FW: x", "İLT: x", "ilt: x", "TR: x", "I: x")) {
+            assertTrue(s, QuoteFolding.isForwardSubject(s))
+        }
+        for (s in listOf("", "Re: contract", "RE: FW: x", "RIF: x", "VS: x", "Forward plans", "Software: new", "Contract FW")) assertFalse(s, QuoteFolding.isForwardSubject(s))
+    }
+
+    @Test fun outlooksPlainTextForwardIsNotCutOut() {
+        val text = "FYI\n\n________________________________\nFrom: Ann <ann@x.org>\nSent: Monday\nTo: Me\nSubject: Plans\n\nOlder text"
+        assertEquals(1, QuoteFolding.splitText(text, foldAll = true, forward = true).size)
+        val bare = "\n\n-----Original Message-----\nFrom: Ann\nSent: Monday\nTo: Me\nSubject: x\n\nbody"
+        assertEquals(1, QuoteFolding.splitText(bare, foldAll = true).size)
+    }
+
     @Test fun outlooksPlainTextHistoryIsCutOut() {
         val text = "Thanks, see below.\n\n________________________________\nFrom: Ann <ann@x.org>\nSent: Monday, November 24, 2026 9:00 AM\n" +
             "To: Me\nSubject: Plans\n\nOlder text\n> deeper\nmore"
