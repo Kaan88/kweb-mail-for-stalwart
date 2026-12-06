@@ -134,8 +134,15 @@ pub trait Writer {
     /// Changes a contact from `before` to `after` (the fields the chat shows), only what differs and
     /// only while it is still `before`, as of the state it was read at. Returns the touched
     /// properties of the card exactly as they were (JSON), for the Undo.
-    fn change_contact(&self, _id: &str, _before: &AiContactFields, _after: &AiContactFields) -> Result<String> {
-        Err(Error::invalid("contacts cannot be changed here"))
+    /// None: it showed `after` already. When it is not known whether it was written, the error
+    /// comes with that record.
+    fn change_contact(
+        &self,
+        _id: &str,
+        _before: &AiContactFields,
+        _after: &AiContactFields,
+    ) -> std::result::Result<Option<String>, (Error, Option<String>)> {
+        Err((Error::invalid("contacts cannot be changed here"), None))
     }
     /// The id of the user's own contact made with `uid`, checked on the card itself; None when
     /// there is none or the lookup fails.

@@ -26,7 +26,7 @@ pub(crate) const CHANGED: &str = "the contact changed since it was suggested";
 const NO_BOOK: &str = "the user has no address book that can be added to";
 const READ_ONLY: &str = "that contact is in an address book the user cannot change";
 const CUT: &str = "that contact has a field too long to show on a card; the assistant does not change it";
-const SECOND: &str = "that contact has more than one; the first cannot be taken away here";
+pub(crate) const SECOND: &str = "that contact has more than one; the first cannot be taken away here";
 const NOTHING: &str = "that changes nothing";
 const NO_NAME: &str = "give the contact a name or a mail address";
 const BAD_EMAIL: &str = "the argument 'email' must be one mail address";
@@ -107,6 +107,12 @@ pub fn with_fields(contact: &Contact, before: &AiContactFields, after: &AiContac
         out.notes = after.note.clone();
     }
     out
+}
+
+/// Whether the change takes away a first phone number or address while the contact has another.
+pub fn loses_a_second(contact: &Contact, before: &AiContactFields, after: &AiContactFields) -> bool {
+    (after.phone.is_empty() && !before.phone.is_empty() && contact.phones.len() > 1)
+        || (after.email.is_empty() && !before.email.is_empty() && contact.emails.len() > 1)
 }
 
 /// The book new contacts go in: the default one the user may write, else the first such one.
@@ -263,9 +269,7 @@ pub(super) fn propose(look: &Look<'_>, kind: AiToolKind, args: &Value) -> Result
             if after == before {
                 return refuse(NOTHING);
             }
-            if (after.phone.is_empty() && !before.phone.is_empty() && contact.phones.len() > 1)
-                || (after.email.is_empty() && !before.email.is_empty() && contact.emails.len() > 1)
-            {
+            if loses_a_second(&contact, &before, &after) {
                 return refuse(SECOND);
             }
             if after.email != before.email && !after.email.is_empty() {
@@ -334,13 +338,18 @@ pub(super) fn apply(look: &Look<'_>, writer: &dyn Writer, change: &AiChange) -> 
             }
         }
         AiChange::ChangeContact { contact_id, book_id, before, after, .. } => {
-            let changed = own_contact(look, contact_id).and_then(|(now, _)| match now.address_book_id == *book_id {
-                true => writer.change_contact(contact_id, before, after),
-                false => refuse(CHANGED),
-            });
-            match changed {
-                Ok(props) => done(Some(Undo::ContactRestore { id: contact_id.clone(), props, after: after.clone() })),
-                Err(e) => failed(e, None),
+            match own_contact(look, contact_id) {
+                Ok((now, _)) if now.address_book_id == *book_id => {}
+                Ok(_) => return failed(Error::invalid(CHANGED), None),
+                Err(e) => return failed(e, None),
+            }
+            let undo = |props: String| Undo::ContactRestore { id: contact_id.clone(), props, after: after.clone() };
+            match writer.change_contact(contact_id, before, after) {
+                Ok(Some(props)) => done(Some(undo(props))),
+                // It showed the change already: done, nothing to take back.
+                Ok(None) => done(None),
+                // Not known whether it was written: the Undo is kept.
+                Err((e, props)) => failed(e, props.map(undo)),
             }
         }
         AiChange::DeleteContact { contact_id, book_id, fields, .. } => {
@@ -512,6 +521,26 @@ mod tests {
         assert!(fake.contacts.borrow()[0].1.given_name.is_empty());
         changes::undo(&fake, &applied.undo.unwrap()).unwrap();
         assert_eq!(fake.contacts.borrow()[0].1, original, "the name's parts and the phone's label are back");
+    }
+
+    #[test]
+    fn a_change_whose_answer_was_lost_keeps_its_undo_and_one_changed_since_is_not_put_back() {
+        let fake = Fake::new();
+        let change = suggest(&fake, AiToolKind::ChangeContact, json!({ "contact_id": "z1", "phone": "9" })).unwrap();
+        fake.lose_answer.set(true);
+        let applied = changes::apply(&fake, &fake, &change);
+        assert!(matches!(applied.result, Err(Error::Temporary { .. })));
+        let undo = applied.undo.expect("the Undo is kept");
+        // A second number added since: the Undo would drop it, so it refuses.
+        fake.contacts.borrow_mut()[0].1.phones.push(Labeled { label: String::new(), value: "2".into() });
+        assert!(changes::undo(&fake, &undo).is_err());
+        fake.contacts.borrow_mut()[0].1.phones.pop();
+        changes::undo(&fake, &undo).unwrap();
+        assert_eq!(fake.contacts.borrow()[0].1.phones[0].value, "+49 30 1234");
+        // Applied once more when it shows the change already: done, nothing to take back.
+        fake.contacts.borrow_mut()[0].1.phones[0].value = "9".into();
+        let again = changes::apply(&fake, &fake, &change);
+        assert!(!again.result.unwrap().can_undo);
     }
 
     #[test]

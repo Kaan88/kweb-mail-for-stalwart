@@ -8,3 +8,4 @@
   same uid, name, mail, phone and note).
 - A failed lookup counts as "not found": the create goes ahead, and after a failed create the
   lookup runs once more.
+- Stalwart 1.1.0 refuses a second card with a uid that is taken: notCreated invalidProperties "Contact with UID ... already exists with id x." (probed 2026-12-07).

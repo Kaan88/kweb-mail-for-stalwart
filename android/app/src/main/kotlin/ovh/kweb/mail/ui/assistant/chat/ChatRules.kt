@@ -341,7 +341,7 @@ object ChatRules {
         // An event, a filter, the away message, a label or a folder is one write: when it failed nothing was done.
         val single = change is AiChange.AddEvent || isSetting(change)
         // A delete whose answer was lost may have happened: the core keeps the task's copy, so Undo stays offered.
-        val maybeDone = (change is AiChange.DeleteTask || change is AiChange.DeleteEvent || change is AiChange.DeleteContact) && !refused
+        val maybeDone = (change is AiChange.DeleteTask || change is AiChange.DeleteEvent || change is AiChange.DeleteContact || change is AiChange.ChangeContact) && !refused
         return CardState.Failed(
             message(error, R.string.chat_apply_failed),
             canUndo = !refused && (!single || maybeDone),

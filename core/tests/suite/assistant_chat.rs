@@ -2160,3 +2160,22 @@ fn the_undo_of_a_contact_change_puts_back_the_exact_properties() {
     let after = rig.server.contact_card(&id).unwrap();
     assert_eq!((&after["name"], &after["phones"]), (&before["name"], &before["phones"]));
 }
+
+#[test]
+fn armored_text_in_a_plain_or_html_body_is_not_answered() {
+    let rig = ready();
+    let armored = "-----BEGIN PGP MESSAGE-----
+
+hQEMA
+-----END PGP MESSAGE-----";
+    let text = rig.server.deliver("Bob", "bob@example.test", "Inline", "x");
+    rig.server.set_bodies(&text, Some(armored), None);
+    let html = rig.server.deliver("Bob", "bob@example.test", "Inline html", "x");
+    rig.server.set_bodies(&html, None, Some(&format!("<pre>{armored}</pre>")));
+    settle(&rig);
+    for id in [text, html] {
+        let turn = one_tool(&rig, "save_draft", json!({"kind": "reply", "message_id": id, "text": "Yes."}));
+        assert!(turn.proposals.is_empty(), "{id}");
+        assert!(result_of(&rig, "c1").contains("encrypted"));
+    }
+}

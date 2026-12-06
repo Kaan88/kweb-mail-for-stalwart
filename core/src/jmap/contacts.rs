@@ -197,17 +197,26 @@ impl Connection {
         id: &str,
         before: &AiContactFields,
         after: &AiContactFields,
-    ) -> Result<String> {
+    ) -> std::result::Result<Option<String>, (Error, Option<String>)> {
+        let plain = |e: Error| (e, None);
         let account = self.contacts_account_id();
-        let books = self.address_books_in(&account).await?;
-        let (card, state) = self.card_get_in(&account, id).await?;
+        let books = self.address_books_in(&account).await.map_err(plain)?;
+        let (card, state) = self.card_get_in(&account, id).await.map_err(plain)?;
         let now = jscontact::contact_from(&card);
-        if people::fields_of(&now) != *before {
-            return Err(Error::invalid(people::CHANGED));
+        let shown = people::fields_of(&now);
+        if shown == *after {
+            return Ok(None);
+        }
+        if shown != *before {
+            return Err(plain(Error::invalid(people::CHANGED)));
+        }
+        // Checked again on the copy written: a second number or address added since is not lost.
+        if people::loses_a_second(&now, before, after) {
+            return Err(plain(Error::invalid(people::SECOND)));
         }
         // Only the changed fields: everything else is the card as it is, untrimmed.
         let wanted = people::with_fields(&now, before, after);
-        jscontact::validate(&wanted, &books, Some(&now))?;
+        jscontact::validate(&wanted, &books, Some(&now)).map_err(plain)?;
         let patch = jscontact::update_patch(&card, &wanted, &now);
         let mut kept = serde_json::Map::new();
         for key in patch.as_object().into_iter().flatten().map(|(k, _)| k) {
@@ -215,39 +224,55 @@ impl Connection {
             kept.insert(top.clone(), card.get(&top).cloned().unwrap_or(Value::Null));
         }
         if kept.is_empty() {
-            return Err(Error::invalid(people::NOTHING_WRITTEN));
+            return Err(plain(Error::invalid(people::NOTHING_WRITTEN)));
         }
+        let record = |written: Value| json!({ "before": Value::Object(kept.clone()), "after": written }).to_string();
         let mut args = json!({ "accountId": account, "update": { id: patch } });
         if let Some(state) = state {
             args["ifInState"] = json!(state);
         }
-        match self.contacts_call(&[("ContactCard/set", args)]).await {
-            Err(e) if is_state_mismatch(&e) => Err(Error::invalid(people::CHANGED)),
+        let result = match self.contacts_call(&[("ContactCard/set", args)]).await {
+            Err(e) if is_state_mismatch(&e) => return Err(plain(Error::invalid(people::CHANGED))),
+            Err(e @ Error::Invalid { .. }) => return Err(plain(e)),
             Err(e) => Err(e),
-            Ok(responses) => {
-                updated(response(&responses, "ContactCard/set")?, id, NO_SUCH_CONTACT)?;
-                Ok(Value::Object(kept).to_string())
+            Ok(responses) => response(&responses, "ContactCard/set").and_then(|set| updated(set, id, NO_SUCH_CONTACT)),
+        };
+        // The touched properties as written, so that the Undo goes only while they are still so.
+        let written = match self.card_get_in(&account, id).await {
+            Ok((card, _)) => {
+                Value::Object(kept.keys().map(|k| (k.clone(), card.get(k).cloned().unwrap_or(Value::Null))).collect())
             }
+            Err(_) => Value::Null,
+        };
+        match result {
+            Ok(()) => Ok(Some(record(written))),
+            // The answer was lost: it may have been written. The Undo is kept.
+            Err(e @ Error::Invalid { .. }) => Err((e, None)),
+            Err(e) => Err((e, Some(record(written)))),
         }
     }
 
-    /// Puts back the properties `chat_change_contact` kept, only while the contact still shows
-    /// `after`, as of the state it was read at.
-    pub async fn chat_restore_contact(&self, id: &str, props: &str, after: &AiContactFields) -> Result<()> {
-        let props: Value = serde_json::from_str(props).map_err(|_| Error::invalid("there is nothing to put back"))?;
+    /// Puts back the properties `chat_change_contact` kept (`record`), only while the contact
+    /// still shows `after` and the touched properties are still as written.
+    pub async fn chat_restore_contact(&self, id: &str, record: &str, after: &AiContactFields) -> Result<()> {
+        const KEPT: &str = "the contact was changed since; it is kept as it is";
+        let record: Value = serde_json::from_str(record).map_err(|_| Error::invalid("there is nothing to put back"))?;
         let account = self.contacts_account_id();
         let (card, state) = self.card_get_in(&account, id).await?;
         if people::fields_of(&jscontact::contact_from(&card)) != *after {
-            return Err(Error::invalid("the contact was changed since; it is kept as it is"));
+            return Err(Error::invalid(KEPT));
         }
-        let mut args = json!({ "accountId": account, "update": { id: props } });
+        if let Some(written) = record["after"].as_object() {
+            if written.iter().any(|(k, v)| card.get(k).unwrap_or(&Value::Null) != v) {
+                return Err(Error::invalid(KEPT));
+            }
+        }
+        let mut args = json!({ "accountId": account, "update": { id: record["before"].clone() } });
         if let Some(state) = state {
             args["ifInState"] = json!(state);
         }
         match self.contacts_call(&[("ContactCard/set", args)]).await {
-            Err(e) if is_state_mismatch(&e) => {
-                Err(Error::invalid("the contact was changed since; it is kept as it is"))
-            }
+            Err(e) if is_state_mismatch(&e) => Err(Error::invalid(KEPT)),
             Err(e) => Err(e),
             Ok(responses) => updated(response(&responses, "ContactCard/set")?, id, NO_SUCH_CONTACT),
         }

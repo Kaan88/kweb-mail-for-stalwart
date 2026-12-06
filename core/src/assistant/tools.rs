@@ -2428,13 +2428,22 @@ pub(crate) mod fake {
             id: &str,
             before: &crate::model::AiContactFields,
             after: &crate::model::AiContactFields,
-        ) -> Result<String> {
+        ) -> std::result::Result<Option<String>, (Error, Option<String>)> {
             let mut contacts = self.contacts.borrow_mut();
-            let (_, contact) = contacts.iter_mut().find(|(i, _)| i == id).ok_or_else(|| Error::invalid("gone"))?;
-            if super::super::people::fields_of(contact) != *before {
-                return Err(Error::invalid(super::super::people::CHANGED));
+            let Some((_, contact)) = contacts.iter_mut().find(|(i, _)| i == id) else {
+                return Err((Error::invalid("gone"), None));
+            };
+            let shown = super::super::people::fields_of(contact);
+            if shown == *after {
+                return Ok(None);
             }
-            let kept = serde_json::to_string(&*contact).unwrap();
+            if shown != *before {
+                return Err((Error::invalid(super::super::people::CHANGED), None));
+            }
+            if super::super::people::loses_a_second(contact, before, after) {
+                return Err((Error::invalid(super::super::people::SECOND), None));
+            }
+            let old = serde_json::to_value(&*contact).unwrap();
             if after.name != before.name {
                 contact.name = after.name.clone();
                 contact.given_name.clear();
@@ -2459,15 +2468,21 @@ pub(crate) mod fake {
                 contact.notes = after.note.clone();
             }
             self.calls.borrow_mut().push(Call::ChangeContact(id.to_string()));
-            Ok(kept)
+            let record = json!({ "before": old, "after": serde_json::to_value(&*contact).unwrap() }).to_string();
+            if self.lose_answer.replace(false) {
+                return Err((Error::temporary("the answer was lost"), Some(record)));
+            }
+            Ok(Some(record))
         }
         fn restore_contact(&self, id: &str, props: &str, after: &crate::model::AiContactFields) -> Result<()> {
+            let record: Value = serde_json::from_str(props).map_err(|_| Error::invalid("bad"))?;
             let mut contacts = self.contacts.borrow_mut();
             let (_, contact) = contacts.iter_mut().find(|(i, _)| i == id).ok_or_else(|| Error::invalid("gone"))?;
-            if super::super::people::fields_of(contact) != *after {
+            let as_written = serde_json::to_value(&*contact).unwrap() == record["after"];
+            if super::super::people::fields_of(contact) != *after || !as_written {
                 return Err(Error::invalid("the contact was changed since; it is kept as it is"));
             }
-            *contact = serde_json::from_str(props).map_err(|_| Error::invalid("bad"))?;
+            *contact = serde_json::from_value(record["before"].clone()).map_err(|_| Error::invalid("bad"))?;
             Ok(())
         }
         fn delete_contact_checked(

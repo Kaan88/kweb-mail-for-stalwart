@@ -474,6 +474,17 @@ impl Account {
             |why: String| json!({ "type": "invalidProperties", "description": why, "properties": ["addressBookIds"] });
         let (mut created, mut not_created) = (Map::new(), Map::new());
         for (cid, card) in args["create"].as_object().into_iter().flatten() {
+            // As Stalwart 1.1.0: a second card with a uid that is taken is refused.
+            if let Some(uid) = card["uid"].as_str() {
+                if let Some(other) = self.contacts.iter().find(|(_, c)| c["uid"] == uid).map(|(id, _)| id.clone()) {
+                    let why = format!("Contact with UID {uid} already exists with id {other}.");
+                    not_created.insert(
+                        cid.clone(),
+                        json!({ "type": "invalidProperties", "description": why, "properties": ["uid"] }),
+                    );
+                    continue;
+                }
+            }
             match self.books_ok(card) {
                 Ok(()) => {
                     let id = self.add_contact(card.clone());

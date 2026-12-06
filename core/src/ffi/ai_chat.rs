@@ -725,13 +725,16 @@ impl Writer for CoreWriter<'_> {
         id: &str,
         before: &crate::model::AiContactFields,
         after: &crate::model::AiContactFields,
-    ) -> Result<String> {
-        self.check()?;
-        let kept = self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move {
-            conn.chat_change_contact(id, before, after).await
-        })?;
+    ) -> std::result::Result<Option<String>, (Error, Option<String>)> {
+        self.check().map_err(|e| (e, None))?;
+        let done = self
+            .core
+            .with_connection_within(Some(TOOL_BUDGET), |conn| async move {
+                Ok(conn.chat_change_contact(id, before, after).await)
+            })
+            .map_err(|e| (e, None))?;
         self.refresh_card(id);
-        Ok(kept)
+        done
     }
 
     fn delete_contact_checked(
@@ -980,6 +983,9 @@ impl Core {
             .filter(|e| matches!(e.state, State::Applied(_)))
             .filter_map(|e| match &e.proposal.change {
                 AiChange::AddContact { fields, .. } => Some(fields.email.clone()),
+                AiChange::ChangeContact { before, after, .. } if after.email != before.email => {
+                    Some(after.email.clone())
+                }
                 _ => None,
             })
             .collect();
