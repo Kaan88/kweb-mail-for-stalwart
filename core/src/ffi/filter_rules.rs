@@ -87,6 +87,8 @@ pub struct FiltersState {
     pub old_active: bool,
     /// The away card's forwarding is on (it counts against the forward limit).
     pub vacation_forward: bool,
+    /// The filters run the away message: switching them off stops the away message too.
+    pub off_stops_vacation: bool,
 }
 
 /// Which way a rule moves in the list.
@@ -152,6 +154,7 @@ fn to_state(loaded: Loaded) -> FiltersState {
         migration_pending: v.migration_pending,
         old_active: v.old_active,
         vacation_forward: v.vacation_forward,
+        off_stops_vacation: v.off_stops_vacation,
     }
 }
 
@@ -186,6 +189,7 @@ fn unsupported() -> FiltersState {
         migration_pending: false,
         old_active: false,
         vacation_forward: false,
+        off_stops_vacation: false,
     }
 }
 

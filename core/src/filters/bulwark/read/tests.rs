@@ -112,3 +112,62 @@ fn include_is_the_apps_unless_the_external_part_uses_it() {
         other => panic!("{other:?}"),
     }
 }
+
+#[test]
+fn a_script_written_before_the_server_changed_its_extensions_is_still_ours() {
+    // Written without the spam guard and mailbox ids; the server now offers both.
+    let before = ext(&["fileinto", "regex", "date", "relational"]);
+    let after = ext(&["fileinto", "mailbox", "mailboxid", "regex", "date", "relational", "spamtestplus"]);
+    let made = |e: &[String]| {
+        generate(
+            &meta(),
+            "if true { keep; }",
+            &Options { external_requires: &[], include_vacation: false, extensions: e },
+        )
+    };
+    match read(&made(&before), &after) {
+        Reading::Rules(p) => {
+            assert!(p.differs && p.meta.rules.len() == 1);
+            assert_eq!(p.external, "if true { keep; }");
+        }
+        other => panic!("{other:?}"),
+    }
+    // And the other way: written with both, the server lost them. Their tokens are not kept.
+    match read(&made(&after), &before) {
+        Reading::Rules(p) => {
+            assert!(p.differs && p.meta.rules.len() == 1);
+            assert!(
+                !p.external_requires.iter().any(|t| t == "spamtestplus" || t == "mailboxid"),
+                "{:?}",
+                p.external_requires
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn the_metadata_of_an_unreadable_script_is_still_found() {
+    let text = written("", &[]).replace("\"m1\" \"Archive\";", "\"m1\" \"Elsewhere\";");
+    assert_eq!(metadata_of(&text).unwrap().rules.len(), 1);
+    assert!(metadata_of("keep;\n").is_none());
+}
+
+#[test]
+fn a_spam_guard_removed_by_hand_stays_opaque() {
+    let e = ext(&[
+        "fileinto",
+        "mailbox",
+        "mailboxid",
+        "regex",
+        "date",
+        "relational",
+        "spamtestplus",
+        "comparator-i;ascii-numeric",
+    ]);
+    let text = generate(&meta(), "", &Options { external_requires: &[], include_vacation: false, extensions: &e });
+    assert!(text.contains("spamtest"));
+    let edited = text.replace(", not spamtest :percent :value \"ge\" :comparator \"i;ascii-numeric\" \"50\"", "");
+    assert_ne!(edited, text);
+    assert_eq!(read(&edited, &e), Reading::Opaque);
+}

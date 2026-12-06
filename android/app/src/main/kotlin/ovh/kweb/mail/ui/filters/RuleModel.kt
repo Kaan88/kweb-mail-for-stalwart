@@ -16,6 +16,7 @@ import java.util.UUID
 import uniffi.kweb_core.FilterCapabilities
 import uniffi.kweb_core.FilterField
 import uniffi.kweb_core.FilterRule
+import uniffi.kweb_core.Label
 import uniffi.kweb_core.Mailbox
 
 /** One condition as the editor holds it; [orig] is the object it was read from (its other keys stay). */
@@ -195,6 +196,23 @@ object RuleModel {
     fun listToJson(rules: List<RuleDraft>, zone: ZoneId = ZoneId.systemDefault()): String =
         Json.write(rules.map { toMap(it, zone) })
 
+    /**
+     * The core's list [rulesJson] with only [rule] written into it: replaced where its id is, or added at the end. Every
+     * other entry, rules this editor cannot read included, stays exactly as the core gave it. Throws [Json.ParseError].
+     */
+    fun spliceRule(rulesJson: String, rule: RuleDraft, zone: ZoneId = ZoneId.systemDefault()): String {
+        val raw = Json.arr(Json.parse(rulesJson)).orEmpty()
+        val written = toMap(rule, zone)
+        val at = raw.indexOfFirst { Json.obj(it)?.get("id") == rule.id }
+        return Json.write(if (at < 0) raw + written else raw.mapIndexed { i, r -> if (i == at) written else r })
+    }
+
+    /** The labels a filter can set: those kept as `$label:<id>`, offered by that id (what the script writes). */
+    fun labelChoices(labels: List<Label>): List<String> =
+        labels.filter { it.id.startsWith(LABEL_PREFIX) && it.id.length > LABEL_PREFIX.length }.map { it.id.removePrefix(LABEL_PREFIX) }
+
+    private const val LABEL_PREFIX = "\$label:"
+
     private fun str(m: Map<String, Any?>, k: String): String? = m[k] as? String
 
     fun valueText(v: Any?): String = when (v) {
@@ -254,7 +272,10 @@ object RuleModel {
             val o = LinkedHashMap<String, Any?>(c.orig)
             o["field"] = c.field
             o["comparator"] = c.comparator
-            o["value"] = valueOut(c)
+            // A value that was not edited is written back as it was (a comma inside one value, spaces).
+            val unchanged = c.orig.isNotEmpty() && c.orig["field"] == c.field && c.orig["comparator"] == c.comparator &&
+                valueText(c.orig["value"]) == c.value
+            if (unchanged && "value" in c.orig) o["value"] = c.orig["value"] else o["value"] = valueOut(c)
             if (c.field == "header") o["headerName"] = c.headerName.trim() else o.remove("headerName")
             o
         }
@@ -273,15 +294,18 @@ object RuleModel {
                     if (a.keepCopy) o["keepCopy"] = true else o.remove("keepCopy")
                 }
                 "reject", "add_label" -> {
-                    o["value"] = a.value
+                    // A label is one flag: written without the spaces around it (the core refuses any inside).
+                    o["value"] = if (a.type == "add_label") a.value.trim() else a.value
                     o.remove("mailboxId")
                     o.remove("keepCopy")
                 }
-                else -> {
+                "mark_read", "star", "discard", "keep" -> {
                     o.remove("value")
                     o.remove("mailboxId")
                     o.remove("keepCopy")
                 }
+                // An action this editor does not know keeps everything it had.
+                else -> {}
             }
             o
         }
@@ -294,6 +318,11 @@ object RuleModel {
 
     private fun periodOut(out: MutableMap<String, Any?>, key: String, on: Boolean, local: String, orig: String?, zone: ZoneId) {
         val text = local.trim()
+        // A boundary this editor cannot read (and so could not show) is kept as it was.
+        if (on && text.isEmpty() && orig != null && toLocalText(orig, zone) == null) {
+            out[key] = orig
+            return
+        }
         if (!on || text.isEmpty()) {
             out.remove(key)
             return

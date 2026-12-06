@@ -380,8 +380,7 @@ pub fn generate(meta: &Metadata, external: &str, opts: &Options) -> String {
     let mut requires = bulwark_requires(meta, opts.include_vacation, extensions);
     requires.extend(opts.external_requires.iter().cloned());
     if !requires.is_empty() {
-        lines
-            .push(format!("require [{}];", requires.iter().map(|r| format!("\"{r}\"")).collect::<Vec<_>>().join(", ")));
+        lines.push(format!("require [{}];", requires.iter().map(|r| quoted(r)).collect::<Vec<_>>().join(", ")));
     }
 
     if opts.include_vacation {

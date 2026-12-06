@@ -86,6 +86,9 @@ pub struct View {
     /// The old script is the one the server runs.
     pub old_active: bool,
     pub vacation_forward: bool,
+    /// The script runs and includes the away message: switching the filters off stops the away
+    /// message too.
+    pub off_stops_vacation: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -128,13 +131,37 @@ impl Inspect {
     }
 }
 
-/// The script the filters live in: the one that runs, else the first; never the away
-/// message's, and not the old one.
-fn choose(scripts: &[SieveScript]) -> Option<&SieveScript> {
-    let ours = |s: &&SieveScript| {
-        !s.name.eq_ignore_ascii_case(VACATION_SCRIPT_NAME) && !s.name.eq_ignore_ascii_case(OLD_SCRIPT)
-    };
-    scripts.iter().filter(ours).find(|s| s.is_active).or_else(|| scripts.iter().find(|s| ours(s)))
+/// How many scripts that do not run are looked into for a metadata comment.
+const LOOK_INTO: usize = 5;
+
+/// The script the filters live in: the one that runs; else one that does not run, with a
+/// metadata comment (`text_of` gives a script's text), else named `filters`, else the first; never
+/// the away message's, and not the old one.
+async fn choose<'a, F, Fut>(scripts: &'a [SieveScript], text_of: F) -> Result<Option<(&'a SieveScript, Option<String>)>>
+where
+    F: Fn(&'a SieveScript) -> Fut,
+    Fut: std::future::Future<Output = Result<String>>,
+{
+    let ours: Vec<&SieveScript> = scripts
+        .iter()
+        .filter(|s| !s.name.eq_ignore_ascii_case(VACATION_SCRIPT_NAME) && !s.name.eq_ignore_ascii_case(OLD_SCRIPT))
+        .collect();
+    if let Some(active) = ours.iter().find(|s| s.is_active) {
+        return Ok(Some((active, None)));
+    }
+    let named = |s: &&&SieveScript| s.name.eq_ignore_ascii_case(NEW_SCRIPT);
+    let mut ordered: Vec<&SieveScript> = ours.iter().filter(named).copied().collect();
+    ordered.extend(ours.iter().filter(|s| !named(s)).copied());
+    if ordered.len() > 1 {
+        for script in ordered.iter().take(LOOK_INTO) {
+            // A script that cannot be read now is passed over, not a failure of the whole read.
+            let Ok(text) = text_of(script).await else { continue };
+            if text.contains(super::model::METADATA_BEGIN) {
+                return Ok(Some((script, Some(text))));
+            }
+        }
+    }
+    Ok(ordered.first().map(|s| (*s, None)))
 }
 
 async fn inspect(conn: &Connection) -> Result<Inspect> {
@@ -143,10 +170,17 @@ async fn inspect(conn: &Connection) -> Result<Inspect> {
     }
     let list = conn.sieve_scripts().await?;
     let limits = conn.sieve_limits().await?;
-    let chosen = choose(&list.scripts).cloned();
+    let picked = choose(&list.scripts, |s| conn.sieve_text(s)).await?;
+    let (chosen, known_text) = match picked {
+        Some((s, t)) => (Some(s.clone()), t),
+        None => (None, None),
+    };
     let (text, reading) = match &chosen {
         Some(script) => {
-            let text = conn.sieve_text(script).await?;
+            let text = match known_text {
+                Some(t) => t,
+                None => conn.sieve_text(script).await?,
+            };
             let reading = read(&text, &limits.extensions);
             (text, reading)
         }
@@ -201,6 +235,14 @@ async fn view(conn: &Connection, ins: &Inspect) -> Result<View> {
         (None, Some((o, _))) if migration_pending => o.is_active,
         _ => false,
     };
+    // Switching off stops an away message: the server's, run through the include, or one written
+    // into this script by another client. Stalwart reports its away message off while another
+    // script runs (the include is what runs it), so the include itself is the sign it is on.
+    let inline_away = ins.parsed().is_some_and(|p| {
+        p.meta.vacation.as_ref().is_some_and(|v| v.get("isEnabled").is_some_and(J::truthy))
+            || p.meta.vacation_forward.as_ref().is_some_and(|f| f.enabled)
+    });
+    let off_stops_vacation = active && ins.chosen.is_some() && (inline_away || vacation_included);
     let caps = Caps {
         regex: ins.has("regex"),
         body: ins.has("body"),
@@ -230,6 +272,7 @@ async fn view(conn: &Connection, ins: &Inspect) -> Result<View> {
         migration_pending,
         old_active: ins.old.as_ref().is_some_and(|(o, _)| o.is_active),
         vacation_forward: forward.is_some_and(|f| f.enabled),
+        off_stops_vacation,
     })
 }
 
@@ -294,12 +337,9 @@ fn activate_after(ins: &Inspect) -> bool {
     ins.chosen.as_ref().is_none_or(|c| c.is_active)
 }
 
-async fn save_with(conn: &Connection, ins: &Inspect, rules: Vec<Rule>, activate: bool) -> Result<Loaded> {
-    let (mut meta, external, ext_requires) = match ins.parsed() {
-        Some(p) => (p.meta.clone(), p.external.clone(), p.external_requires.clone()),
-        None if ins.locked() => return Err(Error::invalid(LOCKED)),
-        None => (Metadata::default(), String::new(), Vec::new()),
-    };
+/// `meta` with `rules` in it, after every check that needs no server write; `ext_requires` are the
+/// external section's tokens.
+fn prepared(ins: &Inspect, mut meta: Metadata, rules: Vec<Rule>, ext_requires: &[String]) -> Result<Metadata> {
     let mut rules = rules;
     // A rule keeps the keys of its own that this app does not know.
     for rule in &mut rules {
@@ -337,13 +377,34 @@ async fn save_with(conn: &Connection, ins: &Inspect, rules: Vec<Rule>, activate:
             )));
         }
     }
-    let text = generate(
-        &meta,
-        &external,
-        &Options { external_requires: &ext_requires, include_vacation: include, extensions: &ins.extensions },
-    );
-    put(conn, ins, &text, activate).await?;
+    Ok(meta)
+}
+
+async fn write_meta(
+    conn: &Connection,
+    ins: &Inspect,
+    meta: &Metadata,
+    external: &str,
+    ext_requires: &[String],
+    activate: bool,
+) -> Result<Loaded> {
+    let opts = Options {
+        external_requires: ext_requires,
+        include_vacation: meta.include_vacation,
+        extensions: &ins.extensions,
+    };
+    put(conn, ins, &generate(meta, external, &opts), activate).await?;
     read_back(conn).await
+}
+
+async fn save_with(conn: &Connection, ins: &Inspect, rules: Vec<Rule>, activate: bool) -> Result<Loaded> {
+    let (meta, external, ext_requires) = match ins.parsed() {
+        Some(p) => (p.meta.clone(), p.external.clone(), p.external_requires.clone()),
+        None if ins.locked() => return Err(Error::invalid(LOCKED)),
+        None => (Metadata::default(), String::new(), Vec::new()),
+    };
+    let meta = prepared(ins, meta, rules, &ext_requires)?;
+    write_meta(conn, ins, &meta, &external, &ext_requires, activate).await
 }
 
 /// Writes `rules` as the filters. A script the app cannot read as rules is never replaced.
@@ -418,16 +479,16 @@ pub async fn reset_to_visual(conn: &Connection, base: Option<&str>) -> Result<Lo
     if !ins.locked() {
         return Err(Error::invalid("The filters can be read as rules; there is nothing to start over."));
     }
-    let include = ins.has("include") && ins.vacation_active;
-    let meta = Metadata { include_vacation: include, ..Metadata::default() };
-    let text = generate(
-        &meta,
-        "",
-        &Options { external_requires: &[], include_vacation: include, extensions: &ins.extensions },
-    );
-    let activate = activate_after(&ins);
-    put(conn, &ins, &text, activate).await?;
-    read_back(conn).await
+    // The rules (and unknown keys) of a metadata comment that can still be read are kept, through
+    // the same checks as a save; the away parts and everything else go. Rules that fail the checks
+    // are not kept.
+    let kept = super::read::metadata_of(&ins.text);
+    let base = Metadata { extra: kept.as_ref().map(|m| m.extra.clone()).unwrap_or_default(), ..Metadata::default() };
+    let meta = match kept.map(|m| prepared(&ins, base.clone(), m.rules, &[])) {
+        Some(Ok(meta)) => meta,
+        _ => prepared(&ins, base, Vec::new(), &[])?,
+    };
+    write_meta(conn, &ins, &meta, "", &[], activate_after(&ins)).await
 }
 
 /// Deletes the old `kweb-filters` script once the rules live in the new one.
@@ -435,13 +496,42 @@ pub async fn migrate_old(conn: &Connection, base: Option<&str>) -> Result<Loaded
     let ins = inspect(conn).await?;
     check_state(base, &ins.list.state)?;
     let (old, _) = ins.old.as_ref().ok_or_else(|| Error::invalid("There is no earlier filter script to remove."))?;
-    if ins.chosen.is_none() || ins.locked() {
+    let Some(chosen) = ins.chosen.as_ref().filter(|_| !ins.locked()) else {
         return Err(Error::invalid("Save the filters first; the earlier script is removed after that."));
+    };
+    let new_ids: HashSet<&str> =
+        ins.parsed().map(|p| p.meta.rules.iter().map(|r| r.id.as_str()).collect()).unwrap_or_default();
+    let (old_has_rules, old_ids) = match ins.old.as_ref().map(|(_, text)| crate::filters::read(text)) {
+        Some(crate::filters::Reading::Rules(entries)) => {
+            (!entries.is_empty(), entries.iter().map(|e| e.rule.id.clone()).collect::<Vec<_>>())
+        }
+        Some(crate::filters::Reading::Edited) => (true, Vec::new()),
+        None => (false, Vec::new()),
+    };
+    if new_ids.is_empty() && old_has_rules {
+        return Err(Error::invalid(
+            "The new filters have no rules and the earlier script has some: save them into the new filters first.",
+        ));
+    }
+    // Removing the running script puts the new one in its place: only when it holds the old rules.
+    let moved = old_has_rules && !old_ids.is_empty() && old_ids.iter().all(|id| new_ids.contains(id.as_str()));
+    if old.is_active && !chosen.is_active && !moved {
+        return Err(Error::invalid(
+            "The earlier script is the one that runs, and the new filters do not hold its rules. Move the old \
+             rules into the new filters, or switch the new filters on, first.",
+        ));
     }
     let mut state = ins.list.state.clone();
     if old.is_active {
-        conn.sieve_activate(None, &state).await?;
-        state = conn.sieve_scripts().await?.state;
+        // The filters go on running: the new script takes the old one's place.
+        conn.sieve_activate(Some(&chosen.id), &state).await?;
+        let list = conn.sieve_scripts().await?;
+        let ok = list.scripts.iter().any(|s| s.id == chosen.id && s.is_active)
+            && list.scripts.iter().any(|s| s.id == old.id && !s.is_active);
+        if !ok {
+            return Err(Error::invalid("The filters changed elsewhere; read them again."));
+        }
+        state = list.state;
     }
     conn.sieve_destroy(&old.id, &state).await?;
     read_back(conn).await

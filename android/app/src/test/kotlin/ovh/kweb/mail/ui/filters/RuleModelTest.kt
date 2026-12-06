@@ -34,11 +34,13 @@ internal fun coreState(
     migrationPending: Boolean = false,
     oldScriptPresent: Boolean = false,
     externalBlocks: List<ExternalBlock> = emptyList(),
+    offStopsVacation: Boolean = false,
 ) = FiltersState(
     supported = supported, scriptName = scriptName, active = active, opaque = opaque, foreign = foreign, rawText = rawText,
     rulesJson = rulesJson, externalBlocks = externalBlocks, capabilities = capabilities, vacationIncluded = false,
     vacationConflict = vacationConflict, displaced = false, differs = false, oldScriptPresent = oldScriptPresent,
     oldRulesJson = "[]", migrationPending = migrationPending, oldActive = false, vacationForward = false,
+    offStopsVacation = offStopsVacation,
 )
 
 internal fun box(id: String, name: String, parent: String? = null, role: String? = null, order: UInt = 0u) =
@@ -126,6 +128,44 @@ class RuleModelTest {
         assertEquals(mapOf("type" to "forward", "value" to "a@b.org", "keepCopy" to true), actions[0])
         assertEquals(mapOf("type" to "discard"), actions[1])
         assertEquals(mapOf("type" to "reject", "value" to "no"), actions[2])
+    }
+
+    @Test fun anUneditedValueIsWrittenBackAsItWas() {
+        val json = RULE.replace("\"value\":\"boss@x.org\"", "\"value\":\" Hello, world \"")
+        val r = rule(json)
+        val cond = { d: RuleDraft -> Json.obj(Json.arr(RuleModel.toMap(d, utc)["conditions"])!![0])!! }
+        assertEquals(" Hello, world ", cond(r.copy(name = "Other"))["value"])
+        val edited = r.copy(conditions = listOf(r.conditions[0].copy(value = "a, b")))
+        assertEquals(listOf("a", "b"), cond(edited)["value"])
+    }
+
+    @Test fun onlyTheEditedRuleIsWrittenIntoTheCoresList() {
+        val other = """{"id":"r2","name":"X","enabled":true,"matchType":"all","conditions":[{"field":"subject","comparator":"is","value":"a, b"}],"actions":[{"type":"move","value":"W"}],"stopProcessing":false}"""
+        val noId = """{"name":"no id","conditions":[]}"""
+        val list = "[$other,$noId,7,$RULE]"
+        val out = RuleModel.spliceRule(list, rule().copy(name = "Chief"), utc)
+        val items = Json.arr(Json.parse(out))!!
+        assertEquals(4, items.size)
+        assertEquals(Json.parse(other), items[0])
+        assertEquals(Json.parse(noId), items[1])
+        assertEquals("Chief", Json.obj(items[3])!!["name"])
+        val added = Json.arr(Json.parse(RuleModel.spliceRule(list, RuleModel.newRule().copy(name = "N"), utc)))!!
+        assertEquals(5, added.size)
+    }
+
+    @Test fun anUnreadablePeriodAndAnUnknownActionAreKept() {
+        val json = RULE.replace(""""actions":[{"type":"move","value":"Work","mailboxId":"w"}],"stopProcessing":false""",
+            """"actions":[{"type":"snooze","value":"2d","mailboxId":"q","keepCopy":true}],"stopProcessing":false,"activeFrom":"tomorrow"""")
+        val out = RuleModel.toMap(rule(json).copy(name = "Renamed"), utc)
+        assertEquals("tomorrow", out["activeFrom"])
+        assertEquals(mapOf("type" to "snooze", "value" to "2d", "mailboxId" to "q", "keepCopy" to true), Json.obj(Json.arr(out["actions"])!![0]))
+    }
+
+    @Test fun onlyLabelsKeptAsKeywordsAreOffered() {
+        val labels = listOf(uniffi.kweb_core.Label("\$label:Team", "Team"), uniffi.kweb_core.Label("work", "Work"), uniffi.kweb_core.Label("\$label:", "x"))
+        assertEquals(listOf("Team"), RuleModel.labelChoices(labels))
+        val labelled = rule().copy(actions = listOf(ActDraft("add_label", " Team ")))
+        assertEquals("Team", Json.obj(Json.arr(RuleModel.toMap(labelled, utc)["actions"])!![0])!!["value"])
     }
 
     @Test fun aGoodRulePassesAndEachFaultIsNamed() {

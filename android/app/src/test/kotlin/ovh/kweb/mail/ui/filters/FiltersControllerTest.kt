@@ -330,4 +330,43 @@ class FiltersControllerTest {
         assertNull(c.state.value.editor)
         assertTrue(backend.calls.none { it.startsWith("seed") })
     }
+
+    @Test fun rulesThatCannotBeReadAreAFailureNotAnEmptyList() {
+        backend.current = coreState("[{oops")
+        c.start(null)
+        waitFor("failed") { c.state.value.phase == FiltersPhase.FAILED }
+        c.addRule()
+        assertNull(c.state.value.editor)
+    }
+
+    @Test fun switchingOnWithTheOldRulesPendingAsksAboutMoving() {
+        backend.current = coreState("[$A]", active = false, scriptName = "", migrationPending = true, oldScriptPresent = true)
+        ready()
+        c.setEnabled(true)
+        assertEquals(FiltersDialog.Migrate(1), c.state.value.dialog)
+        assertTrue(backend.calls.none { it == "save" })
+    }
+
+    @Test fun switchingOffFiltersThatRunTheAwayMessageAsksFirst() {
+        backend.current = coreState("[$A]", offStopsVacation = true)
+        ready()
+        c.setEnabled(false)
+        assertEquals(FiltersDialog.SwitchOff, c.state.value.dialog)
+        assertTrue(backend.calls.none { it.startsWith("enabled") })
+        c.confirmSwitchOff()
+        idle()
+        assertEquals("enabled:false", backend.calls.last())
+    }
+
+    @Test fun savingOneRuleLeavesTheOthersAsTheCoreGaveThem() {
+        val commas = B.replace("\"value\":\"hi\"", "\"value\":\"Hello, world\"")
+        backend.current = coreState("[$A,$commas]")
+        ready()
+        c.openRule("a")
+        c.edit { it.copy(stop = true) }
+        c.saveEditor()
+        idle()
+        val saved = Json.arr(Json.parse(backend.current.rulesJson))!!
+        assertEquals(Json.parse(commas), saved[1])
+    }
 }

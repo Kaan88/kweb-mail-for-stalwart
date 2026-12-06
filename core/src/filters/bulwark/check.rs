@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use super::{
-    generate::{is_valid_sieve_header_name, js_trim},
+    generate::{is_valid_sieve_header_name, js_trim, EXTERNAL_HEADER},
     model::{is_valid_email, s, values_of, Rule},
     period::utc_parts,
 };
@@ -41,6 +41,10 @@ fn comparators(field: &str) -> &'static [&'static str] {
         "attachment" => &["has_any", "has_type"],
         _ => &[],
     }
+}
+
+fn has_line_break(v: &str) -> bool {
+    v.contains(['\n', '\r', '\u{2028}', '\u{2029}'])
 }
 
 fn is_size(v: &str) -> bool {
@@ -102,6 +106,9 @@ pub fn check_rules(rules: &[Rule], extensions: &[String]) -> Result<(), String> 
                 continue;
             }
             let values = values_of(c);
+            if values.iter().any(|v| has_line_break(v)) {
+                return Err(format!("{who} has a condition value with a line break in it."));
+            }
             if values.iter().all(|v| js_trim(v).is_empty()) {
                 return Err(format!("{who} has a condition without a value."));
             }
@@ -110,8 +117,25 @@ pub fn check_rules(rules: &[Rule], extensions: &[String]) -> Result<(), String> 
             }
         }
         for a in &rule.actions {
-            let value = js_trim(s(a, "value").unwrap_or(""));
-            match s(a, "type").unwrap_or("") {
+            let raw = s(a, "value").unwrap_or("");
+            let value = js_trim(raw);
+            let kind = s(a, "type").unwrap_or("");
+            if kind == "reject" {
+                // A line of its own like the external header would be taken for it on reading.
+                if raw.contains(['\r', '\u{2028}', '\u{2029}']) {
+                    return Err(format!("{who} has a rejection text with a line break other than a new line."));
+                }
+                if raw.lines().any(|l| l.trim() == EXTERNAL_HEADER) {
+                    return Err(format!("{who} has a rejection text with a line this app keeps for itself."));
+                }
+            } else if has_line_break(raw) || s(a, "mailboxId").is_some_and(has_line_break) {
+                return Err(format!("{who} has an action value with a line break in it."));
+            }
+            // addflag splits its argument on spaces: one label must stay one flag.
+            if kind == "add_label" && raw.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                return Err(format!("{who} has a label with a space or a control character in it."));
+            }
+            match kind {
                 "move" | "copy" if value.is_empty() => return Err(format!("{who} has no folder to put mail in.")),
                 "forward" if !is_valid_email(value) => {
                     return Err(format!("{who} forwards to \"{value}\", which is not an address."))
@@ -163,5 +187,23 @@ mod tests {
         let regex = OK.replace("contains", "regex");
         assert!(check_rules(&[rule(&regex)], &["fileinto".to_string()]).unwrap_err().contains("regular expression"));
         assert!(check_rules(&[rule(OK), rule(OK)], &[]).unwrap_err().contains("own"));
+    }
+
+    #[test]
+    fn labels_stay_one_flag_and_values_stay_one_line() {
+        let label = |v: &str| OK.replace("\"move\",\"value\":\"A\"", &format!("\"add_label\",\"value\":\"{v}\""));
+        assert!(check_rules(&[rule(&label("work"))], &[]).is_ok());
+        for bad in ["a b", "a\\tb", "a\\u0001b", " work "] {
+            assert!(check_rules(&[rule(&label(bad))], &[]).unwrap_err().contains("label"), "{bad}");
+        }
+        let broken = OK.replace("\"value\":\"a\"", "\"value\":\"a\\nb\"");
+        assert!(check_rules(&[rule(&broken)], &[]).unwrap_err().contains("line break"));
+        let moved = OK.replace("\"value\":\"A\"", "\"value\":\"A\\nB\"");
+        assert!(check_rules(&[rule(&moved)], &[]).unwrap_err().contains("line break"));
+        let reject = |t: &str| OK.replace("\"move\",\"value\":\"A\"", &format!("\"reject\",\"value\":\"{t}\""));
+        assert!(check_rules(&[rule(&reject("No.\\nThanks."))], &[]).is_ok());
+        assert!(check_rules(&[rule(&reject("No.\\r\\nThanks."))], &[]).unwrap_err().contains("line break"));
+        let header = reject(&format!("No.\\n{}\\nx", EXTERNAL_HEADER));
+        assert!(check_rules(&[rule(&header)], &[]).unwrap_err().contains("keeps for itself"));
     }
 }
