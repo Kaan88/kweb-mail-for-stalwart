@@ -22,7 +22,7 @@ use super::{
     recur,
 };
 use crate::{
-    model::{Calendar, EventDetail, EventInput, Frequency, Occurrence, Participant, RepeatRule},
+    model::{Calendar, DeleteRole, EventDetail, EventInput, Frequency, Occurrence, Participant, RepeatRule},
     Error, Result,
 };
 
@@ -309,6 +309,24 @@ fn my_status_in(event: &Value, patch: Option<&Value>, me: &[String]) -> Option<S
 fn my_participant_id(event: &Value, me: &[String]) -> Option<String> {
     let mut found = event["participants"].as_object().into_iter().flatten();
     found.find(|(_, p)| address_of(p).is_some_and(|a| me.contains(&a.to_lowercase()))).map(|(id, _)| id.clone())
+}
+
+/// How the user stands to an event as far as deleting it goes.
+pub fn delete_role(event: &Value, me: &[String]) -> DeleteRole {
+    let Some(mine) = my_participant_id(event, me) else { return DeleteRole::Alone };
+    let people = event["participants"].as_object().map_or(0, Map::len);
+    if people <= 1 {
+        DeleteRole::Alone
+    } else if event["participants"][&mine]["roles"]["owner"] == true {
+        DeleteRole::Organiser
+    } else {
+        DeleteRole::Guest
+    }
+}
+
+/// The user organises the event and others are invited: deleting it should tell them.
+pub fn organises_with_guests(event: &Value, me: &[String]) -> bool {
+    delete_role(event, me) == DeleteRole::Organiser
 }
 
 /// What the app can show and edit of an event, with whether the rest is left alone.
@@ -866,6 +884,30 @@ pub fn respond_patch(existing: &Value, me: &[String], status: &str) -> Result<Va
         return Err(Error::invalid("You organise this event: there is nobody to answer."));
     }
     Ok(json!({ format!("participants/{id}/participationStatus"): status }))
+}
+
+/// The patch that moves a task to the due time `due` (a local date-time). A task that also has a start keeps its span:
+/// the start moves by as much as the due time. A repeating task is not moved this way.
+pub fn move_due_patch(existing: &Value, due: &str) -> Result<Value> {
+    if !is_task(existing) {
+        return Err(Error::invalid("Only a task has a due time."));
+    }
+    if !rules_of(existing).is_empty() {
+        return Err(Error::invalid("A repeating task is changed in its editor."));
+    }
+    let new = parse_local(due)
+        .ok_or_else(|| Error::invalid("A due time is a local date and time such as 2026-11-12T17:00:00."))?;
+    let key = task_time_key(existing);
+    let mut patch = Map::new();
+    patch.insert(key.into(), json!(due));
+    let old = text(existing, key).and_then(parse_local);
+    if let (Some(old), Some(start)) = (old, existing["start"].as_str().filter(|_| key == "due")) {
+        let moved = parse_local(start).and_then(|at| at.checked_add_signed(new - old)).map(format_local);
+        if let Some(moved) = moved {
+            patch.insert("start".into(), json!(moved));
+        }
+    }
+    Ok(Value::Object(patch))
 }
 
 /// The patch that marks a task done or not done.

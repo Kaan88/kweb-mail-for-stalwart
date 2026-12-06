@@ -1,7 +1,7 @@
 package ovh.kweb.mail.ui.calendar
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -26,6 +26,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -50,6 +51,9 @@ fun TasksBody(
     zone: ZoneId,
     onOpen: (Occurrence) -> Unit,
     onToggle: (Occurrence, Boolean) -> Unit,
+    selection: Set<String> = emptySet(),
+    readOnly: Set<String> = emptySet(),
+    onSelect: (Occurrence) -> Unit = {},
     onRefresh: () -> Unit,
     modifier: Modifier = Modifier,
     top: (LazyListScope.() -> Unit)? = null,
@@ -88,8 +92,10 @@ fun TasksBody(
                             due = TaskRules.dueText(entry, today, zone, locale, todayWord),
                             late = TaskRules.isLate(section.bucket),
                             shape = Groups.shape(index, section.items.size),
-                            onOpen = { onOpen(entry) },
-                            onToggle = { onToggle(entry, it) },
+                            onOpen = { if (selection.isNotEmpty()) onSelect(entry) else onOpen(entry) },
+                            onToggle = if (selection.isNotEmpty()) null else { done -> onToggle(entry, done) },
+                            onLongClick = if (CalendarSelectionRules.selectable(entry, readOnly)) ({ onSelect(entry) }) else null,
+                            selected = CalendarSelectionRules.key(entry) in selection,
                             modifier = Modifier.padding(bottom = 2.dp),
                         )
                     }
@@ -125,15 +131,33 @@ private fun TaskRow(
     late: Boolean,
     shape: Shape,
     onOpen: () -> Unit,
-    onToggle: (Boolean) -> Unit,
+    onToggle: ((Boolean) -> Unit)?,
+    onLongClick: (() -> Unit)?,
+    selected: Boolean,
     modifier: Modifier = Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
+    val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     Row(
-        modifier.fillMaxWidth().clip(shape).background(colors.surfaceContainerLow).clickable(onClick = onOpen).padding(start = 6.dp, end = 16.dp, top = 4.dp, bottom = 4.dp),
+        modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(if (selected) colors.secondaryContainer else colors.surfaceContainerLow)
+            .combinedClickable(
+                onClick = onOpen,
+                onLongClick = onLongClick?.let { act ->
+                    {
+                        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                        act()
+                    }
+                },
+                onLongClickLabel = if (onLongClick != null) stringResource(R.string.selection_select) else null,
+            )
+            .semantics { this.selected = selected }
+            .padding(start = 6.dp, end = 16.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        TaskBox(done = entry.isDone, color = colors.onSurfaceVariant, checkColor = colors.surfaceContainerLow, onToggle = { onToggle(!entry.isDone) })
+        TaskBox(done = entry.isDone, color = colors.onSurfaceVariant, checkColor = colors.surfaceContainerLow, onToggle = onToggle?.let { toggle -> { toggle(!entry.isDone) } })
         Text(
             entry.title.ifBlank { stringResource(R.string.cal_untitled) },
             modifier = Modifier.weight(1f).padding(end = 8.dp),

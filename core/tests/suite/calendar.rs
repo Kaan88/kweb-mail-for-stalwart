@@ -10,7 +10,7 @@ use std::sync::Arc;
 use crate::support::{MockServer, USERNAME};
 use kweb_core::{
     ffi::Core,
-    model::{Agenda, EventInput, Frequency, RepeatRule},
+    model::{Agenda, DeleteRole, EventDeletion, EventInput, Frequency, RepeatRule},
     secrets::MemorySecrets,
     Error,
 };
@@ -605,6 +605,134 @@ fn deleting_an_event_that_is_already_gone_is_done_and_changing_it_is_not() {
     assert!(matches!(rig.core.save_event(Some(id.clone()), input()), Err(Error::Invalid { .. })));
     assert!(matches!(rig.core.respond_to_event(id.clone(), "accepted".into()), Err(Error::Invalid { .. })));
     assert!(matches!(rig.core.set_task_done(id, true), Err(Error::Invalid { .. })));
+}
+
+#[test]
+fn deleting_tells_the_guests_only_of_an_event_the_user_organises() {
+    let rig = Rig::new();
+    let mut mine = invitation();
+    mine["participants"]["m"]["roles"] = json!({"attendee": true, "owner": true});
+    mine["participants"]["o"]["roles"] = json!({"attendee": true});
+    let organised = rig.server.add_event(mine);
+    let invited = rig.server.add_event(invitation());
+    rig.core.delete_event(invited.clone(), None).unwrap();
+    assert!(rig.server.scheduled_events().is_empty(), "an invitee's delete tells nobody");
+    rig.core.delete_event(organised.clone(), None).unwrap();
+    assert_eq!(rig.server.scheduled_events(), vec![organised]);
+    assert!(rig.server.event(&invited).is_none());
+}
+
+#[test]
+fn several_entries_are_deleted_at_once_and_put_back() {
+    let rig = Rig::new();
+    let plain = rig.server.add_event(timed());
+    let series = rig.server.add_event(daily());
+    let mut mine = invitation();
+    mine["participants"]["m"]["roles"] = json!({"attendee": true, "owner": true});
+    mine["participants"]["o"]["roles"] = json!({"attendee": true});
+    let mine = rig.server.add_event(mine);
+    let items = vec![
+        EventDeletion { event_id: plain.clone(), recurrence_id: None, notify_guests: false },
+        EventDeletion {
+            event_id: series.clone(),
+            recurrence_id: Some("2026-11-18T08:00:00".into()),
+            notify_guests: false,
+        },
+        EventDeletion { event_id: mine.clone(), recurrence_id: None, notify_guests: true },
+        EventDeletion { event_id: "gone".into(), recurrence_id: None, notify_guests: false },
+    ];
+    let done = rig.core.delete_events(items).unwrap();
+    assert_eq!((done.deleted, done.not_done), (4, 0), "one already gone counts as done");
+    assert_eq!(done.undo.len(), 2, "what guests were told about is not kept");
+    assert!(rig.server.event(&plain).is_none() && rig.server.event(&mine).is_none());
+    assert_eq!(rig.server.scheduled_events(), std::slice::from_ref(&mine));
+
+    assert_eq!(rig.core.restore_events(done.undo).unwrap(), 0);
+    let back = rig.server.event(&series).unwrap();
+    assert!(back.get("recurrenceOverrides").is_none_or(|o| o.is_null()), "the occurrence is back: {back}");
+    // The event is made again, with the same uid, under a new id.
+    assert_eq!(rig.server.events().iter().filter(|e| e["uid"] == format!("uid-{plain}")).count(), 1);
+}
+
+#[test]
+fn notifying_is_the_cores_own_decision() {
+    let rig = Rig::new();
+    // The caller asks for guests to be told, but the user is only a guest: nobody is told.
+    let invited = rig.server.add_event(invitation());
+    let done = rig
+        .core
+        .delete_events(vec![EventDeletion { event_id: invited.clone(), recurrence_id: None, notify_guests: true }])
+        .unwrap();
+    assert_eq!((done.deleted, done.undo.len()), (1, 1));
+    assert!(rig.server.scheduled_events().is_empty());
+    let roles = rig.core.delete_roles(vec![invited.clone(), "gone".into()]).unwrap();
+    assert_eq!(roles.iter().map(|r| r.role).collect::<Vec<_>>(), vec![DeleteRole::Alone, DeleteRole::Alone]);
+}
+
+#[test]
+fn an_invitation_and_an_edited_occurrence_come_back_whole() {
+    let rig = Rig::new();
+    let invited = rig.server.add_event(invitation());
+    assert_eq!(rig.core.delete_roles(vec![invited.clone()]).unwrap()[0].role, DeleteRole::Guest);
+    let mut changed = daily();
+    changed["recurrenceOverrides"] = json!({"2026-11-18T08:00:00": {"title": "Moved talk"}});
+    let series = rig.server.add_event(changed);
+    let done = rig
+        .core
+        .delete_events(vec![
+            EventDeletion { event_id: invited.clone(), recurrence_id: None, notify_guests: false },
+            EventDeletion {
+                event_id: series.clone(),
+                recurrence_id: Some("2026-11-18T08:00:00".into()),
+                notify_guests: false,
+            },
+        ])
+        .unwrap();
+    assert_eq!(done.undo.len(), 2);
+    assert_eq!(
+        rig.server.event(&series).unwrap()["recurrenceOverrides"]["2026-11-18T08:00:00"],
+        json!({"excluded": true})
+    );
+    assert_eq!(rig.core.restore_events(done.undo).unwrap(), 0);
+    // The override it had is back, not just removed.
+    assert_eq!(
+        rig.server.event(&series).unwrap()["recurrenceOverrides"],
+        json!({"2026-11-18T08:00:00": {"title": "Moved talk"}})
+    );
+    // The invitation is made again with its participants and reply address.
+    let again = rig.server.events().into_iter().find(|e| e["title"] == "Invite").unwrap();
+    assert_eq!(again["uid"], format!("uid-{invited}"));
+    assert_eq!(again["replyTo"], json!({"imip": "mailto:boss@example.test"}));
+    assert_eq!(again["participants"]["m"]["participationStatus"], "needs-action");
+}
+
+#[test]
+fn moving_the_due_time_of_a_task_moves_its_start_too() {
+    let rig = Rig::new();
+    let id = rig.server.add_event(json!({"@type": "Task", "title": "Span", "start": "2026-11-18T09:00:00",
+        "due": "2026-11-18T17:00:00", "timeZone": ZONE}));
+    rig.core.move_task_due(id.clone(), "2026-11-20T17:00:00".into()).unwrap();
+    let stored = rig.server.event(&id).unwrap();
+    assert_eq!(
+        (stored["due"].as_str(), stored["start"].as_str()),
+        (Some("2026-11-20T17:00:00"), Some("2026-11-20T09:00:00"))
+    );
+}
+
+#[test]
+fn a_failing_entry_stops_the_batch_and_keeps_what_was_done() {
+    let rig = Rig::new();
+    let a = rig.server.add_event(timed());
+    let b = rig.server.add_event(timed());
+    let c = rig.server.add_event(timed());
+    rig.server.refuse_event(&b);
+    let items = [&a, &b, &c]
+        .map(|id| EventDeletion { event_id: id.clone(), recurrence_id: None, notify_guests: false })
+        .to_vec();
+    let done = rig.core.delete_events(items).unwrap();
+    assert_eq!((done.deleted, done.not_done, done.undo.len()), (1, 2, 1));
+    assert_eq!(done.deleted_ids, vec![a.clone()]);
+    assert!(rig.server.event(&a).is_none() && rig.server.event(&b).is_some() && rig.server.event(&c).is_some());
 }
 
 // ---- invitations and tasks ---------------------------------------------------------------

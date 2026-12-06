@@ -63,12 +63,12 @@ use crate::{
     model::{
         Account, AccountFeatures, AccountSecurity, Action, Address, AddressBook, Agenda, AiModelList, AiPreview,
         AiSettings, AiTask, Attachment, AwayMessage, Calendar, ConnectionStatus, Contact, ContactDetail, ContactList,
-        ContactRow, Draft, DraftKind, EventDetail, EventInput, FileEntry, FileListing, FileSpace, FilterRule, Filters,
-        Identity, IdentityDetail, Label, ListFilter, Mailbox, MaskedAddress, MaskedAddresses, MessageBody,
-        MessageHeader, MessageLabels, NewSecret, Notice, PendingSend, Person, PublicLink, PublicLinkLimits, Quota,
-        RefusedRecipient, Reminder, ScheduledSend, SearchFilter, SearchResult, Share, ShareKind, ShareLevel,
-        SharedAccount, SharedAction, SharedMailbox, SharedMessage, SharedMessages, Snippet, ThreadRow, TwoStepSetup,
-        Unsubscribe,
+        ContactRow, DeletedEvents, Draft, DraftKind, EventDeletion, EventDetail, EventInput, EventRole, FileEntry,
+        FileListing, FileSpace, FilterRule, Filters, Identity, IdentityDetail, Label, ListFilter, Mailbox,
+        MaskedAddress, MaskedAddresses, MessageBody, MessageHeader, MessageLabels, NewSecret, Notice, PendingSend,
+        Person, PublicLink, PublicLinkLimits, Quota, RefusedRecipient, Reminder, ScheduledSend, SearchFilter,
+        SearchResult, Share, ShareKind, ShareLevel, SharedAccount, SharedAction, SharedMailbox, SharedMessage,
+        SharedMessages, Snippet, ThreadRow, TwoStepSetup, Unsubscribe,
     },
     notify::{self, OnScreen, Plan},
     push::{self, Deps, Listener, Timing},
@@ -1407,13 +1407,40 @@ impl Core {
     }
 
     /// Deletes an event or task: the whole series, or with `recurrence_id` (the `recurrence_id`
-    /// of the [`Occurrence`]) that one occurrence only (network). Nobody is told: an invitation
-    /// declined with [`Core::respond_to_event`] is.
+    /// of the [`Occurrence`]) that one occurrence only (network). When the user organises the event and has guests,
+    /// the server sends them a cancellation; otherwise nobody is told (an invitation declined with
+    /// [`Core::respond_to_event`] is).
     pub fn delete_event(&self, event_id: String, recurrence_id: Option<String>) -> Result<()> {
         let account_id = self.account_id()?;
         let (id, recurrence) = (&event_id, recurrence_id.as_deref());
         self.with_connection(|conn| async move { conn.delete_event(id, recurrence).await })?;
         self.store.agenda_forget_event(&account_id, &event_id)
+    }
+
+    /// Deletes several entries at once, each on its own; one that fails does not stop the rest
+    /// (network). Entries without `notify_guests` come back as `undo` snapshots for [`Core::restore_events`].
+    pub fn delete_events(&self, items: Vec<EventDeletion>) -> Result<DeletedEvents> {
+        let account_id = self.account_id()?;
+        let items = &items;
+        let done = self.with_connection(|conn| async move { conn.delete_events_keeping(items).await })?;
+        for id in &done.deleted_ids {
+            self.store.agenda_forget_event(&account_id, id)?;
+        }
+        Ok(done)
+    }
+
+    /// Who is on each of these events, for the question before they are deleted (network). One the server could not
+    /// be asked about is `Unknown`; one already gone is `Alone`. The answer is the one `delete_events` acts on.
+    pub fn delete_roles(&self, event_ids: Vec<String>) -> Result<Vec<EventRole>> {
+        let ids = &event_ids;
+        self.with_connection(|conn| async move { conn.delete_roles(ids).await })
+    }
+
+    /// Puts back what [`Core::delete_events`] kept (network): an event is made again with the same `uid`, an
+    /// occurrence is let back into its series. Returns how many could not be put back.
+    pub fn restore_events(&self, undo: Vec<String>) -> Result<u32> {
+        let undo = &undo;
+        self.with_connection(|conn| async move { conn.restore_events(undo).await })
     }
 
     /// Answers an invitation: `status` is "accepted", "tentative" or "declined". The server
@@ -1423,6 +1450,15 @@ impl Core {
         let account_id = self.account_id()?;
         let (id, status) = (&event_id, &status);
         self.with_connection(|conn| async move { conn.respond_to_event(id, status).await })?;
+        self.store.agenda_forget_event(&account_id, &event_id)
+    }
+
+    /// Moves a task to the due time `due` (a local date-time in the task's own zone), keeping the span to its start when
+    /// it has one (network). An event or a repeating task is `Error::Invalid`; nothing else of the task changes.
+    pub fn move_task_due(&self, event_id: String, due: String) -> Result<()> {
+        let account_id = self.account_id()?;
+        let (id, due) = (&event_id, &due);
+        self.with_connection(|conn| async move { conn.move_task_due(id, due).await })?;
         self.store.agenda_forget_event(&account_id, &event_id)
     }
 

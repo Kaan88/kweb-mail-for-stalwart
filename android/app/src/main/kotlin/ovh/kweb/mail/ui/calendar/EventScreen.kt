@@ -83,6 +83,8 @@ fun EventScreen(eventId: String, recurrenceId: String?, onBack: () -> Unit, onEd
     val state by vm.state.collectAsStateWithLifecycle()
     val detail = state.detail
     var asking by remember { mutableStateOf(false) }
+    val role by vm.deleteRole.collectAsStateWithLifecycle()
+    LaunchedEffect(asking) { if (asking) vm.loadDeleteRole() }
 
     LaunchedEffect(vm) { vm.load() }
     LaunchedEffect(vm) { vm.left.collect { onBack() } }
@@ -139,6 +141,8 @@ fun EventScreen(eventId: String, recurrenceId: String?, onBack: () -> Unit, onEd
         DeleteDialog(
             ask = EventRules.deleteAsk(detail.input.repeat != null || detail.hasComplexRepeat, recurrenceId),
             isTask = detail.input.isTask,
+            guestsTold = role?.let { it == uniffi.kweb_core.DeleteRole.ORGANISER }
+                ?: (detail.participants.any { it.isMe && it.isOrganizer } && detail.participants.any { !it.isMe }),
             onDelete = { scope ->
                 asking = false
                 vm.delete(scope)
@@ -149,13 +153,16 @@ fun EventScreen(eventId: String, recurrenceId: String?, onBack: () -> Unit, onEd
 }
 
 @Composable
-internal fun DeleteDialog(ask: EventRules.DeleteAsk, isTask: Boolean, onDelete: (DeleteScope) -> Unit, onDismiss: () -> Unit) {
+private fun guestsLine(told: Boolean): String = if (told) " " + stringResource(R.string.cal_delete_guests_told) else ""
+
+@Composable
+internal fun DeleteDialog(ask: EventRules.DeleteAsk, isTask: Boolean, guestsTold: Boolean = false, onDelete: (DeleteScope) -> Unit, onDismiss: () -> Unit) {
     val title = stringResource(if (isTask) R.string.cal_delete_task_title else R.string.cal_delete_title)
     when (ask) {
         EventRules.DeleteAsk.ONE_OR_ALL -> AlertDialog(
             onDismissRequest = onDismiss,
             title = { Text(title) },
-            text = { Text(stringResource(R.string.cal_delete_repeating_text)) },
+            text = { Text(stringResource(R.string.cal_delete_repeating_text) + guestsLine(guestsTold)) },
             confirmButton = {
                 Column(horizontalAlignment = Alignment.End) {
                     TextButton(onClick = { onDelete(DeleteScope.THIS_ONE) }) { Text(stringResource(R.string.cal_delete_this_one)) }
@@ -167,8 +174,11 @@ internal fun DeleteDialog(ask: EventRules.DeleteAsk, isTask: Boolean, onDelete: 
         else -> AlertDialog(
             onDismissRequest = onDismiss,
             title = { Text(title) },
-            text = if (ask == EventRules.DeleteAsk.WHOLE_SERIES) {
-                { Text(stringResource(R.string.cal_delete_series_text)) }
+            text = if (ask == EventRules.DeleteAsk.WHOLE_SERIES || guestsTold) {
+                {
+                    val series = if (ask == EventRules.DeleteAsk.WHOLE_SERIES) stringResource(R.string.cal_delete_series_text) else ""
+                    Text((series + guestsLine(guestsTold)).trim())
+                }
             } else {
                 null
             },

@@ -431,6 +431,9 @@ impl Calendar {
             if self.refuse.contains(id) {
                 not_destroyed.insert(id.to_string(), forbidden());
             } else if self.remove(id) {
+                if args["sendSchedulingMessages"] == true {
+                    self.scheduled.push(id.to_string());
+                }
                 destroyed.push(id.to_string());
             } else {
                 not_destroyed.insert(id.to_string(), json!({ "type": "notFound" }));
