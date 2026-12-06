@@ -1,6 +1,7 @@
 //! What a suggestion of the chat is and does. The loop only builds one ([`propose`]); it is
 //! applied ([`apply`]) and taken back ([`undo`]) through a [`Writer`], which only `ai_apply` and
-//! `ai_undo` hold, called by the host when the user taps. Nothing here sends or deletes.
+//! `ai_undo` hold, called by the host when the user taps. Nothing here sends; deleting is only
+//! `tasks::DeleteTask`, done by its own tap.
 //!
 //! No network code, no `Store` and no `Core` in this file.
 //!
@@ -14,7 +15,7 @@ use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime};
 use serde_json::Value;
 
 use super::{
-    abilities, prompts,
+    abilities, prompts, tasks,
     tools::{
         bool_arg, check_id, id_arg, int_arg, optional_id, text_arg, zone_of, Env, Look, Reader, ACTIONS_OFF,
         MESSAGES_PER_CHANGE, NO_FOLDER, NO_MESSAGE,
@@ -56,6 +57,23 @@ pub trait Writer {
     fn create_folder(&self, name: &str, parent_id: Option<&str>) -> Result<String>;
     /// Deletes a folder the assistant made; refused while it holds mail or folders.
     fn remove_new_folder(&self, id: &str) -> Result<()>;
+    /// Marks a task of the user's own calendar done or not done.
+    fn set_task_done(&self, id: &str, done: bool) -> Result<()>;
+    /// Moves a task's due time from `from` to `to` (start, all day), only while it is still `from`.
+    /// `field` names the property to write (`due` or `start`); None lets the server's object
+    /// decide. Returns the property written.
+    fn change_task_due(&self, id: &str, from: (&str, bool), to: (&str, bool), field: Option<&str>) -> Result<String>;
+    /// Reads the task, lets `check` refuse it, and destroys it only while nothing changed since
+    /// that read. Returns the task as the server had it (JSON), to make it again with. When the
+    /// answer to the destroy is lost, the task is read again: gone counts as deleted; when that
+    /// read fails too, the error comes with the copy, since the task may be gone.
+    fn delete_task(
+        &self,
+        id: &str,
+        check: &dyn Fn(&crate::jmap::TaskFacts) -> Result<()>,
+    ) -> std::result::Result<String, (Error, Option<String>)>;
+    /// Makes an entry again from the server's JSON of it (its uid kept); returns the new id.
+    fn recreate(&self, raw: &str) -> Result<String>;
 }
 
 /// How an applied change is taken back.
@@ -86,6 +104,21 @@ pub enum Undo {
     NewFolder {
         id: String,
     },
+    TaskDone {
+        id: String,
+        done: bool,
+    },
+    TaskDue {
+        id: String,
+        from: (String, bool),
+        to: (String, bool),
+        /// The property the change wrote, so that the Undo writes the same one.
+        field: String,
+    },
+    /// A deleted task made again from the server's JSON of it (a new id, the same uid).
+    Recreate {
+        raw: String,
+    },
 }
 
 /// More messages than this in one change and its card warns ([`AiRisk::Confirm`]).
@@ -96,7 +129,7 @@ const LOCATION_CHARS: usize = 500;
 const DESCRIPTION_CHARS: usize = 4_000;
 /// The longest entry, in minutes (31 days).
 const MOST_MINUTES: u64 = 44_640;
-const LOCAL_FORMAT: &str = "%Y-%m-%dT%H:%M:%S";
+pub(super) const LOCAL_FORMAT: &str = "%Y-%m-%dT%H:%M:%S";
 
 const NO_IDS: &str = "name at least one message in 'message_ids'";
 const NOT_A_LIST: &str = "the argument 'message_ids' must be a list of message ids";
@@ -151,6 +184,9 @@ pub fn propose(reader: &dyn Reader, env: &Env<'_>, kind: AiToolKind, args: &serd
         | AiToolKind::EndAway
         | AiToolKind::CreateLabel
         | AiToolKind::CreateFolder => return abilities::propose(&look, env, kind, args),
+        AiToolKind::MarkTask | AiToolKind::ChangeTaskDue | AiToolKind::DeleteTask => {
+            return tasks::propose(&look, env, kind, args)
+        }
         _ => return refuse(NOT_A_CHANGE),
     }
     let ids = ids_arg(args)?;
@@ -276,7 +312,7 @@ fn calendar_for<'a>(calendars: &'a [Calendar], id: Option<&str>) -> Result<&'a C
 }
 
 /// `2026-11-12T10:00:00`, `2026-11-12T10:00` or the bare date; the flag says it was only a date.
-fn parse_start(text: &str) -> Option<(NaiveDateTime, bool)> {
+pub(super) fn parse_start(text: &str) -> Option<(NaiveDateTime, bool)> {
     let at = match text.len() {
         19 => (NaiveDateTime::parse_from_str(text, LOCAL_FORMAT).ok()?, false),
         16 => (NaiveDateTime::parse_from_str(text, "%Y-%m-%dT%H:%M").ok()?, false),
@@ -402,6 +438,9 @@ pub fn risk(change: &AiChange) -> AiRisk {
     if abilities::is_own(change) {
         return abilities::risk(change);
     }
+    if tasks::is_own(change) {
+        return tasks::risk(change);
+    }
     if messages_of(change).len() > CONFIRM_ABOVE {
         AiRisk::Confirm
     } else {
@@ -417,9 +456,10 @@ pub fn risk(change: &AiChange) -> AiRisk {
 /// A new calendar entry is named too (owner), a new task included (`add_task` makes the same
 /// `AddEvent` with `is_task`): it is made in the user's own calendar, has no
 /// participants (so saving mails no invitation: `EventInput` has no way to name any), does not
-/// repeat, and its Undo deletes it again. Changing or deleting an existing entry, an entry with
-/// guests and anything in a shared calendar are not changes of the chat at all, so they cannot be
-/// automatic; a new kind asks until it is named here.
+/// repeat, and its Undo deletes it again. Anything in a shared calendar is not a change of the
+/// chat at all. Marking a task, a new due time and deleting a task (`tasks`) are changes of the
+/// chat that always ask (owner, 2026-12-06: task titles can come from invitations); a new kind
+/// asks until it is named here.
 ///
 /// A filter rule, the away message, a new label and a new folder (`abilities`) are never named
 /// (owner, 2026-12-06): they change what happens to mail still to come, or what others receive.
@@ -486,6 +526,9 @@ pub fn apply(reader: &dyn Reader, writer: &dyn Writer, change: &AiChange) -> App
     };
     if abilities::is_own(change) {
         return abilities::apply(&Look(reader), writer, change);
+    }
+    if tasks::is_own(change) {
+        return tasks::apply(&Look(reader), writer, change);
     }
     // The inverse is complete before anything is done.
     match plan(&Look(reader), change) {
@@ -600,7 +643,18 @@ pub fn undo(writer: &dyn Writer, undo: &Undo) -> Result<()> {
         Undo::Away { before, set } => abilities::undo_away(writer, before, set),
         Undo::NewLabel { id } => writer.remove_new_label(id),
         Undo::NewFolder { id } => writer.remove_new_folder(id),
+        Undo::TaskDone { id, done } => writer.set_task_done(id, *done),
+        Undo::TaskDue { id, from, to, field } => {
+            writer.change_task_due(id, (&from.0, from.1), (&to.0, to.1), Some(field)).map(|_| ())
+        }
+        Undo::Recreate { raw } => writer.recreate(raw).map(|_| ()),
     }
+}
+
+/// Whether an Undo that failed may be tried again: one write that did not go through left
+/// nothing half done (a new entry still there, a task not yet set back or made again).
+pub fn may_retry(undo: &Undo) -> bool {
+    matches!(undo, Undo::Event { .. } | Undo::TaskDone { .. } | Undo::TaskDue { .. } | Undo::Recreate { .. })
 }
 
 #[cfg(test)]

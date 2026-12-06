@@ -116,6 +116,8 @@ class ChatRulesTest {
         override fun awayWarning() = "Sent to everyone"
 
         override fun ruleWarning() = "Wide rule"
+        override fun noDue() = "No due date"
+        override fun deleteTaskWarning() = "Deletes the task"
     }
 
     private fun settings(enabled: Boolean = true, consented: Boolean = true, allowChat: Boolean = true, chatConsented: Boolean = true) = AiSettings(
@@ -414,6 +416,33 @@ class ChatRulesTest {
         // A card that is gone (a new chat began) changes nothing.
         assertNull(ChatRules.card(next, "p3"))
         assertEquals(next, ChatRules.withCard(next, "p3", CardState.Declined))
+    }
+
+    @Test fun taskCardsShowTheTaskItsDueTimeAndADeleteWarning() {
+        val zone = java.time.ZoneId.of("UTC")
+        val due = AiChange.TaskDue("t1", "Pay rent", "2026-11-18T17:00:00", false, "2026-11-25T00:00:00", true, "Asia/Tokyo")
+        assertEquals(ChangeKind.TASK_DUE, ChatRules.kind(due))
+        assertTrue(ChatRules.isSetting(due))
+        val lines = ChatRules.detailLines(due, Words, Locale.UK, zone)
+        assertEquals(DetailLine(DetailField.NAME, "Pay rent"), lines[0])
+        assertEquals(DetailField.DUE, lines[1].field)
+        assertTrue(lines[1].value.contains("25") && !lines[1].value.contains(":"))
+        assertEquals(DetailField.BEFORE, lines[2].field)
+        assertTrue(lines[2].value.contains("17:00") && lines[2].value.contains("Asia/Tokyo"))
+        val none = AiChange.TaskDone("t1", "Pay rent", "", false, null, true)
+        assertEquals(ChangeKind.TASK_DONE, ChatRules.kind(none))
+        assertEquals("No due date", ChatRules.detailLines(none, Words, Locale.UK, zone)[1].value)
+        val delete = AiChange.DeleteTask("t1", "Pay rent", "", false, null, false, "Personal")
+        assertEquals(DetailLine(DetailField.IN, "Personal"), ChatRules.detailLines(delete, Words, Locale.UK, zone)[2])
+        assertEquals("Deletes the task", ChatRules.warning(AiProposal("p", AiRisk.CONFIRM, delete), Words))
+        assertNull(ChatRules.warning(AiProposal("p", AiRisk.CHANGE, none), Words))
+        // As the core keeps them: a refusal closes a task card; a delete whose answer was lost keeps Undo and a retry.
+        val closed = ChatRules.applyFailed(delete, CoreException.Invalid("the task changed since it was suggested")) as CardState.Failed
+        assertFalse(closed.canUndo || closed.canRetry)
+        val unknown = ChatRules.applyFailed(delete, CoreException.Temporary("offline")) as CardState.Failed
+        assertTrue(unknown.canUndo && unknown.canRetry)
+        val due2 = ChatRules.applyFailed(none, CoreException.Temporary("offline")) as CardState.Failed
+        assertTrue(due2.canRetry && !due2.canUndo)
     }
 
     @Test fun titlesAndPlurals() {

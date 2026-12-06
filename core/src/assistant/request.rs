@@ -383,62 +383,20 @@ fn pack(mails: &[MailInput], thread: bool, budget: usize, body_max: usize) -> Pa
             is_cut = true;
             break;
         }
-        let (text, pasted) = if thread { strip_quoted(&mail.text) } else { (mail.text.clone(), false) };
+        // In a thread the older messages are there themselves: the quote at the end goes.
+        let text = match thread {
+            true => strip_trailing_quote(&mail.text).unwrap_or_else(|| mail.text.clone()),
+            false => mail.text.clone(),
+        };
         let room = left.saturating_sub(frame_len).min(body_max);
         let (body, body_cut) = prompts::escape_cut(&text, room);
         let block = frame(&body);
         left = left.saturating_sub(chars(&block));
-        is_cut |= c1 | c2 | c3 | body_cut | pasted | mail.text_cut;
+        is_cut |= c1 | c2 | c3 | body_cut | mail.text_cut;
         blocks.push(block);
     }
     blocks.reverse();
     Packed { blocks, is_cut }
-}
-
-/// A body without the older mail quoted in it: the lines that start with `>` and the "On …
-/// wrote:" line that introduces them. An "-----Original Message-----" line followed by a
-/// From:/Sent:/To:/Subject: block starts a pasted copy of the older mail, which is dropped to the
-/// end; the same line before ordinary prose is only dropped itself. Unquoted text is never lost
-/// otherwise, so a reply written below or between quotes is kept. The flag says that unquoted
-/// text was dropped (a pasted copy), which the caller reports as cut. A body that is nothing but
-/// quotation is returned whole.
-pub fn strip_quoted(text: &str) -> (String, bool) {
-    let lines: Vec<&str> = text.lines().collect();
-    let (mut kept, mut dropped, mut i) = (Vec::new(), false, 0);
-    while i < lines.len() {
-        if let Some(n) = attribution_lines(&lines, i) {
-            i += n;
-        } else if lines[i].trim().eq_ignore_ascii_case("-----Original Message-----") {
-            if starts_header_block(&lines[i + 1..]) {
-                dropped = lines[i + 1..].iter().any(|l| !l.trim().is_empty() && !is_quoted(l));
-                break;
-            }
-            i += 1;
-        } else {
-            if !is_quoted(lines[i]) {
-                kept.push(lines[i]);
-            }
-            i += 1;
-        }
-    }
-    let mut out = String::new();
-    let mut blank = false;
-    for line in kept {
-        if line.trim().is_empty() {
-            blank = !out.is_empty();
-            continue;
-        }
-        if std::mem::take(&mut blank) {
-            out.push('\n');
-        }
-        out.push_str(line.trim_end());
-        out.push('\n');
-    }
-    if out.is_empty() {
-        (text.trim().to_string(), false)
-    } else {
-        (out.trim_end().to_string(), dropped)
-    }
 }
 
 /// A body without the block of quoted older mail at its end: the `>` lines after the last
@@ -483,14 +441,6 @@ fn attribution_lines(lines: &[&str], i: usize) -> Option<usize> {
     } else {
         lines.get(i + 1).is_some_and(|next| wrote(next)).then_some(2)
     }
-}
-
-/// The next non-blank line is a mail header, as in a pasted "original message".
-fn starts_header_block(rest: &[&str]) -> bool {
-    rest.iter().find(|l| !l.trim().is_empty()).is_some_and(|l| {
-        let l = l.trim().to_ascii_lowercase();
-        ["from:", "sent:", "to:", "subject:", "date:"].iter().any(|h| l.starts_with(h))
-    })
 }
 
 #[cfg(test)]
@@ -644,7 +594,7 @@ mod tests {
     fn quoted_older_mail_is_dropped_from_a_thread_but_not_from_a_single_message() {
         let text =
             "Sounds good.\n\nOn Mon, 3 Nov 2026 at 09:00, Maria <m@example.test> wrote:\n> the old words\n> more";
-        assert_eq!(strip_quoted(text), ("Sounds good.".to_string(), false));
+        assert_eq!(strip_trailing_quote(text).as_deref(), Some("Sounds good."));
         let p = build(&thread(), vec![mail(1, text)], 0).unwrap();
         assert!(!p.user.contains("old words") && !p.user.contains("wrote"));
         let single = build(&summary(), vec![mail(1, text)], 0).unwrap();
@@ -652,36 +602,17 @@ mod tests {
     }
 
     #[test]
-    fn strip_quoted_handles_the_usual_shapes() {
-        let plain = |t: &str| strip_quoted(t).0;
-        assert_eq!(plain("Hi\n> quoted\n  > also\nBye"), "Hi\nBye");
-        assert_eq!(plain("A\n\n\n\nB"), "A\n\nB");
-        assert_eq!(plain("Yes.\nOn Mon, 3 Nov 2026 at 09:00, Maria Example\n<m@example.test> wrote:\n> x"), "Yes.");
-        // Nothing but quotation: keep it, the message has no other words.
-        assert_eq!(plain("> only\n> quoted"), "> only\n> quoted");
-        assert_eq!(plain("On the other hand, wrote: nothing"), "On the other hand, wrote: nothing");
-    }
-
-    #[test]
-    fn a_reply_below_or_between_the_quotes_is_kept() {
-        // Bottom-posted: the answer comes after the quoted lines.
-        let bottom = "Hi,\n\nOn Mon, 3 Nov 2026, Maria wrote:\n> Can you pay by Friday?\n\nNo, I cancel the order.";
-        assert_eq!(strip_quoted(bottom), ("Hi,\n\nNo, I cancel the order.".to_string(), false));
-        // Inline: the unquoted lines between the quotes stay.
-        let inline = "On Mon, Maria wrote:\n> Can you pay by Friday?\nNo.\n> And the bank details?\nUnchanged.";
-        assert_eq!(strip_quoted(inline), ("No.\nUnchanged.".to_string(), false));
-    }
-
-    #[test]
-    fn an_original_message_line_drops_the_tail_only_before_a_header_block() {
-        let pasted = "Yes.\n-----Original Message-----\nFrom: x\nSent: Monday\n\nThe older words.";
-        assert_eq!(strip_quoted(pasted), ("Yes.".to_string(), true), "text was dropped and is reported");
-        assert_eq!(strip_quoted("Yes.\n-----Original Message-----\nFrom: x"), ("Yes.".to_string(), true));
-        // A line that only looks like it, in front of ordinary prose: the prose stays.
-        let fake = "Fine.\n-----Original Message-----\nPlease use the new bank details: 123.";
-        assert_eq!(strip_quoted(fake), ("Fine.\nPlease use the new bank details: 123.".to_string(), false));
-        let p = build(&thread(), vec![mail(1, pasted)], 0).unwrap();
-        assert!(p.is_cut && !p.user.contains("older words"));
+    fn a_thread_keeps_inline_replies_and_pasted_copies() {
+        // Bottom-posted, inline and pasted mail keep every line: only a quote at the end goes.
+        for text in [
+            "Hi,\n\nOn Mon, 3 Nov 2026, Maria wrote:\n> Can you pay by Friday?\n\nNo, I cancel the order.",
+            "On Mon, Maria wrote:\n> Can you pay by Friday?\nNo.\n> And the bank details?\nUnchanged.",
+            "Yes.\n-----Original Message-----\nFrom: x\nSent: Monday\n\nThe older words.",
+        ] {
+            let p = build(&thread(), vec![mail(1, text)], 0).unwrap();
+            let last = text.lines().last().unwrap();
+            assert!(p.user.contains(last) && !p.is_cut, "{text}");
+        }
         assert!(!build(&thread(), vec![mail(1, "Sounds good.\n> quoted")], 0).unwrap().is_cut);
     }
 

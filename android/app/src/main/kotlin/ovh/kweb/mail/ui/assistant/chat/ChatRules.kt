@@ -339,7 +339,13 @@ object ChatRules {
         val refused = error is CoreException.Invalid
         // An event, a filter, the away message, a label or a folder is one write: when it failed nothing was done.
         val single = change is AiChange.AddEvent || isSetting(change)
-        return CardState.Failed(message(error, R.string.chat_apply_failed), canUndo = !refused && !single, canRetry = !refused && single)
+        // A delete whose answer was lost may have happened: the core keeps the task's copy, so Undo stays offered.
+        val maybeDone = change is AiChange.DeleteTask && !refused
+        return CardState.Failed(
+            message(error, R.string.chat_apply_failed),
+            canUndo = !refused && (!single || maybeDone),
+            canRetry = !refused && single,
+        )
     }
 
     /** "Undo": only where something was done that can be taken back. */
@@ -367,6 +373,7 @@ object ChatRules {
     enum class ChangeKind {
         ARCHIVE, MOVE, MARK_READ, MARK_UNREAD, STAR, UNSTAR, TAG, UNTAG, ADD_EVENT, ADD_TASK,
         ADD_FILTER, CHANGE_FILTER, FILTER_ON, FILTER_OFF, SET_AWAY, END_AWAY, NEW_LABEL, NEW_FOLDER,
+        TASK_DONE, TASK_UNDONE, TASK_DUE, DELETE_TASK,
     }
 
     fun kind(change: AiChange): ChangeKind = when (change) {
@@ -383,12 +390,16 @@ object ChatRules {
         is AiChange.EndAway -> ChangeKind.END_AWAY
         is AiChange.CreateLabel -> ChangeKind.NEW_LABEL
         is AiChange.CreateFolder -> ChangeKind.NEW_FOLDER
+        is AiChange.TaskDone -> if (change.done) ChangeKind.TASK_DONE else ChangeKind.TASK_UNDONE
+        is AiChange.TaskDue -> ChangeKind.TASK_DUE
+        is AiChange.DeleteTask -> ChangeKind.DELETE_TASK
     }
 
     /** A change of the filters, the away message, or a new label or folder: shown as fields, never automatic. */
     fun isSetting(change: AiChange): Boolean = when (change) {
         is AiChange.AddFilter, is AiChange.ChangeFilter, is AiChange.ToggleFilter, is AiChange.SetAway, is AiChange.EndAway,
-        is AiChange.CreateLabel, is AiChange.CreateFolder -> true
+        is AiChange.CreateLabel, is AiChange.CreateFolder, is AiChange.TaskDone, is AiChange.TaskDue,
+        is AiChange.DeleteTask -> true
         else -> false
     }
 
@@ -411,6 +422,9 @@ object ChatRules {
         is AiChange.ToggleFilter -> rule(change.ruleJson)?.name.orEmpty()
         is AiChange.CreateLabel -> change.name
         is AiChange.CreateFolder -> change.name
+        is AiChange.TaskDone -> change.title
+        is AiChange.TaskDue -> change.title
+        is AiChange.DeleteTask -> change.title
         else -> ""
     }
 
@@ -423,7 +437,7 @@ object ChatRules {
 
     // ---- the fields of a filter, away or new label or folder card ----
 
-    enum class DetailField { NAME, STATE, MATCH, CONDITION, ACTION, STOP, SPAM, PERIOD, BEFORE, SUBJECT, TEXT, FROM, UNTIL, IN }
+    enum class DetailField { NAME, STATE, MATCH, CONDITION, ACTION, STOP, SPAM, PERIOD, BEFORE, SUBJECT, TEXT, FROM, UNTIL, IN, DUE }
 
     data class DetailLine(val field: DetailField, val value: String)
 
@@ -453,6 +467,20 @@ object ChatRules {
                 add(DetailLine(DetailField.NAME, change.name))
                 add(DetailLine(DetailField.IN, change.parentName.ifBlank { words.topLevel() }))
             }
+            is AiChange.TaskDone -> {
+                add(DetailLine(DetailField.NAME, change.title))
+                add(DetailLine(DetailField.DUE, due(change.due, change.allDay, words, locale, change.zone)))
+            }
+            is AiChange.TaskDue -> {
+                add(DetailLine(DetailField.NAME, change.title))
+                add(DetailLine(DetailField.DUE, due(change.due, change.allDay, words, locale, change.zone)))
+                add(DetailLine(DetailField.BEFORE, due(change.before, change.beforeAllDay, words, locale, change.zone)))
+            }
+            is AiChange.DeleteTask -> {
+                add(DetailLine(DetailField.NAME, change.title))
+                add(DetailLine(DetailField.DUE, due(change.due, change.allDay, words, locale, change.zone)))
+                add(DetailLine(DetailField.IN, change.calendarName))
+            }
             else -> {}
         }
     }
@@ -469,6 +497,25 @@ object ChatRules {
         if (rule.periodOn) add(DetailLine(DetailField.PERIOD, listOf(rule.from, rule.until).filter { it.isNotBlank() }.joinToString(" – ")))
     }
 
+    /**
+     * A task's due time as the core gives it (local, `2026-11-18T17:00:00`), a date only when [allDay]; none: "No due
+     * date". [zone] is the task's own time zone when it is not the phone's: it is named after a time of day.
+     */
+    fun due(start: String, allDay: Boolean, words: ChatWords, locale: Locale, zone: String? = null): String {
+        if (start.isBlank()) return words.noDue()
+        val at = try {
+            java.time.LocalDateTime.parse(start)
+        } catch (_: java.time.format.DateTimeParseException) {
+            return start
+        }
+        return if (allDay) {
+            DateTimeFormatter.ofLocalizedDate(FormatStyle.FULL).withLocale(locale).format(at.toLocalDate())
+        } else {
+            val time = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.FULL, FormatStyle.SHORT).withLocale(locale).format(at)
+            if (zone.isNullOrBlank()) time else words.inZone(time, zone)
+        }
+    }
+
     private fun moment(at: Long, locale: Locale, zone: java.time.ZoneId): String =
         DateTimeFormatter.ofLocalizedDateTime(FormatStyle.FULL, FormatStyle.SHORT).withLocale(locale)
             .format(java.time.Instant.ofEpochSecond(at).atZone(zone))
@@ -483,6 +530,7 @@ object ChatRules {
     /** The warning line of a change the core classed as Confirm (many messages at once); none otherwise. */
     fun warning(proposal: AiProposal, words: ChatWords): String? = when {
         proposal.risk != AiRisk.CONFIRM -> null
+        proposal.change is AiChange.DeleteTask -> words.deleteTaskWarning()
         proposal.change is AiChange.SetAway -> words.awayWarning()
         isSetting(proposal.change) -> words.ruleWarning()
         else -> words.warning(messages(proposal.change).size)
@@ -570,7 +618,8 @@ object ChatRules {
         AiToolKind.DRAFT_REPLY -> StepKind.DRAFT
         AiToolKind.ARCHIVE, AiToolKind.MOVE, AiToolKind.MARK, AiToolKind.TAG, AiToolKind.ADD_EVENT, AiToolKind.ADD_TASK,
         AiToolKind.ADD_FILTER, AiToolKind.CHANGE_FILTER, AiToolKind.TOGGLE_FILTER, AiToolKind.SET_AWAY, AiToolKind.END_AWAY,
-        AiToolKind.CREATE_LABEL, AiToolKind.CREATE_FOLDER -> StepKind.SUGGEST
+        AiToolKind.CREATE_LABEL, AiToolKind.CREATE_FOLDER, AiToolKind.MARK_TASK, AiToolKind.CHANGE_TASK_DUE,
+        AiToolKind.DELETE_TASK -> StepKind.SUGGEST
         AiToolKind.LIST_FILTERS -> StepKind.FILTERS
         AiToolKind.READ_AWAY -> StepKind.AWAY
         else -> StepKind.OTHER

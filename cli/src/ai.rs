@@ -666,6 +666,9 @@ fn tool_name(kind: AiToolKind) -> &'static str {
         AiToolKind::AddEvent => "suggest a calendar entry",
         AiToolKind::ListTasks => "list open tasks",
         AiToolKind::FindFreeTime => "find free time",
+        AiToolKind::MarkTask => "suggest marking a task",
+        AiToolKind::ChangeTaskDue => "suggest a new due date",
+        AiToolKind::DeleteTask => "suggest deleting a task",
         AiToolKind::AddTask => "suggest a task",
         AiToolKind::ListFilters => "list filter rules",
         AiToolKind::ReadAway => "read the away message",
@@ -800,9 +803,26 @@ pub fn proposal_text(n: usize, proposal: &AiProposal) -> String {
             Some(id) => (format!("create the folder \"{}\" in {}", line(name), named(parent_name, id)), None),
             None => (format!("create the folder \"{}\" at the top level", line(name)), None),
         },
+        AiChange::TaskDone { event_id, title, done, .. } => {
+            (format!("mark the task {} {}", named(title, event_id), if *done { "done" } else { "not done" }), None)
+        }
+        AiChange::TaskDue { event_id, title, before, due, .. } => (
+            format!(
+                "move the task {} from {} to {}",
+                named(title, event_id),
+                if before.is_empty() { "no due date" } else { before.as_str() },
+                if due.is_empty() { "no due date" } else { due.as_str() }
+            ),
+            None,
+        ),
+        AiChange::DeleteTask { event_id, title, calendar_name, .. } => {
+            (format!("DELETE the task {} from the calendar \"{}\"", named(title, event_id), line(calendar_name)), None)
+        }
     };
     let mut out = format!("Suggestion {n}: {title}");
-    if proposal.risk == AiRisk::Confirm {
+    if matches!(proposal.change, AiChange::DeleteTask { .. }) {
+        out.push_str("\n  Careful: this deletes the task. Only done when you say yes to this one suggestion.");
+    } else if proposal.risk == AiRisk::Confirm {
         out.push_str("\n  Careful: this changes many messages at once.");
     }
     if let Some(messages) = messages {

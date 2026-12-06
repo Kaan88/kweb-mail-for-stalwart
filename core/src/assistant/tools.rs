@@ -107,7 +107,7 @@ const SUGGESTED: &str = "Suggested to the user as a card; nothing was changed. I
 const LEFT_OUT: &str = "[Part of this message was left out to fit.]";
 
 /// The closed list: every tool there is, by the name the model uses.
-const TOOLS: [(&str, AiToolKind); 27] = [
+const TOOLS: [(&str, AiToolKind); 30] = [
     ("search_mail", AiToolKind::SearchMail),
     ("list_messages", AiToolKind::ListMessages),
     ("read_message", AiToolKind::ReadMessage),
@@ -135,6 +135,9 @@ const TOOLS: [(&str, AiToolKind); 27] = [
     ("end_away_message", AiToolKind::EndAway),
     ("create_label", AiToolKind::CreateLabel),
     ("create_folder", AiToolKind::CreateFolder),
+    ("mark_task", AiToolKind::MarkTask),
+    ("change_task_due", AiToolKind::ChangeTaskDue),
+    ("delete_task", AiToolKind::DeleteTask),
 ];
 
 /// The tools offered: read and ui always, change tools only with AskFirst.
@@ -187,7 +190,10 @@ pub fn risk_of(kind: AiToolKind) -> AiRisk {
         | AiToolKind::SetAway
         | AiToolKind::EndAway
         | AiToolKind::CreateLabel
-        | AiToolKind::CreateFolder => AiRisk::Change,
+        | AiToolKind::CreateFolder
+        | AiToolKind::MarkTask
+        | AiToolKind::ChangeTaskDue
+        | AiToolKind::DeleteTask => AiRisk::Change,
     }
 }
 
@@ -295,6 +301,18 @@ fn description(kind: AiToolKind) -> &'static str {
             "Suggests a new mail folder, at the top level or inside a folder from list_folders. The user sees \
              a card and decides. Nothing is moved into it."
         }
+        AiToolKind::MarkTask => {
+            "Suggests marking one task (by its id from list_tasks) done or not done. The user sees a card and \
+             decides. Repeating tasks cannot be changed."
+        }
+        AiToolKind::ChangeTaskDue => {
+            "Suggests a new due date or time for one task (by its id from list_tasks), or none. Only the due \
+             time changes. The user sees a card and decides. Repeating tasks cannot be changed."
+        }
+        AiToolKind::DeleteTask => {
+            "Suggests deleting one task (by its id from list_tasks). The user sees a card that says the task \
+             is deleted, and it is done only if the user taps it. Repeating tasks cannot be deleted."
+        }
     }
 }
 
@@ -360,6 +378,21 @@ fn schema(kind: AiToolKind) -> Value {
             &["text"],
         ),
         AiToolKind::CreateLabel => (json!({ "name": text("The name of the new label.") }), &["name"]),
+        AiToolKind::MarkTask => (
+            json!({
+                "task_id": text("The id of the task, from list_tasks."),
+                "done": flag("true: mark it done. false: mark it not done."),
+            }),
+            &["task_id", "done"],
+        ),
+        AiToolKind::ChangeTaskDue => (
+            json!({
+                "task_id": text("The id of the task, from list_tasks."),
+                "due": text("The new due time: a local date such as 2026-11-12 or a date and time such as 2026-11-12T10:00:00. Empty for no due date."),
+            }),
+            &["task_id", "due"],
+        ),
+        AiToolKind::DeleteTask => (json!({ "task_id": text("The id of the task, from list_tasks.") }), &["task_id"]),
         AiToolKind::CreateFolder => (
             json!({
                 "name": text("The name of the new folder."),
@@ -544,6 +577,7 @@ fn detail_of(kind: AiToolKind, args: &Value) -> String {
             text("name")
         }
         AiToolKind::ToggleFilter => text("rule_id"),
+        AiToolKind::MarkTask | AiToolKind::ChangeTaskDue | AiToolKind::DeleteTask => text("task_id"),
         AiToolKind::SetAway => text("subject"),
         AiToolKind::ListEvents | AiToolKind::FindFreeTime => match (text("from"), text("to")) {
             (from, to) if to.is_empty() || to == from => from,
@@ -623,7 +657,10 @@ fn act(look: &Look<'_>, env: &Env<'_>, kind: AiToolKind, args: &Value) -> Result
         | AiToolKind::SetAway
         | AiToolKind::EndAway
         | AiToolKind::CreateLabel
-        | AiToolKind::CreateFolder => {
+        | AiToolKind::CreateFolder
+        | AiToolKind::MarkTask
+        | AiToolKind::ChangeTaskDue
+        | AiToolKind::DeleteTask => {
             if env.actions != AiActionMode::AskFirst {
                 return Err(Error::invalid(ACTIONS_OFF));
             }
@@ -680,7 +717,7 @@ impl Look<'_> {
     fn agenda(&self, from: i64, to: i64, zone: &str) -> Result<Agenda> {
         fixed(self.0.agenda(from, to, zone), "the calendar could not be read")
     }
-    fn event(&self, id: &str, recurrence_id: Option<&str>) -> Result<EventDetail> {
+    pub(super) fn event(&self, id: &str, recurrence_id: Option<&str>) -> Result<EventDetail> {
         fixed(self.0.event(id, recurrence_id), "there is no such calendar entry; use an id from list_events")
     }
     pub(super) fn filters(&self) -> Result<abilities::FilterRules> {
@@ -1300,7 +1337,11 @@ fn free_time(look: &Look<'_>, env: &Env<'_>, args: &Value) -> Result<Vec<String>
         let mut line = format!(
             "{day} ({}): {}",
             day.format("%a"),
-            if shown.is_empty() { "no free time".to_string() } else { shown.join(", ") }
+            match (shown.is_empty(), unix(day.and_time(day_end), zone) <= env.now) {
+                (true, true) => "(past)".to_string(),
+                (true, false) => "no free time".to_string(),
+                (false, _) => shown.join(", "),
+            }
         );
         let all_day: Vec<String> = agenda
             .entries
@@ -1455,6 +1496,9 @@ pub(crate) mod fake {
         RemoveLabel(String),
         NewFolder(String, Option<String>),
         RemoveFolder(String),
+        TaskDone(String, bool),
+        TaskDue(String, String, String),
+        Recreate(String),
     }
 
     /// How the reader fails, when it is to fail.
@@ -1488,6 +1532,8 @@ pub(crate) mod fake {
         pub away: RefCell<AwayMessage>,
         /// The away message is written, then this Temporary sentence comes back (the filters step failed).
         pub away_notice: Cell<Option<&'static str>>,
+        /// Entry id -> its start (due time) and all day, where it is not the default.
+        pub dues: RefCell<HashMap<String, (String, bool)>>,
     }
 
     pub(crate) fn folder(id: &str, name: &str, role: Option<&str>) -> Mailbox {
@@ -1559,6 +1605,7 @@ pub(crate) mod fake {
                     blocked: None,
                 })),
                 away_notice: Cell::new(None),
+                dues: RefCell::new(HashMap::new()),
                 away: RefCell::new(AwayMessage {
                     is_enabled: false,
                     from: None,
@@ -1686,10 +1733,10 @@ pub(crate) mod fake {
                     title: o.title.clone(),
                     location: o.location.clone(),
                     description: "Bring <b>everything</b>".into(),
-                    start: "2026-11-16T10:00:00".into(),
+                    start: self.dues.borrow().get(id).map_or("2026-11-16T10:00:00".into(), |d| d.0.clone()),
                     time_zone: Some("Europe/Istanbul".into()),
                     duration_secs: (o.ends_at - o.starts_at).max(0) as u64,
-                    all_day: o.all_day,
+                    all_day: self.dues.borrow().get(id).map_or(o.all_day, |d| d.1),
                     is_task: o.is_task,
                     repeat: None,
                     alert_minutes: vec![],
@@ -1697,7 +1744,7 @@ pub(crate) mod fake {
                 is_done: o.is_done,
                 participants: vec![],
                 my_status: None,
-                has_complex_repeat: false,
+                has_complex_repeat: o.is_recurring,
                 may_write: true,
             })
         }
@@ -1761,6 +1808,79 @@ pub(crate) mod fake {
         fn delete_event(&self, id: &str) -> Result<()> {
             self.calls.borrow_mut().push(Call::DeleteEvent(id.to_string()));
             Ok(())
+        }
+        fn set_task_done(&self, id: &str, done: bool) -> Result<()> {
+            self.calls.borrow_mut().push(Call::TaskDone(id.to_string(), done));
+            if self.fail_write.get() {
+                return Err(Error::temporary("offline"));
+            }
+            self.entries.borrow_mut().iter_mut().filter(|o| o.event_id == id).for_each(|o| o.is_done = done);
+            Ok(())
+        }
+        fn change_task_due(
+            &self,
+            id: &str,
+            from: (&str, bool),
+            to: (&str, bool),
+            field: Option<&str>,
+        ) -> Result<String> {
+            self.calls.borrow_mut().push(Call::TaskDue(id.to_string(), from.0.to_string(), to.0.to_string()));
+            let now = self.event(id, None)?.input;
+            if (now.start.as_str(), now.all_day) != from {
+                return Err(Error::invalid("the task changed since it was suggested"));
+            }
+            self.dues.borrow_mut().insert(id.to_string(), (to.0.to_string(), to.1));
+            Ok(field.unwrap_or("due").to_string())
+        }
+        fn delete_task(
+            &self,
+            id: &str,
+            check: &dyn Fn(&crate::jmap::TaskFacts) -> Result<()>,
+        ) -> std::result::Result<String, (Error, Option<String>)> {
+            let detail = self.event(id, None).map_err(|e| (e, None))?;
+            check(&crate::jmap::TaskFacts {
+                input: detail.input.clone(),
+                done: detail.is_done,
+                has_participants: !detail.participants.is_empty(),
+                repeats: detail.has_complex_repeat,
+            })
+            .map_err(|e| (e, None))?;
+            self.calls.borrow_mut().push(Call::DeleteEvent(id.to_string()));
+            let mut entries = self.entries.borrow_mut();
+            let at = entries.iter().position(|o| o.event_id == id).ok_or_else(|| (Error::invalid("gone"), None))?;
+            let copy = |o: &Occurrence| {
+                json!({ "id": o.event_id, "title": o.title, "done": o.is_done, "calendar": o.calendar_id }).to_string()
+            };
+            if self.fail_write.get() {
+                // Done on the server, the answer lost, and the second look failed too.
+                let gone = entries.remove(at);
+                return Err((Error::temporary("offline"), Some(copy(&gone))));
+            }
+            let gone = entries.remove(at);
+            Ok(copy(&gone))
+        }
+        fn recreate(&self, raw: &str) -> Result<String> {
+            self.calls.borrow_mut().push(Call::Recreate(raw.to_string()));
+            if self.fail_write.get() {
+                return Err(Error::temporary("offline"));
+            }
+            let raw: Value = serde_json::from_str(raw).map_err(|_| Error::invalid("bad"))?;
+            let mut entries = self.entries.borrow_mut();
+            entries.push(Occurrence {
+                event_id: "ev-new".into(),
+                recurrence_id: None,
+                calendar_id: raw["calendar"].as_str().unwrap_or("").into(),
+                title: raw["title"].as_str().unwrap_or("").into(),
+                location: String::new(),
+                starts_at: 0,
+                ends_at: 0,
+                all_day: false,
+                is_task: true,
+                is_done: raw["done"].as_bool().unwrap_or(false),
+                is_recurring: false,
+                my_status: None,
+            });
+            Ok("ev-new".into())
         }
         fn edit_filters(
             &self,
@@ -1871,7 +1991,7 @@ mod tests {
         }
     }
 
-    const ALL: [AiToolKind; 27] = [
+    const ALL: [AiToolKind; 30] = [
         AiToolKind::SearchMail,
         AiToolKind::ListMessages,
         AiToolKind::ReadMessage,
@@ -1899,18 +2019,24 @@ mod tests {
         AiToolKind::EndAway,
         AiToolKind::CreateLabel,
         AiToolKind::CreateFolder,
+        AiToolKind::MarkTask,
+        AiToolKind::ChangeTaskDue,
+        AiToolKind::DeleteTask,
     ];
 
     #[test]
     fn the_registry_is_closed() {
         let offered = specs(AiActionMode::AskFirst);
         let kinds: Vec<AiToolKind> = offered.iter().map(|s| kind_of(s.name).expect("a tool")).collect();
-        assert_eq!(kinds, ALL, "the names are exactly the twenty-seven kinds, once each");
+        assert_eq!(kinds, ALL, "the names are exactly the thirty kinds, once each");
         for spec in &offered {
             let kind = kind_of(spec.name).unwrap();
             assert_ne!(risk_of(kind), AiRisk::Confirm, "{}", spec.name);
+            // Deleting is a card done only on the user's own tap (owner, 2026-12-06): the named
+            // exceptions only, each tested where it is built.
+            let tap_only = ["delete_task"];
             for word in ["send", "delete", "destroy", "spam", "contact", "trash", "junk", "forward", "remove"] {
-                assert!(!spec.name.contains(word), "{} must not be a tool", spec.name);
+                assert!(tap_only.contains(&spec.name) || !spec.name.contains(word), "{} must not be a tool", spec.name);
             }
             assert_eq!(spec.schema["type"], "object", "{}", spec.name);
             assert!(spec.schema["properties"].is_object(), "{}", spec.name);
@@ -2203,6 +2329,9 @@ mod tests {
             json!({ "from": today.to_string(), "day_start": "00:00", "day_end": "23:59" }),
         );
         assert!(busy.contains("23:00 to 23:59") && !busy.contains(&format!("{now} to")), "{busy}");
+        let yesterday = (today - chrono::Duration::days(1)).to_string();
+        let past = text(&fake, "find_free_time", json!({ "from": yesterday }));
+        assert!(past.contains(&format!("{yesterday} (")) && past.contains("(past)"), "{past}");
         // A dotted capital I matches its lower case.
         assert!(matches(&["istanbul".into()], &["İSTANBUL trip"]));
     }

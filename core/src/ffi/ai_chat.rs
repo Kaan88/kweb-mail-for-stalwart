@@ -23,7 +23,7 @@ use crate::{
     assistant::{
         self,
         abilities::{self, FilterRules, FiltersDone},
-        changes::{self, Undo, Writer},
+        changes::{self, Writer},
         chat::{self, Chat, Model, Origin, State},
         prompts,
         provider::{self, Endpoint},
@@ -197,7 +197,8 @@ impl Reader for CoreReader<'_> {
 }
 
 /// What an approved suggestion is done with. Made by `ai_apply` and `ai_undo` only. It cannot
-/// delete mail, and of events it can only add one and take that one back.
+/// delete mail; of events it can add one and take that one back, and of the user's own tasks it
+/// can mark, move the due time or delete one (each only through `assistant::tasks`).
 struct CoreWriter<'a> {
     core: &'a Core,
     account_id: String,
@@ -300,6 +301,73 @@ impl Writer for CoreWriter<'_> {
     fn create_folder(&self, name: &str, parent_id: Option<&str>) -> Result<String> {
         self.check()?;
         Ok(self.core.create_mailbox(name.to_string(), parent_id.map(str::to_string))?.id)
+    }
+
+    fn set_task_done(&self, id: &str, done: bool) -> Result<()> {
+        self.check()?;
+        self.core
+            .with_connection_within(Some(TOOL_BUDGET), |conn| async move { conn.set_task_done(id, done).await })?;
+        self.core.store.agenda_forget_event(self.check()?, id)
+    }
+
+    fn change_task_due(&self, id: &str, from: (&str, bool), to: (&str, bool), field: Option<&str>) -> Result<String> {
+        self.check()?;
+        let used = self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move {
+            conn.change_task_due(id, from, to, field).await
+        })?;
+        self.core.store.agenda_forget_event(self.check()?, id)?;
+        Ok(used)
+    }
+
+    fn delete_task(
+        &self,
+        id: &str,
+        check: &dyn Fn(&crate::jmap::TaskFacts) -> Result<()>,
+    ) -> std::result::Result<String, (Error, Option<String>)> {
+        let plain = |e: Error| (e, None);
+        self.check().map_err(plain)?;
+        // Read and checked first; the destroy names the state of that read, so nothing that
+        // changed in between is deleted.
+        let (raw, state) = self
+            .core
+            .with_connection_within(Some(TOOL_BUDGET), |conn| async move { conn.task_raw(id).await })
+            .map_err(plain)?;
+        let facts = crate::jmap::task_facts(&raw).ok_or_else(|| plain(Error::invalid("that entry is not a task")))?;
+        check(&facts).map_err(plain)?;
+        let state = state.as_deref();
+        let destroyed = self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move {
+            conn.destroy_if_unchanged(id, state).await
+        });
+        match destroyed {
+            Ok(()) => {}
+            Err(e @ (Error::Invalid { .. } | Error::SignInNeeded { .. })) => return Err((e, None)),
+            // The answer was lost: the server may have done it. Gone is deleted; still there is not;
+            // not known keeps the copy, so that it can be made again.
+            Err(e) => {
+                match self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move { conn.task_raw(id).await })
+                {
+                    Err(Error::Invalid { .. }) => {}
+                    Ok(_) => return Err((e, None)),
+                    Err(_) => return Err((e, Some(raw.to_string()))),
+                }
+            }
+        }
+        if let Ok(account_id) = self.check() {
+            let _ = self.core.store.agenda_forget_event(account_id, id);
+        }
+        Ok(raw.to_string())
+    }
+
+    fn recreate(&self, raw: &str) -> Result<String> {
+        self.check()?;
+        let raw: serde_json::Value =
+            serde_json::from_str(raw).map_err(|_| Error::invalid("there is nothing to make again"))?;
+        let raw = &raw;
+        let id = self
+            .core
+            .with_connection_within(Some(TOOL_BUDGET), |conn| async move { conn.recreate_event(raw).await })?;
+        self.core.store.agenda_forget_event(self.check()?, &id)?;
+        Ok(id)
     }
 
     fn remove_new_folder(&self, id: &str) -> Result<()> {
@@ -771,7 +839,7 @@ impl Core {
             Err(e) => {
                 // An event that could not be deleted is still there and nothing else was done, so
                 // that one can be tried again. Mail that was partly moved back cannot.
-                if let Undo::Event { .. } = undo {
+                if changes::may_retry(&undo) {
                     let mut chat = self.book_lock(&proposal_id);
                     let entry = chat.as_mut().and_then(|c| c.entries.iter_mut().find(|e| e.proposal.id == proposal_id));
                     if let Some(State::Applied(record) | State::Failed(record)) = entry.map(|e| &mut e.state) {
@@ -900,7 +968,17 @@ impl Core {
             // Nothing was saved: the suggestion stays open and can be tried again.
             (Err(_), AiChange::AddEvent { .. }) => (State::Pending, None),
             // One write that did not go through: nothing changed, so it can be tried again.
-            (Err(_), change) if abilities::is_own(change) => (State::Pending, None),
+            // A task: a refusal closes the card, as the app shows it; a delete whose outcome is not
+            // known keeps its copy to make it again; anything else can be tried again.
+            (Err(Error::Invalid { .. }), change) if crate::assistant::tasks::is_own(change) => {
+                (State::Failed(None), Some("could not be done"))
+            }
+            (Err(_), change) if crate::assistant::tasks::is_own(change) && applied.undo.is_some() => {
+                (State::Failed(applied.undo), Some("may not have been done"))
+            }
+            (Err(_), change) if abilities::is_own(change) || crate::assistant::tasks::is_own(change) => {
+                (State::Pending, None)
+            }
             (Err(_), _) => (State::Failed(applied.undo), Some("could not be done")),
         };
         self.settle(proposal_id, state, line);

@@ -904,6 +904,12 @@ pub enum AiToolKind {
     CreateFolder,
     /// The free time between the user's calendar entries over some days, read only.
     FindFreeTime,
+    /// Suggests marking a task done or not done.
+    MarkTask,
+    /// Suggests a new due date for a task.
+    ChangeTaskDue,
+    /// Suggests deleting a task; done only on the user's tap.
+    DeleteTask,
 }
 
 /// A tool the model is using now. `detail` is plain text of at most 80 characters (the query, a subject,
@@ -992,6 +998,39 @@ pub enum AiChange {
         parent_id: Option<String>,
         /// Empty at the top level.
         parent_name: String,
+    },
+    /// A task of the user's own calendar marked done (`done`) or not done. `due` is the task's
+    /// `EventInput::start` (empty: no due date) with `all_day`; `zone` is the task's own time zone
+    /// when it is not the phone's (None: the phone's, or a floating time). Never automatic.
+    TaskDone {
+        event_id: String,
+        title: String,
+        due: String,
+        all_day: bool,
+        zone: Option<String>,
+        done: bool,
+    },
+    /// A task's due time moved from `before` to `due` (each `EventInput::start` and its
+    /// `all_day`, in the task's own zone; empty: no due date). Only that is written. Never automatic.
+    TaskDue {
+        event_id: String,
+        title: String,
+        before: String,
+        before_all_day: bool,
+        due: String,
+        all_day: bool,
+        zone: Option<String>,
+    },
+    /// A task deleted. Done only by its own tap: never automatic, never in a batch. Its Undo makes
+    /// it again from the server's own copy (a new id, the same uid).
+    DeleteTask {
+        event_id: String,
+        title: String,
+        due: String,
+        all_day: bool,
+        zone: Option<String>,
+        done: bool,
+        calendar_name: String,
     },
 }
 
