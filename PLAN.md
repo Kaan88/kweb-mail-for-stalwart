@@ -338,7 +338,13 @@ Not planned: depending on OpenKeychain (maintenance mode, GPL).
   - **Compose.** "Send without encrypting" (decrypted text quoted in a mail that is not encrypted) is now asked before any card or passphrase question, on both paths.
   - **Other.** A chain-valid signature inside an encrypted message keeps its issuer and its revocation check. The anchors are reloaded when the phone's certificate store changes (`KeyChain.ACTION_TRUST_STORE_CHANGED`).
   - **Seen on the emulator after the fixes:** a wrong PIN sent once (the simulator log shows one VERIFY), the prompt stopped with "Wrong PIN." and "Enter the PIN again", no further card traffic until the user acted, then the right PIN opened the mail. SmartPGP answers a wrong PIN with 6982 rather than 63Cx, so the tries left were not shown there; the 63Cx path is covered by tests.
-  - **Curve25519 (opcard-rs in the owner's Debian VM):** prepared, but not run in this round. When it was tried, the VM's virtual card was not running: pcscd was inactive, vpicc had exited, and the bridge had failed with a PC/SC access error. Nothing on the VM was changed.
+  - **Curve25519 against Nitrokey's opcard-rs** (v1.11.0, a virtual card through vsmartcard's vpcd in the owner's Debian 13 VM, reached over TCP through `dev/cardsim/pcsc_bridge.py`).
+    - Keys were generated on the card itself with openpgp-card-tools: Ed25519 for signing, Curve25519 for decryption.
+    - GnuPG 2.4.9 encrypted to the card key and the core decrypted through the card (X25519): this checks the 0x40 handling and the byte order of the shared secret against a real card implementation.
+    - The core signed through the card (Ed25519) and `gpg --verify` said "Good signature".
+    - A transcript of the X25519 decryption is kept as a test (`x25519-decrypt.transcript`).
+    - On the emulator, through the debug transport to the VM: the key was imported and linked ("On security key 0000:00000000"), and a PGP/MIME mail encrypted by gpg and delivered to the local Stalwart opened after the PIN.
+    - Not covered: EdDSA signing from the app's compose screen (only through the CLI path, which uses the same signer), and a real YubiKey or Nitrokey.
 
     - Chain: a CA for web servers only, a CA with name constraints, a flooded pool.
     - Revocation: an OCSP id hashed with SHA-256; CRLs limited by an issuing distribution point (user only, another URL, the same URL); a delta CRL and an unknown critical extension; refused revocation addresses.

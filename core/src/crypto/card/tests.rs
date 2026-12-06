@@ -94,6 +94,12 @@ fn a_gnupg_message_for_a_p256_card_key_opens_through_ecdh() {
 }
 
 #[test]
+fn a_gnupg_message_for_a_curve25519_card_key_opens_through_x25519() {
+    // Recorded on Nitrokey's opcard-rs (a virtual card through vpcd), keys made on the card.
+    decrypt_with("x25519-decrypt.transcript", "x25519.pub.asc", "x25519.msg.asc", "hello X25519 card");
+}
+
+#[test]
 fn short_and_chained_commands_are_encoded_as_the_specification_says() {
     let c = Command::new(0xCA, 0x00, 0x6E, &[], true).encode();
     assert_eq!(hex(&c[0]), "00CA006E00");

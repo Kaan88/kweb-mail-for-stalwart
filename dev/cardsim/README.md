@@ -41,3 +41,11 @@ gpg --export --armor tester@kweb.test > card25519.pub.asc
 On Windows: forward the VM's port 35964 to the host (VirtualBox NAT rule, or the host-only address), then
 `KWEB_CARD=<vm>:35964 kweb card decrypt|sign ...` against gpg-made messages, and for the app
 `adb reverse tcp:35963 tcp:<forwarded port>` (or write `<host>:<port>` into `files/card_sim.txt`).
+
+### What it took on the VM (2026-12-06)
+
+- opcard-rs v1.11.0 builds with Rust 1.90 and the repository's own lockfile; Rust 1.100 fails. It needs `nettle-dev` and `clang`.
+- A polkit rule, `/etc/polkit-1/rules.d/49-kweb-pcsc.rules`, lets the user (`dietpi`) use pcscd.
+- Debian's pcscd exits when idle (`--auto-exit`), and that takes the virtual card down with it. For the test a drop-in, `/etc/systemd/system/pcscd.service.d/kweb-no-auto-exit.conf`, runs it without auto-exit. Remove the drop-in after testing; keep the polkit rule while the virtual card is needed.
+- The virtual card keeps its keys in memory: after a restart, generate them again with openpgp-card-tools and export the public key again.
+- `pcsc_bridge.py` survives a reset or card error (it reconnects instead of exiting).

@@ -52,7 +52,11 @@ def main():
             while True:
                 (n,) = struct.unpack(">I", read_exact(s, 4))
                 if n == 0:
-                    conn.reconnect(disposition=SCARD_RESET_CARD)
+                    # A reset must never take the bridge down: fall back to a fresh connection.
+                    try:
+                        conn.reconnect(disposition=SCARD_RESET_CARD)
+                    except Exception:
+                        conn = card()
                     answer = bytes(conn.getATR())
                     print("RESET", flush=True)
                 else:
@@ -63,6 +67,8 @@ def main():
                 s.sendall(struct.pack(">I", len(answer)) + answer)
         except (ConnectionError, OSError):
             print("disconnected", flush=True)
+        except Exception as e:  # a card error ends this connection, not the bridge
+            print("card error:", type(e).__name__, flush=True)
         finally:
             s.close()
 
