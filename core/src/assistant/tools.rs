@@ -56,6 +56,14 @@ pub trait Reader {
     fn away(&self) -> Result<AwayMessage> {
         Err(Error::invalid("the server does not support an away message"))
     }
+    /// How the list that sent a message can be left (from its headers, asked of the server).
+    fn unsubscribe_options(&self, _message_id: &str) -> Result<crate::unsubscribe::Options> {
+        Err(Error::invalid("this message has no way to leave its list"))
+    }
+    /// The user's own addresses, lower case.
+    fn own_addresses(&self) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
 }
 
 /// What a run knows beside the mail: the phone's IANA zone, the time (Unix seconds), whether
@@ -107,7 +115,7 @@ const SUGGESTED: &str = "Suggested to the user as a card; nothing was changed. I
 const LEFT_OUT: &str = "[Part of this message was left out to fit.]";
 
 /// The closed list: every tool there is, by the name the model uses.
-const TOOLS: [(&str, AiToolKind); 32] = [
+const TOOLS: [(&str, AiToolKind); 37] = [
     ("search_mail", AiToolKind::SearchMail),
     ("list_messages", AiToolKind::ListMessages),
     ("read_message", AiToolKind::ReadMessage),
@@ -140,6 +148,11 @@ const TOOLS: [(&str, AiToolKind); 32] = [
     ("delete_task", AiToolKind::DeleteTask),
     ("change_event", AiToolKind::ChangeEvent),
     ("delete_event", AiToolKind::DeleteEvent),
+    ("answer_invitation", AiToolKind::AnswerInvitation),
+    ("report_spam", AiToolKind::ReportSpam),
+    ("block_sender", AiToolKind::BlockSender),
+    ("unsubscribe", AiToolKind::Unsubscribe),
+    ("move_to_trash", AiToolKind::MoveToTrash),
 ];
 
 /// The tools offered: read and ui always, change tools only with AskFirst.
@@ -197,7 +210,12 @@ pub fn risk_of(kind: AiToolKind) -> AiRisk {
         | AiToolKind::ChangeTaskDue
         | AiToolKind::DeleteTask
         | AiToolKind::ChangeEvent
-        | AiToolKind::DeleteEvent => AiRisk::Change,
+        | AiToolKind::DeleteEvent
+        | AiToolKind::AnswerInvitation
+        | AiToolKind::ReportSpam
+        | AiToolKind::BlockSender
+        | AiToolKind::Unsubscribe
+        | AiToolKind::MoveToTrash => AiRisk::Change,
     }
 }
 
@@ -328,6 +346,26 @@ fn description(kind: AiToolKind) -> &'static str {
              with guests is cancelled for them; an invitation is only taken off the user's calendar. The user sees \
              a card that says so, and it is done only if the user taps it."
         }
+        AiToolKind::AnswerInvitation => {
+            "Suggests answering an invitation (by its id from list_events): accept, maybe or decline. A reply \
+             goes to the organiser, only when the user taps the card."
+        }
+        AiToolKind::ReportSpam => {
+            "Suggests reporting messages as spam: they go to Junk and the server learns from it. Done only when \
+             the user taps the card."
+        }
+        AiToolKind::BlockSender => {
+            "Suggests blocking the sender of one message: a filter rule sends their mail to the Trash from now \
+             on. Done only when the user taps the card."
+        }
+        AiToolKind::Unsubscribe => {
+            "Suggests leaving the mailing list that sent one message, the way the message offers (a one-click \
+             request, or a mail to the list). The request goes out only when the user taps the card."
+        }
+        AiToolKind::MoveToTrash => {
+            "Suggests moving messages to the Trash (not deleting them for good). Done only when the user taps \
+             the card."
+        }
         AiToolKind::DeleteTask => {
             "Suggests deleting one task (by its id from list_tasks). The user sees a card that says the task \
              is deleted, and it is done only if the user taps it. Repeating tasks cannot be deleted."
@@ -412,6 +450,15 @@ fn schema(kind: AiToolKind) -> Value {
             &["task_id", "due"],
         ),
         AiToolKind::DeleteTask => (json!({ "task_id": text("The id of the task, from list_tasks.") }), &["task_id"]),
+        AiToolKind::AnswerInvitation => (
+            json!({
+                "event_id": text("The id of the invitation, from list_events."),
+                "answer": text("accept, maybe or decline."),
+            }),
+            &["event_id", "answer"],
+        ),
+        AiToolKind::ReportSpam | AiToolKind::MoveToTrash => (json!({ "message_ids": ids }), &["message_ids"]),
+        AiToolKind::BlockSender | AiToolKind::Unsubscribe => (json!({ "message_id": message }), &["message_id"]),
         AiToolKind::ChangeEvent => (
             json!({
                 "event_id": text("The id of the entry, from list_events."),
@@ -619,7 +666,14 @@ fn detail_of(kind: AiToolKind, args: &Value) -> String {
         }
         AiToolKind::ToggleFilter => text("rule_id"),
         AiToolKind::MarkTask | AiToolKind::ChangeTaskDue | AiToolKind::DeleteTask => text("task_id"),
-        AiToolKind::ChangeEvent | AiToolKind::DeleteEvent => text("event_id"),
+        AiToolKind::ChangeEvent | AiToolKind::DeleteEvent | AiToolKind::AnswerInvitation => text("event_id"),
+        AiToolKind::BlockSender | AiToolKind::Unsubscribe => text("message_id"),
+        AiToolKind::ReportSpam | AiToolKind::MoveToTrash => {
+            match args.get("message_ids").and_then(Value::as_array).map_or(0, Vec::len) {
+                1 => "1 message".to_string(),
+                n => format!("{n} messages"),
+            }
+        }
         AiToolKind::SetAway => text("subject"),
         AiToolKind::ListEvents | AiToolKind::FindFreeTime => match (text("from"), text("to")) {
             (from, to) if to.is_empty() || to == from => from,
@@ -704,7 +758,12 @@ fn act(look: &Look<'_>, env: &Env<'_>, kind: AiToolKind, args: &Value) -> Result
         | AiToolKind::ChangeTaskDue
         | AiToolKind::DeleteTask
         | AiToolKind::ChangeEvent
-        | AiToolKind::DeleteEvent => {
+        | AiToolKind::DeleteEvent
+        | AiToolKind::AnswerInvitation
+        | AiToolKind::ReportSpam
+        | AiToolKind::BlockSender
+        | AiToolKind::Unsubscribe
+        | AiToolKind::MoveToTrash => {
             if env.actions != AiActionMode::AskFirst {
                 return Err(Error::invalid(ACTIONS_OFF));
             }
@@ -769,6 +828,12 @@ impl Look<'_> {
     }
     pub(super) fn away(&self) -> Result<AwayMessage> {
         fixed(self.0.away(), "the away message could not be read")
+    }
+    pub(super) fn unsubscribe_options(&self, message_id: &str) -> Result<crate::unsubscribe::Options> {
+        fixed(self.0.unsubscribe_options(message_id), "this message has no way to leave its list")
+    }
+    pub(super) fn own_addresses(&self) -> Result<Vec<String>> {
+        fixed(self.0.own_addresses(), "the user's addresses could not be read")
     }
 }
 
@@ -1545,6 +1610,10 @@ pub(crate) mod fake {
         Recreate(String),
         EventFields(String, Option<String>, String),
         Restore(String),
+        Spam(Vec<String>, bool),
+        Trash(Vec<String>),
+        Answer(String, String),
+        Unsubscribe(String, Option<String>, Option<String>),
     }
 
     /// How the reader fails, when it is to fail.
@@ -1556,6 +1625,9 @@ pub(crate) mod fake {
         Invalid,
         Store,
     }
+
+    /// A list's one-click address and mail address.
+    pub(crate) type List = (Option<String>, Option<String>);
 
     pub(crate) struct Fake {
         pub folders: RefCell<Vec<Mailbox>>,
@@ -1580,6 +1652,10 @@ pub(crate) mod fake {
         pub away_notice: Cell<Option<&'static str>>,
         /// Entry id -> its start (due time) and all day, where it is not the default.
         pub dues: RefCell<HashMap<String, (String, bool)>>,
+        /// Entry id -> the user's answer to it, where it is an invitation (organiser "Org").
+        pub statuses: RefCell<HashMap<String, String>>,
+        /// Message id -> the list's (one-click address, mail address).
+        pub lists: RefCell<HashMap<String, List>>,
     }
 
     pub(crate) fn folder(id: &str, name: &str, role: Option<&str>) -> Mailbox {
@@ -1652,6 +1728,8 @@ pub(crate) mod fake {
                 })),
                 away_notice: Cell::new(None),
                 dues: RefCell::new(HashMap::new()),
+                statuses: RefCell::new(HashMap::new()),
+                lists: RefCell::new(HashMap::new()),
                 away: RefCell::new(AwayMessage {
                     is_enabled: false,
                     from: None,
@@ -1744,6 +1822,22 @@ pub(crate) mod fake {
             self.up()?;
             Ok(self.labels.borrow().clone())
         }
+        fn unsubscribe_options(&self, message_id: &str) -> Result<crate::unsubscribe::Options> {
+            let lists = self.lists.borrow();
+            let (one_click, mail) = lists.get(message_id).cloned().unwrap_or_default();
+            Ok(crate::unsubscribe::Options {
+                one_click: one_click.clone(),
+                web: one_click,
+                mail: mail.map(|to| crate::unsubscribe::MailRequest {
+                    to,
+                    subject: "unsubscribe".into(),
+                    body: String::new(),
+                }),
+            })
+        }
+        fn own_addresses(&self) -> Result<Vec<String>> {
+            Ok(vec!["me@example.test".into()])
+        }
         fn labels_of(&self, ids: &[String]) -> Result<HashMap<String, Vec<String>>> {
             self.up()?;
             let all = self.keywords.borrow();
@@ -1788,8 +1882,26 @@ pub(crate) mod fake {
                     alert_minutes: vec![],
                 },
                 is_done: o.is_done,
-                participants: vec![],
-                my_status: None,
+                participants: match self.statuses.borrow().get(id) {
+                    Some(status) => vec![
+                        crate::model::Participant {
+                            name: "Org".into(),
+                            email: "org@example.test".into(),
+                            status: "accepted".into(),
+                            is_organizer: true,
+                            is_me: false,
+                        },
+                        crate::model::Participant {
+                            name: "Me".into(),
+                            email: "me@example.test".into(),
+                            status: status.clone(),
+                            is_organizer: false,
+                            is_me: true,
+                        },
+                    ],
+                    None => vec![],
+                },
+                my_status: self.statuses.borrow().get(id).cloned(),
                 has_complex_repeat: o.is_recurring,
                 may_write: true,
             })
@@ -1958,6 +2070,34 @@ pub(crate) mod fake {
             }
             Ok(Some(snapshot))
         }
+        fn report_spam(&self, ids: &[String], is_spam: bool) -> Result<()> {
+            self.calls.borrow_mut().push(Call::Spam(ids.to_vec(), is_spam));
+            let target = if is_spam { "junk" } else { "in" };
+            for id in ids {
+                self.edit(id, |m| m.mailbox_ids = vec![target.into()]);
+            }
+            Ok(())
+        }
+        fn move_to_trash(&self, ids: &[String]) -> Result<()> {
+            self.calls.borrow_mut().push(Call::Trash(ids.to_vec()));
+            for id in ids {
+                self.edit(id, |m| m.mailbox_ids = vec!["bin".into()]);
+            }
+            Ok(())
+        }
+        fn respond_to_event(&self, id: &str, answer: &str) -> Result<()> {
+            self.calls.borrow_mut().push(Call::Answer(id.to_string(), answer.to_string()));
+            self.statuses.borrow_mut().insert(id.to_string(), answer.to_string());
+            Ok(())
+        }
+        fn unsubscribe(&self, message_id: &str, one_click_host: Option<&str>, mail_to: Option<&str>) -> Result<()> {
+            self.calls.borrow_mut().push(Call::Unsubscribe(
+                message_id.to_string(),
+                one_click_host.map(str::to_string),
+                mail_to.map(str::to_string),
+            ));
+            Ok(())
+        }
         fn restore_event(&self, snapshot: &str) -> Result<()> {
             self.calls.borrow_mut().push(Call::Restore(snapshot.to_string()));
             let raw: Value = serde_json::from_str(snapshot).map_err(|_| Error::invalid("bad"))?;
@@ -2110,7 +2250,7 @@ mod tests {
         }
     }
 
-    const ALL: [AiToolKind; 32] = [
+    const ALL: [AiToolKind; 37] = [
         AiToolKind::SearchMail,
         AiToolKind::ListMessages,
         AiToolKind::ReadMessage,
@@ -2143,19 +2283,24 @@ mod tests {
         AiToolKind::DeleteTask,
         AiToolKind::ChangeEvent,
         AiToolKind::DeleteEvent,
+        AiToolKind::AnswerInvitation,
+        AiToolKind::ReportSpam,
+        AiToolKind::BlockSender,
+        AiToolKind::Unsubscribe,
+        AiToolKind::MoveToTrash,
     ];
 
     #[test]
     fn the_registry_is_closed() {
         let offered = specs(AiActionMode::AskFirst);
         let kinds: Vec<AiToolKind> = offered.iter().map(|s| kind_of(s.name).expect("a tool")).collect();
-        assert_eq!(kinds, ALL, "the names are exactly the thirty-two kinds, once each");
+        assert_eq!(kinds, ALL, "the names are exactly the thirty-seven kinds, once each");
         for spec in &offered {
             let kind = kind_of(spec.name).unwrap();
             assert_ne!(risk_of(kind), AiRisk::Confirm, "{}", spec.name);
             // Deleting is a card done only on the user's own tap (owner, 2026-12-06): the named
             // exceptions only, each tested where it is built.
-            let tap_only = ["delete_task", "delete_event"];
+            let tap_only = ["delete_task", "delete_event", "report_spam", "move_to_trash", "block_sender"];
             for word in ["send", "delete", "destroy", "spam", "contact", "trash", "junk", "forward", "remove"] {
                 assert!(tap_only.contains(&spec.name) || !spec.name.contains(word), "{} must not be a tool", spec.name);
             }
@@ -2169,7 +2314,7 @@ mod tests {
             }
             assert!(!spec.description.is_empty());
         }
-        for odd in ["send_mail", "delete_message", "Archive", "archive ", "", "report_spam"] {
+        for odd in ["send_mail", "delete_message", "Archive", "archive ", "", "send_reply"] {
             assert_eq!(kind_of(odd), None, "{odd}");
         }
         // The model cannot choose recipients: no tool takes an address.

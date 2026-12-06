@@ -197,6 +197,47 @@
     <string name="chat_detail_place">Place</string>
     <string name="chat_detail_notes">Notes</string>
     <string name="chat_detail_sent_to">Sent to</string>
+    <string name="chat_detail_answer">Answer</string>
+    <string name="chat_detail_sender">Sender</string>
+    <string name="chat_answer_q">Answer the invitation “%1$s”?</string>
+    <string name="chat_answered">Answered “%1$s”</string>
+    <string name="chat_answer_accept">Accept</string>
+    <string name="chat_answer_maybe">Maybe</string>
+    <string name="chat_answer_decline">Decline</string>
+    <string name="chat_answer_warning">A reply goes to %1$s. It is sent only when you tap Approve.</string>
+    <string name="chat_block_q">Block %1$s?</string>
+    <string name="chat_blocked">Blocked %1$s</string>
+    <string name="chat_block_action">Their mail goes to the Trash from now on (a filter rule, first in your filters)</string>
+    <string name="chat_block_warning">Mail from %1$s will go to the Trash from now on. Done only when you tap Approve.</string>
+    <string name="chat_unsubscribe_q">Leave this mailing list?</string>
+    <string name="chat_unsubscribed">Asked to leave the list</string>
+    <string name="chat_unsubscribe_request">A one-click request to %1$s</string>
+    <string name="chat_unsubscribe_mail">A mail to %1$s, from your default address (if the request is refused or not offered)</string>
+    <string name="chat_unsubscribe_warning">This sends a request to the list and cannot be undone. It is sent only when you tap Approve.</string>
+    <plurals name="chat_spam_q">
+        <item quantity="one">Report %d message as spam?</item>
+        <item quantity="other">Report %d messages as spam?</item>
+    </plurals>
+    <plurals name="chat_spam_done">
+        <item quantity="one">Reported %d message as spam</item>
+        <item quantity="other">Reported %d messages as spam</item>
+    </plurals>
+    <plurals name="chat_spam_warning">
+        <item quantity="one">It goes to Junk and the server learns from it. Done only when you tap Approve.</item>
+        <item quantity="other">They go to Junk and the server learns from them. Done only when you tap Approve.</item>
+    </plurals>
+    <plurals name="chat_trash_q">
+        <item quantity="one">Move %d message to the Trash?</item>
+        <item quantity="other">Move %d messages to the Trash?</item>
+    </plurals>
+    <plurals name="chat_trash_done">
+        <item quantity="one">Moved %d message to the Trash</item>
+        <item quantity="other">Moved %d messages to the Trash</item>
+    </plurals>
+    <plurals name="chat_trash_warning">
+        <item quantity="one">%d message goes to the Trash. Done only when you tap Approve.</item>
+        <item quantity="other">%d messages go to the Trash. Done only when you tap Approve.</item>
+    </plurals>
     <string name="chat_event_series_time">The whole series: only the time of day changes, the first date stays</string>
     <string name="chat_undone_guests">Undone; the guests got an update again</string>
     <plurals name="chat_guests_more">

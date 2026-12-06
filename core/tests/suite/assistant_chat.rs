@@ -153,11 +153,13 @@ fn the_model_searches_reads_and_answers_and_what_it_read_is_framed_and_escaped()
     assert!(last.body.to_string().contains("What is the budget?"));
     let offered = last.tool_names();
     assert!(offered.iter().any(|t| t == "search_mail") && offered.iter().any(|t| t == "archive"));
-    // Deleting is only the tap-only cards named here (owner, 2026-12-06); nothing sends or reaches contacts.
-    let tap_only = ["delete_task", "delete_event"];
-    assert!(!offered.iter().any(|t| t.contains("send")
-        || (t.contains("delete") && !tap_only.contains(&t.as_str()))
-        || t.contains("contact")));
+    // Deleting, reporting and blocking are only the tap-only cards named here (owner, 2026-12-06); nothing else
+    // sends, and nothing reaches contacts.
+    let tap_only = ["delete_task", "delete_event", "report_spam", "move_to_trash", "block_sender"];
+    assert!(!offered
+        .iter()
+        .any(|t| ((t.contains("send") || t.contains("delete")) && !tap_only.contains(&t.as_str()))
+            || t.contains("contact")));
     // The key went to the service it was entered for and is in no request body.
     assert!(rig.ai.seen().iter().all(|s| !s.body.to_string().contains(KEY)));
 }
@@ -1788,4 +1790,84 @@ fn a_meeting_whose_guests_changed_after_its_card_is_left_alone() {
         (Some("no name"), Some("Hall")),
         "{places}"
     );
+}
+
+// ---- mail: invitations, spam, block, unsubscribe, Trash (stage 4) ----------------------------
+
+#[test]
+fn spam_and_trash_are_tap_only_and_put_back() {
+    let rig = ready();
+    let id = rig.mail("Win a prize", "Click here.");
+    let spam = one_tool(&rig, "report_spam", json!({"message_ids": [id]})).proposals[0].clone();
+    assert_eq!(spam.risk, AiRisk::Confirm);
+    let batch = rig.core.ai_apply_all(vec![spam.id.clone()]).unwrap();
+    assert!(batch.applied.is_empty() && batch.failed[0].message.contains("one at a time"));
+    rig.core.ai_apply(spam.id.clone()).unwrap();
+    settle(&rig);
+    assert_eq!(rig.server.roles_of(&id), ["junk"]);
+    assert!(rig.server.keywords_of(&id).contains(&"$junk".to_string()));
+    rig.core.ai_undo(spam.id).unwrap();
+    settle(&rig);
+    assert_eq!(rig.server.roles_of(&id), ["inbox"]);
+
+    let trash = one_tool(&rig, "move_to_trash", json!({"message_ids": [id]})).proposals[0].clone();
+    rig.core.ai_apply(trash.id.clone()).unwrap();
+    settle(&rig);
+    assert_eq!(rig.server.roles_of(&id), ["trash"]);
+    rig.core.ai_undo(trash.id).unwrap();
+    settle(&rig);
+    assert_eq!(rig.server.roles_of(&id), ["inbox"]);
+}
+
+#[test]
+fn an_invitation_is_answered_on_a_tap_and_the_reply_goes_to_the_organiser() {
+    let rig = ready();
+    let mut invite = with_guests(an_event("Their party"), false);
+    invite["participants"]["me"]["participationStatus"] = json!("needs-action");
+    let id = rig.server.add_event(invite);
+    rig.core.calendars().unwrap();
+    let card = one_tool(&rig, "answer_invitation", json!({"event_id": id, "answer": "accept"})).proposals[0].clone();
+    assert!(matches!(&card.change, AiChange::AnswerInvitation { organiser, answer, .. }
+        if organiser.contains("bo@example.test") && answer == "accepted"));
+    assert!(rig.server.scheduled_events().is_empty(), "nothing before the tap");
+    // needs-action cannot be sent back: no Undo.
+    assert!(!rig.core.ai_apply(card.id).unwrap().can_undo);
+    assert!(rig.server.scheduled_events().contains(&id));
+    assert_eq!(rig.server.event(&id).unwrap()["participants"]["me"]["participationStatus"], "accepted");
+    // A meeting the user organises is not an invitation to answer.
+    let own = rig.server.add_event(with_guests(an_event("Mine"), true));
+    assert!(one_tool(&rig, "answer_invitation", json!({"event_id": own, "answer": "decline"})).proposals.is_empty());
+}
+
+#[test]
+fn a_sender_is_blocked_through_the_filter_editors_rules_and_taken_back() {
+    let rig = ready();
+    let id = rig.mail("Offer", "Buy now.");
+    let card = one_tool(&rig, "block_sender", json!({"message_id": id})).proposals[0].clone();
+    assert!(matches!(&card.change, AiChange::BlockSender { address, .. } if address == "maria@example.test"));
+    rig.core.ai_apply(card.id.clone()).unwrap();
+    let state = rig.core.filters_state().unwrap();
+    assert!(state.rules_json.contains("Blocked: maria@example.test") && state.active, "{}", state.rules_json);
+    assert_eq!(rig.server.roles_of(&id), ["inbox"], "the message itself stays");
+    rig.core.ai_undo(card.id).unwrap();
+    assert!(!rig.core.filters_state().unwrap().rules_json.contains("Blocked:"));
+}
+
+#[test]
+fn a_list_is_left_by_mail_only_as_the_card_said() {
+    let rig = ready();
+    let id = rig.mail("Weekly news", "News.");
+    rig.server.set_unsubscribe_headers(&id, Some("<mailto:leave@lists.example.test?subject=unsubscribe>"), None);
+    let card = one_tool(&rig, "unsubscribe", json!({"message_id": id})).proposals[0].clone();
+    assert!(
+        matches!(&card.change, AiChange::Unsubscribe { mail_to: Some(to), one_click_host: None, .. } if to == "leave@lists.example.test")
+    );
+    let sent = rig.server.submissions().len();
+    assert!(!rig.core.ai_apply(card.id).unwrap().can_undo);
+    settle(&rig);
+    assert_eq!(rig.server.submissions().len(), sent + 1);
+    assert_eq!(rig.server.submissions().last().unwrap().recipients, ["leave@lists.example.test"]);
+    // A message with no way out is no card.
+    let other = rig.mail("Plain", "Hello.");
+    assert!(one_tool(&rig, "unsubscribe", json!({"message_id": other})).proposals.is_empty());
 }

@@ -197,6 +197,21 @@ impl Reader for CoreReader<'_> {
             crate::filters::bulwark::store::away_as_it_answers(&conn).await
         })
     }
+
+    fn unsubscribe_options(&self, message_id: &str) -> Result<crate::unsubscribe::Options> {
+        self.check()?;
+        self.core.unsubscribe_options_for(message_id)
+    }
+
+    fn own_addresses(&self) -> Result<Vec<String>> {
+        let account_id = self.check()?;
+        let mut own: Vec<String> =
+            self.core.store.identities_list(account_id)?.iter().map(|i| i.email.trim().to_lowercase()).collect();
+        if let Some(account) = self.core.account() {
+            own.push(account.username.trim().to_lowercase());
+        }
+        Ok(own)
+    }
 }
 
 /// What an approved suggestion is done with. Made by `ai_apply` and `ai_undo` only. It cannot
@@ -420,6 +435,62 @@ impl Writer for CoreWriter<'_> {
             Some(id) => self.core.store.agenda_forget_event(self.check()?, id),
             None => Ok(()),
         }
+    }
+
+    fn report_spam(&self, ids: &[String], is_spam: bool) -> Result<()> {
+        let account_id = self.check()?;
+        let result = actions::submit_spam(&self.core.store, account_id, ids, is_spam);
+        self.core.poke();
+        result
+    }
+
+    fn move_to_trash(&self, ids: &[String]) -> Result<()> {
+        let account_id = self.check()?;
+        // To the Trash only: a message there already is never destroyed by this (the card refused it,
+        // and it is checked again here).
+        let trash = self
+            .core
+            .store
+            .mailbox_by_role(account_id, "trash")?
+            .ok_or_else(|| Error::invalid("The account has no Trash folder."))?;
+        let mut moves = Vec::new();
+        for id in ids {
+            let message = self
+                .core
+                .store
+                .get_message(account_id, id)?
+                .ok_or_else(|| Error::invalid("one of these messages is no longer there"))?;
+            if message.mailbox_ids.contains(&trash.id) {
+                return Err(Error::invalid("one of these messages is in the Trash already"));
+            }
+            moves.push(Action::Move { message_id: id.clone(), mailbox_id: trash.id.clone() });
+        }
+        let result = actions::submit_all(&self.core.store, account_id, &moves);
+        self.core.poke();
+        result
+    }
+
+    fn respond_to_event(&self, id: &str, answer: &str) -> Result<()> {
+        self.check()?;
+        self.core
+            .with_connection_within(Some(TOOL_BUDGET), |conn| async move { conn.respond_to_event(id, answer).await })?;
+        self.core.store.agenda_forget_event(self.check()?, id)
+    }
+
+    fn unsubscribe(&self, message_id: &str, one_click_host: Option<&str>, mail_to: Option<&str>) -> Result<()> {
+        self.check()?;
+        // The list must still offer exactly what the card showed.
+        let options = self.core.unsubscribe_options_for(message_id)?;
+        let host = options
+            .one_click
+            .as_deref()
+            .and_then(|u| url::Url::parse(u).ok())
+            .and_then(|u| u.host_str().map(str::to_string));
+        let to = options.mail.as_ref().map(|m| m.to.clone());
+        if host.as_deref() != one_click_host || to.as_deref() != mail_to {
+            return Err(Error::invalid("the way to leave this list changed since it was suggested"));
+        }
+        self.core.unsubscribe(message_id.to_string())
     }
 
     fn remove_new_folder(&self, id: &str) -> Result<()> {

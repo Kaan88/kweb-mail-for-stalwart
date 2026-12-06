@@ -17,6 +17,7 @@ pub mod changes;
 pub mod chat;
 pub mod events;
 pub mod insights;
+pub mod mail_acts;
 pub mod models;
 pub mod prompts;
 pub mod provider;

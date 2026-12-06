@@ -15,7 +15,7 @@ use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime};
 use serde_json::Value;
 
 use super::{
-    abilities, events, prompts, tasks,
+    abilities, events, mail_acts, prompts, tasks,
     tools::{
         bool_arg, check_id, id_arg, int_arg, optional_id, text_arg, zone_of, Env, Look, Reader, ACTIONS_OFF,
         MESSAGES_PER_CHANGE, NO_FOLDER, NO_MESSAGE,
@@ -98,6 +98,15 @@ pub trait Writer {
     ) -> std::result::Result<Option<String>, (Error, Option<String>)>;
     /// Puts back what `delete_event_checked` kept.
     fn restore_event(&self, snapshot: &str) -> Result<()>;
+    /// Reports the messages as spam (`is_spam`) or as not spam.
+    fn report_spam(&self, ids: &[String], is_spam: bool) -> Result<()>;
+    /// Moves the messages to the Trash (never destroys one).
+    fn move_to_trash(&self, ids: &[String]) -> Result<()>;
+    /// Answers an invitation; the server sends the reply to the organiser.
+    fn respond_to_event(&self, id: &str, answer: &str) -> Result<()>;
+    /// Leaves the list that sent the message, only while it still offers exactly what the card
+    /// showed (the one-click host and the mail address).
+    fn unsubscribe(&self, message_id: &str, one_click_host: Option<&str>, mail_to: Option<&str>) -> Result<()>;
 }
 
 /// How an applied change is taken back.
@@ -157,6 +166,16 @@ pub enum Undo {
     /// A deleted event or occurrence put back from its snapshot.
     RestoreEvent {
         snapshot: String,
+    },
+    /// Messages marked not spam again, then moved back where they were.
+    NotSpam {
+        ids: Vec<String>,
+        back: Vec<Action>,
+    },
+    /// The answer to an invitation sent again as it was (another reply to the organiser).
+    Answer {
+        id: String,
+        answer: String,
     },
 }
 
@@ -227,6 +246,11 @@ pub fn propose(reader: &dyn Reader, env: &Env<'_>, kind: AiToolKind, args: &serd
             return tasks::propose(&look, env, kind, args)
         }
         AiToolKind::ChangeEvent | AiToolKind::DeleteEvent => return events::propose(&look, env, kind, args),
+        AiToolKind::AnswerInvitation
+        | AiToolKind::ReportSpam
+        | AiToolKind::BlockSender
+        | AiToolKind::Unsubscribe
+        | AiToolKind::MoveToTrash => return mail_acts::propose(&look, env, kind, args),
         _ => return refuse(NOT_A_CHANGE),
     }
     let ids = ids_arg(args)?;
@@ -267,7 +291,7 @@ pub fn propose(reader: &dyn Reader, env: &Env<'_>, kind: AiToolKind, args: &serd
 }
 
 /// 1 to 50 distinct ids, in the order given.
-fn ids_arg(args: &Value) -> Result<Vec<String>> {
+pub(super) fn ids_arg(args: &Value) -> Result<Vec<String>> {
     let list = match args.get("message_ids") {
         Some(Value::Array(list)) => list,
         None | Some(Value::Null) => return refuse(NO_IDS),
@@ -298,7 +322,7 @@ fn archive_folder(folders: &[Mailbox]) -> Result<&Mailbox> {
     folders.iter().find(|f| role_of(f).as_deref() == Some("archive")).ok_or_else(|| Error::invalid(NO_ARCHIVE))
 }
 
-fn role_of(folder: &Mailbox) -> Option<String> {
+pub(super) fn role_of(folder: &Mailbox) -> Option<String> {
     folder.role.as_deref().map(|r| r.trim().to_ascii_lowercase())
 }
 
@@ -323,7 +347,7 @@ fn target_folder<'a>(folders: &'a [Mailbox], id: &str) -> Result<&'a Mailbox> {
 
 /// A message can be archived or moved when it is in exactly one folder (so that Undo can put
 /// it back) and that folder is not Trash, Junk or Drafts (so that Undo never moves into one).
-fn movable(header: &MessageHeader, folders: &[Mailbox]) -> Result<()> {
+pub(super) fn movable(header: &MessageHeader, folders: &[Mailbox]) -> Result<()> {
     let [only] = header.mailbox_ids.as_slice() else {
         return refuse(NOT_ONE_FOLDER);
     };
@@ -484,6 +508,9 @@ pub fn risk(change: &AiChange) -> AiRisk {
     if events::is_own(change) {
         return events::risk(change);
     }
+    if mail_acts::is_own(change) {
+        return AiRisk::Confirm;
+    }
     if messages_of(change).len() > CONFIRM_ABOVE {
         AiRisk::Confirm
     } else {
@@ -575,6 +602,9 @@ pub fn apply(reader: &dyn Reader, writer: &dyn Writer, change: &AiChange) -> App
     }
     if events::is_own(change) {
         return events::apply(writer, change);
+    }
+    if mail_acts::is_own(change) {
+        return mail_acts::apply(&Look(reader), writer, change);
     }
     // The inverse is complete before anything is done.
     match plan(&Look(reader), change) {
@@ -698,6 +728,11 @@ pub fn undo(writer: &dyn Writer, undo: &Undo) -> Result<()> {
             writer.change_event_fields(id, recurrence_id.as_deref(), from, to, *role, guests)
         }
         Undo::RestoreEvent { snapshot } => writer.restore_event(snapshot),
+        Undo::NotSpam { ids, back } => {
+            writer.report_spam(ids, false)?;
+            writer.submit_all(back)
+        }
+        Undo::Answer { id, answer } => writer.respond_to_event(id, answer),
     }
 }
 

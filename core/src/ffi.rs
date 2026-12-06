@@ -2625,6 +2625,11 @@ impl Core {
 
 impl Core {
     /// What the unsubscribe headers of a message offer (network).
+    /// How the list that sent the message can be left, for the assistant's card.
+    pub(crate) fn unsubscribe_options_for(&self, message_id: &str) -> Result<crate::unsubscribe::Options> {
+        self.unsubscribe_options(message_id)
+    }
+
     fn unsubscribe_options(&self, message_id: &str) -> Result<crate::unsubscribe::Options> {
         let (urls, post) = self.with_connection(|conn| async move { conn.unsubscribe_headers(message_id).await })?;
         Ok(crate::unsubscribe::read(&urls, post.as_deref()))
