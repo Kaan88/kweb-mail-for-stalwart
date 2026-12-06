@@ -1,0 +1,3 @@
+- Second navigation review: spoken names on buttons, Home tiles and Back, Mark done on tasks, Settings by account, labels in the mail list.
+- Large text and edge-to-edge fixes, cleaner previews.
+- Assistant answers show Markdown; deleting earlier chats can be undone.

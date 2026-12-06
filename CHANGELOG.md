@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.4
+
+- Second navigation review: TalkBack names on the main buttons, a Starred tile that counts right, Home tiles that open the right thing with Back returning to Home, Discard draft in compose, a search that opens the keyboard once, and your place kept in a conversation after the assistant.
+- Tasks: Mark done and Mark as not done.
+- Settings shows whose settings they are, with This account and App groups. The drawer lists the standard folders first, labels open in the mail list, the list menu has Mark all as read, and search works with only filters.
+- The bottom bar stays the same across accounts, accounts with the same first letter get two-letter avatars.
+- Large text and edge-to-edge fixes, the formatting bar sits on the keyboard, cleaner previews, and wording fixes.
+- Assistant: answers show Markdown, with a question before a link opens; deleting earlier chats can be undone.
+- A new README with screenshots.
+
 ## 0.3.3
 
 - Navigation: the drawer folds its folders and has a Scheduled entry, each account has its own avatar colour, the Home tile and Back behave as expected, the folder chip shows where you are, and tapping a tab scrolls to the top.
