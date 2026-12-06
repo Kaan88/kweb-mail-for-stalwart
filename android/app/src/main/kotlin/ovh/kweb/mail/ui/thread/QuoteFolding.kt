@@ -21,6 +21,12 @@ object QuoteFolding {
 
     fun foldAll(messageCount: Int): Boolean = messageCount >= LONG_CONVERSATION
 
+    // A subject that starts with a forward prefix (FW, Fwd, WG, ILT, and the same with "[...]" or repeated).
+    private val forwardSubject = Regex("^\\s*(?:(?:re|aw|sv)\\s*:\\s*)*(?:fwd?|wg|tr|rv|rif|enc|ilt|vs|vl|doorst)\\s*:", RegexOption.IGNORE_CASE)
+
+    /** True when [subject] says the message is a forward, so the history Outlook writes under it is what the mail is about. */
+    fun isForwardSubject(subject: String): Boolean = forwardSubject.containsMatchIn(subject.replace('İ', 'i').replace('ı', 'i').replace("i̇", "i"))
+
     private val opening = Regex("<(blockquote|div)\\b[^<>]*>", RegexOption.IGNORE_CASE)
 
     // Two linear steps (the attribute with a possessive value, then the word inside it): one pattern that tried both would
@@ -123,7 +129,7 @@ object QuoteFolding {
     }
 
     /** The outermost quotes of [html], as ranges (start inclusive, end exclusive as `first until end`), in order. */
-    internal fun quoteRanges(html: String): List<IntRange> {
+    internal fun quoteRanges(html: String, forward: Boolean = false): List<IntRange> {
         val found = mutableListOf<IntRange>()
         // A quote that is never closed: no later start tag of that name can be closed either, so it is not looked for again.
         val unclosed = HashSet<String>()
@@ -144,7 +150,7 @@ object QuoteFolding {
             found.add(m.range.first until end)
             at = end
         }
-        return withOutlook(html, found)
+        return if (forward) found else withOutlook(html, found)
     }
 
     // Outlook (web, new and desktop) writes no wrapper round the history of a reply: a rule, a From/Sent/To/Subject block and
@@ -231,11 +237,11 @@ object QuoteFolding {
 
     /**
      * [html] with its quotes wrapped in `<details class="kq"><summary>...</summary>...</details>`, those that [foldAll] says
-     * or that are long. Unchanged when there is no quote to fold or when nothing but quotes would be left to read.
+     * or that are long. With [forward] (the subject says so) Outlook's history is not a quote. Unchanged when there is no quote to fold or when nothing but quotes would be left to read.
      */
-    fun foldHtml(html: String, label: String, foldAll: Boolean): String {
+    fun foldHtml(html: String, label: String, foldAll: Boolean, forward: Boolean = false): String {
         if (html.length > MAX_FOLDED) return html
-        val all = quoteRanges(html)
+        val all = quoteRanges(html, forward)
         if (all.isEmpty()) return html
         // Where the last thing to read outside the quotes ends: a quote after it is a trailing quote (the reply's own text is
         // above it), and only such a quote is folded for being in a long conversation. A quote with text after it (a pull
@@ -298,6 +304,8 @@ object QuoteFolding {
             if (header.none { sentLine.matches(it) }) continue
             // With no rule above it the block must be Outlook's own ("Sent:", not a forward's "Date:").
             if (!separator && header.none { bareSent.containsMatchIn(it) }) continue
+            // "-----Original Message-----" with nothing of the sender's own above it is a forward, not a reply.
+            if (originalMessage.matches(line) && lines.subList(0, i).all { it.isBlank() }) return -1
             return i
         }
         return -1
@@ -309,7 +317,7 @@ object QuoteFolding {
      * quoted when [foldAll] says or when it is long; otherwise it stays in the open text. One open part when there is nothing to
      * fold or nothing but quotes.
      */
-    fun splitText(text: String, foldAll: Boolean): List<Part> {
+    fun splitText(text: String, foldAll: Boolean, forward: Boolean = false): List<Part> {
         val lines = text.split("\n")
         val runs = mutableListOf<IntRange>()
         var i = 0
@@ -341,7 +349,7 @@ object QuoteFolding {
             i = last + 1
         }
         // Outlook's history: from its separator line to the end of the text (what is quoted in it with ">" goes with it).
-        val outlook = outlookTextStart(lines)
+        val outlook = if (forward) -1 else outlookTextStart(lines)
         if (outlook >= 0) {
             val before = runs.filter { it.last < outlook }
             runs.clear()

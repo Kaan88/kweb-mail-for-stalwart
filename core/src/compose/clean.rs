@@ -161,13 +161,19 @@ pub fn clean(html: &str, keep_cids: &[String]) -> String {
 /// only there to tell the sender who opened the mail, and a quote must not carry it into a new
 /// message. A real remote picture and a `cid:` or `data:` one are kept. Tags are read one at a
 /// time with their quotes respected; a comment is skipped whole; the work is linear.
+///
+/// A remote picture inside an element that is `display:none` is dropped too (the reader never saw
+/// it), and a hidden element's own `url(...)` style declarations (a background that loads) go.
 fn without_trackers(html: &str) -> Cow<'_, str> {
-    if !html.as_bytes().windows(4).any(|w| w[0] == b'<' && w[1..4].eq_ignore_ascii_case(b"img")) {
+    let has = |word: &[u8]| html.as_bytes().windows(word.len()).any(|w| w.eq_ignore_ascii_case(word));
+    if !has(b"<img") && !has(b"url(") {
         return Cow::Borrowed(html);
     }
     let bytes = html.as_bytes();
     let mut out = String::with_capacity(html.len());
     let (mut copied, mut at) = (0, 0);
+    // The names of the open hidden elements, as far as they nest in their own name.
+    let mut hidden: Vec<String> = Vec::new();
     while at < bytes.len() {
         if bytes[at] != b'<' {
             at += 1;
@@ -177,14 +183,43 @@ fn without_trackers(html: &str) -> Cow<'_, str> {
             at = html[at + 4..].find("-->").map_or(bytes.len(), |end| at + 4 + end + 3);
             continue;
         }
+        // Only `<` and a letter or `/` starts a tag; "a < b" is text.
+        if !bytes.get(at + 1).is_some_and(|b| b.is_ascii_alphabetic() || *b == b'/') {
+            at += 1;
+            continue;
+        }
         let Some(end) = tag_end(bytes, at) else { break };
-        let named_img = end - at > 4 && bytes[at + 1..at + 4].eq_ignore_ascii_case(b"img") && {
-            let next = bytes[at + 4];
-            next.is_ascii_whitespace() || next == b'/' || next == b'>'
-        };
-        if named_img && is_tracker(&html[at..end]) {
-            out.push_str(&html[copied..at]);
-            copied = end;
+        let tag = &html[at..end];
+        let closing = bytes[at + 1] == b'/';
+        let name: String =
+            tag[if closing { 2 } else { 1 }..].chars().take_while(char::is_ascii_alphanumeric).collect::<String>();
+        let name = name.to_ascii_lowercase();
+        if name == "img" && !closing {
+            if is_tracker(tag) || (!hidden.is_empty() && is_remote(tag)) {
+                out.push_str(&html[copied..at]);
+                copied = end;
+            }
+        } else if !hidden.is_empty() {
+            if hidden.last() == Some(&name) {
+                if closing {
+                    hidden.pop();
+                } else {
+                    hidden.push(name);
+                }
+            }
+        } else if !closing && !tag.ends_with("/>") && !is_void(&name) {
+            let attrs = attributes(tag);
+            let style = attrs.iter().find(|(n, _)| n == "style").map(|(_, v)| v.as_str()).unwrap_or("");
+            if attrs.iter().any(|(n, _)| n == "hidden") || hides(style) {
+                hidden.push(name);
+                if style.to_ascii_lowercase().contains("url(") {
+                    let kept: Vec<&str> =
+                        style.split(';').filter(|d| !d.to_ascii_lowercase().contains("url(")).collect();
+                    out.push_str(&html[copied..at]);
+                    out.push_str(&tag.replacen(style, &kept.join(";"), 1));
+                    copied = end;
+                }
+            }
         }
         at = end;
     }
@@ -192,17 +227,63 @@ fn without_trackers(html: &str) -> Cow<'_, str> {
     Cow::Owned(out)
 }
 
+fn is_void(name: &str) -> bool {
+    matches!(
+        name,
+        "br" | "hr"
+            | "meta"
+            | "link"
+            | "input"
+            | "col"
+            | "area"
+            | "base"
+            | "embed"
+            | "source"
+            | "wbr"
+            | "param"
+            | "track"
+    )
+}
+
+/// Whether the last `display` declaration of a style is `none`.
+fn hides(style: &str) -> bool {
+    let mut hidden = false;
+    for declaration in style.split(';') {
+        let Some((name, value)) = declaration.split_once(':') else { continue };
+        if name.trim().eq_ignore_ascii_case("display") {
+            hidden = value.replace("!important", "").trim().eq_ignore_ascii_case("none");
+        }
+    }
+    hidden
+}
+
+/// Whether an `<img>` start tag points at the network.
+fn is_remote(tag: &str) -> bool {
+    let src = attributes(tag).into_iter().find(|(n, _)| n == "src").map(|(_, v)| v).unwrap_or_default();
+    let src = src.trim().to_ascii_lowercase();
+    src.starts_with("http:") || src.starts_with("https:") || src.starts_with("//")
+}
+
 /// The end (exclusive) of the tag that starts at `at`, which has its quotes closed; `None` when
-/// the tag never ends.
+/// the tag never ends. A quote opens only right after `=` (and spaces), as in [`attributes`]: an
+/// apostrophe in an unquoted value or a quote in a name is not one. A `<` outside a quote ends the
+/// tag where it stands: it was not a tag, or the tag was broken off.
 fn tag_end(bytes: &[u8], at: usize) -> Option<usize> {
     let mut quote: Option<u8> = None;
+    let mut after_equals = false;
     for (i, &b) in bytes.iter().enumerate().skip(at + 1) {
         match (quote, b) {
             (Some(q), _) if b == q => quote = None,
             (Some(_), _) => {}
-            (None, b'"' | b'\'') => quote = Some(b),
+            (None, b'"' | b'\'') if after_equals => {
+                quote = Some(b);
+                after_equals = false;
+            }
             (None, b'>') => return Some(i + 1),
-            _ => {}
+            (None, b'<') => return Some(i),
+            (None, b'=') => after_equals = true,
+            (None, _) if b.is_ascii_whitespace() => {}
+            _ => after_equals = false,
         }
     }
     None
@@ -700,6 +781,43 @@ mod tests {
         assert!(cleaned.contains("a &lt;img width=1&gt; b"), "{cleaned}");
         // A tag that never ends is left to the cleaner.
         let _ = clean("<p>x</p><img src=\"https://t.example/a.gif width=1", &[]);
+    }
+
+    #[test]
+    fn an_apostrophe_in_an_unquoted_value_does_not_open_a_quote() {
+        let cleaned = clean("<p>a</p><img src=http://t.example/o.gif width=1 alt=Bob's><p>text after</p>", &[]);
+        assert!(!cleaned.contains("t.example") && cleaned.contains("text after"), "{cleaned}");
+        // A quote right after `=` still holds a `>`.
+        let cleaned = clean("<img src=\"https://t.example/o.gif\" alt='a>b' width=1><p>text after</p>", &[]);
+        assert!(!cleaned.contains("t.example") && cleaned.contains("text after"), "{cleaned}");
+    }
+
+    #[test]
+    fn a_stray_less_than_does_not_hide_a_real_tag() {
+        let cleaned =
+            clean("<p>a < b</p><img src=\"https://t.example/o.gif\" width=\"1\" height=\"1\"><p>end</p>", &[]);
+        assert!(!cleaned.contains("t.example") && cleaned.contains("a &lt; b") && cleaned.contains("end"), "{cleaned}");
+        let cleaned = clean("<p>if 1<2 then</p><p>x</p><img src=\"https://t.example/o.gif\" hidden>", &[]);
+        assert!(!cleaned.contains("t.example") && cleaned.contains("then"), "{cleaned}");
+    }
+
+    #[test]
+    fn a_remote_picture_in_a_hidden_element_goes() {
+        let html = "<p>Hello</p><div style=\"display:none\"><span><img src=\"https://t.example/o.gif\"></span></div>\
+                    <p>Bye</p><img src=\"https://x.example/photo.jpg\">";
+        let cleaned = clean(html, &[]);
+        assert!(!cleaned.contains("t.example") && cleaned.contains("x.example") && balanced(&cleaned), "{cleaned}");
+        // A hidden element's background that loads goes; a shown one's stays.
+        let cleaned = clean("<div style=\"display:none;background:url(https://t.example/b.gif)\">x</div>", &[]);
+        assert!(!cleaned.contains("t.example"), "{cleaned}");
+        let cleaned = clean("<div style=\"background:url(https://x.example/b.gif)\">x</div>", &[]);
+        assert!(cleaned.contains("x.example"), "{cleaned}");
+        // After the hidden element is closed a remote picture stays.
+        let cleaned = clean(
+            "<div hidden><div>a</div><img src=\"https://t.example/o.gif\"></div><img src=\"https://x.example/p.jpg\">",
+            &[],
+        );
+        assert!(!cleaned.contains("t.example") && cleaned.contains("x.example"), "{cleaned}");
     }
 
     /// Whether every element the HTML opens is closed again inside it.
