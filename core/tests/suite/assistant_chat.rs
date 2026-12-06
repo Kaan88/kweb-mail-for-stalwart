@@ -2090,3 +2090,73 @@ fn a_contact_is_added_from_a_sender_and_deleted_only_on_its_own_tap_and_made_aga
         (Some("urn:uuid:zoe"), Some("Z"))
     );
 }
+
+#[test]
+fn a_draft_sent_before_the_undo_is_not_thrown_away() {
+    let rig = ready();
+    let id = rig.mail("Lunch?", "Friday at noon?");
+    let turn = one_tool(&rig, "save_draft", json!({"kind": "reply", "message_id": id, "text": "Yes."}));
+    let proposal = &turn.proposals[0];
+    let draft_id = rig.core.ai_apply(proposal.id.clone()).unwrap().draft_id.unwrap();
+    let draft = rig.core.draft(draft_id).unwrap().unwrap();
+    rig.core.send(draft, 0).unwrap();
+    settle(&rig);
+    let said = refused(rig.core.ai_undo(proposal.id.clone()));
+    assert!(said.contains("draft is gone") || said.contains("being sent"), "{said}");
+}
+
+#[test]
+fn reply_all_goes_to_everyone_but_the_user_as_the_card_said() {
+    let rig = ready();
+    let id = rig.server.deliver("Maria", "maria@example.test", "Plans", "preview");
+    rig.server.set_bodies(&id, Some("Who comes?"), None);
+    rig.server.set_recipients(
+        &id,
+        &[("Me", "alice@example.test"), ("Bob", "bob@example.test")],
+        &[("Carol", "carol@example.test")],
+    );
+    settle(&rig);
+    let turn = one_tool(&rig, "save_draft", json!({"kind": "reply_all", "message_id": id, "text": "Me too."}));
+    let AiChange::SaveDraft { to, cc, .. } = &turn.proposals[0].change else { panic!() };
+    let emails = |l: &[kweb_core::model::AiRecipient]| l.iter().map(|r| r.email.clone()).collect::<Vec<_>>();
+    assert_eq!(emails(to), ["maria@example.test", "bob@example.test"]);
+    assert_eq!(emails(cc), ["carol@example.test"]);
+    let draft_id = rig.core.ai_apply(turn.proposals[0].id.clone()).unwrap().draft_id.unwrap();
+    let draft = rig.core.draft(draft_id).unwrap().unwrap();
+    let plain = |l: &[kweb_core::model::Address]| l.iter().map(|a| a.email.clone()).collect::<Vec<_>>();
+    assert_eq!((plain(&draft.to), plain(&draft.cc)), (emails(to), emails(cc)), "saved exactly as the card showed");
+}
+
+#[test]
+fn an_encrypted_message_inside_a_signed_one_is_not_answered() {
+    let rig = ready();
+    let id = rig.server.deliver("Bob", "bob@example.test", "Secret", "x");
+    let raw =
+        std::fs::read(format!("{}/tests/fixtures/crypto/pgp-encrypted-signed-bob.eml", env!("CARGO_MANIFEST_DIR")))
+            .unwrap();
+    rig.server.set_raw(&id, &raw);
+    settle(&rig);
+    let turn = one_tool(&rig, "save_draft", json!({"kind": "reply", "message_id": id, "text": "Yes."}));
+    assert!(turn.proposals.is_empty());
+    assert!(result_of(&rig, "c1").contains("encrypted"), "{}", result_of(&rig, "c1"));
+}
+
+#[test]
+fn the_undo_of_a_contact_change_puts_back_the_exact_properties() {
+    let rig = ready();
+    let id = rig.server.add_contact(json!({
+        "uid": "urn:uuid:ann",
+        "name": { "@type": "Name", "full": "Ann Lee", "isOrdered": true, "components": [
+            { "@type": "NameComponent", "kind": "given", "value": "Ann" },
+            { "@type": "NameComponent", "kind": "surname", "value": "Lee" } ] },
+        "phones": { "p1": { "@type": "Phone", "number": "+1 555", "contexts": { "work": true }, "pref": 1, "features": { "mobile": true } } },
+    }));
+    let before = rig.server.contact_card(&id).unwrap();
+    let turn = one_tool(&rig, "change_contact", json!({"contact_id": id, "name": "Ann B. Lee", "phone": "+1 666"}));
+    let proposal = &turn.proposals[0];
+    rig.core.ai_apply(proposal.id.clone()).unwrap();
+    assert_eq!(rig.server.contact_card(&id).unwrap()["phones"]["p1"]["number"], "+1 666");
+    rig.core.ai_undo(proposal.id.clone()).unwrap();
+    let after = rig.server.contact_card(&id).unwrap();
+    assert_eq!((&after["name"], &after["phones"]), (&before["name"], &before["phones"]));
+}

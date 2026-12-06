@@ -73,6 +73,10 @@ fn still_signed_in<'a>(core: &Core, account_id: &'a str) -> Result<&'a str> {
 pub(super) struct CoreReader<'a> {
     pub(super) core: &'a Core,
     pub(super) account_id: String,
+    /// The conversation the chat was opened about.
+    pub(super) about: Option<String>,
+    /// The addresses of contacts this chat added.
+    pub(super) added: Vec<String>,
 }
 
 impl CoreReader<'_> {
@@ -239,20 +243,26 @@ impl Reader for CoreReader<'_> {
         })
     }
 
+    fn about_thread(&self) -> Option<String> {
+        self.about.clone()
+    }
+
+    fn chat_added(&self) -> Vec<String> {
+        self.added.clone()
+    }
+
     fn is_encrypted(&self, message_id: &str) -> Result<bool> {
         self.check()?;
-        use crate::crypto::{analyze, types::CryptoKind};
         let id = message_id;
         let structure = self
             .core
             .with_connection_within(Some(TOOL_BUDGET), |conn| async move { conn.message_structure(id).await })?;
-        let kind = structure.as_ref().map_or(CryptoKind::None, |s| analyze::kind_from_types(&s.tree));
-        if matches!(kind, CryptoKind::PgpEncrypted | CryptoKind::SmimeOpaque) {
+        if structure.as_ref().is_some_and(|s| crate::assistant::drafts::has_encrypted_part(&s.tree)) {
             return Ok(true);
         }
-        // Armored text in the body: an encrypted one is never quoted either.
         let body = self.body(message_id)?;
-        Ok(body.text.as_deref().is_some_and(|t| t.contains("-----BEGIN PGP MESSAGE-----")))
+        Ok(crate::assistant::drafts::armored(body.text.as_deref())
+            || crate::assistant::drafts::armored(body.html.as_deref()))
     }
 
     fn address_books(&self) -> Result<Vec<crate::model::AddressBook>> {
@@ -664,29 +674,50 @@ impl Writer for CoreWriter<'_> {
             self.check()?;
             self.core.save_draft(draft)
         })();
-        if saved.is_err() {
-            let _ = self.core.discard_draft(id);
+        if let Err(e) = saved {
+            // The draft made for the card must not stay behind: when it cannot be thrown away, say so.
+            return match self.core.discard_draft(id) {
+                Ok(()) => Err(e),
+                Err(_) => Err(Error::invalid("the draft could not be finished and is left in Drafts")),
+            };
         }
         saved
     }
 
     fn discard_chat_draft(&self, saved: &crate::model::Draft) -> Result<()> {
         let account_id = self.check()?;
-        let Some(row) = self.core.store.draft_get(account_id, &saved.id)? else { return Ok(()) };
-        if row.state != crate::store::DraftState::Draft {
-            return Err(Error::invalid("the draft is being sent; it is kept"));
-        }
-        if !crate::assistant::drafts::unchanged(&row.draft, saved) {
-            return Err(Error::invalid("the draft was changed since it was saved; it is kept"));
-        }
-        self.core.discard_draft(saved.id.clone())
+        // Checked and thrown away in one write; a message being sent or held back is never touched.
+        let same = |now: &crate::model::Draft| crate::assistant::drafts::unchanged(now, saved);
+        self.core.store.draft_discard_if(account_id, &saved.id, &same)?;
+        self.core.poke();
+        Ok(())
     }
 
-    fn add_contact(&self, contact: &crate::model::Contact) -> Result<String> {
+    fn add_contact(&self, contact: &crate::model::Contact, uid: &str) -> Result<String> {
         self.check()?;
-        let id = self.core.save_contact(None, contact.clone())?;
-        self.check()?;
+        let id = self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move {
+            conn.chat_add_contact(contact, uid).await
+        })?;
+        self.refresh_card(&id);
         Ok(id)
+    }
+
+    fn contact_with_uid(&self, uid: &str) -> Result<Option<String>> {
+        self.check()?;
+        let found = self
+            .core
+            .with_connection_within(Some(TOOL_BUDGET), |conn| async move { Ok(conn.contact_with_uid(Some(uid)).await) })
+            .unwrap_or(None);
+        Ok(found)
+    }
+
+    fn restore_contact(&self, id: &str, props: &str, after: &crate::model::AiContactFields) -> Result<()> {
+        self.check()?;
+        self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move {
+            conn.chat_restore_contact(id, props, after).await
+        })?;
+        self.refresh_card(id);
+        Ok(())
     }
 
     fn change_contact(
@@ -694,13 +725,13 @@ impl Writer for CoreWriter<'_> {
         id: &str,
         before: &crate::model::AiContactFields,
         after: &crate::model::AiContactFields,
-    ) -> Result<()> {
+    ) -> Result<String> {
         self.check()?;
-        self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move {
+        let kept = self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move {
             conn.chat_change_contact(id, before, after).await
         })?;
         self.refresh_card(id);
-        Ok(())
+        Ok(kept)
     }
 
     fn delete_contact_checked(
@@ -715,6 +746,12 @@ impl Writer for CoreWriter<'_> {
             .with_connection_within(Some(TOOL_BUDGET), |conn| async move { conn.contact_card_raw(id).await })
             .map_err(plain)?;
         check(&crate::jmap::contact_from_card(&raw)).map_err(plain)?;
+        // Its Undo finds it again by its uid: a card without one is not deleted here.
+        if raw["uid"].as_str().is_none_or(str::is_empty) {
+            return Err(plain(Error::invalid(
+                "that contact has no uid, so it could not be made again; the assistant does not delete it",
+            )));
+        }
         let state = state.as_deref();
         let destroyed = self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move {
             conn.destroy_contact_if_unchanged(id, state).await
@@ -937,7 +974,21 @@ impl Core {
             limits: assistant::request::Limits::of(settings.context_size),
         };
         let today = today_in(zone, at);
-        let reader = CoreReader { core: self, account_id: account_id.clone() };
+        let added = copy
+            .entries
+            .iter()
+            .filter(|e| matches!(e.state, State::Applied(_)))
+            .filter_map(|e| match &e.proposal.change {
+                AiChange::AddContact { fields, .. } => Some(fields.email.clone()),
+                _ => None,
+            })
+            .collect();
+        let reader = CoreReader {
+            core: self,
+            account_id: account_id.clone(),
+            about: copy.about.as_ref().map(|a| a.thread_id.clone()),
+            added,
+        };
         let mut model =
             Live { core: self, endpoint: &endpoint, running: &running, instructions: &settings.instructions };
         let mut on_text = |piece: &str| listener.text(piece.to_string());
@@ -1343,7 +1394,7 @@ impl Core {
             }
             return Err(e);
         }
-        let reader = CoreReader { core: self, account_id: account_id.clone() };
+        let reader = CoreReader { core: self, account_id: account_id.clone(), about: None, added: Vec::new() };
         let writer = CoreWriter { core: self, account_id };
         let applied = changes::apply(&reader, &writer, &change);
         let done = if automatic { "done automatically, as the user allowed" } else { "done" };

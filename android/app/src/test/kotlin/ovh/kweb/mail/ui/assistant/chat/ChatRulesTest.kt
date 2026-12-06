@@ -535,11 +535,11 @@ class ChatRulesTest {
         val known = draft.copy(to = listOf(uniffi.kweb_core.AiRecipient("Ann", "ann@example.test", true)))
         assertNull(ChatRules.warning(AiProposal("p", AiRisk.CHANGE, known), Words))
         val fields = uniffi.kweb_core.AiContactFields("Zoë", "zoe@x.test", "+49 30", "")
-        val delete = AiChange.DeleteContact("c1", "Contacts", fields)
+        val delete = AiChange.DeleteContact("c1", "b", "Contacts", fields)
         assertEquals("delete contact", ChatRules.warning(AiProposal("p", AiRisk.CONFIRM, delete), Words))
         assertEquals(listOf(DetailField.NAME, DetailField.MAIL, DetailField.PHONE, DetailField.IN),
             ChatRules.detailLines(delete, Words, Locale.UK, zone).map { it.field })
-        val change = AiChange.ChangeContact("c1", "Contacts", fields, fields.copy(phone = "+49 31"))
+        val change = AiChange.ChangeContact("c1", "b", "Contacts", fields, fields.copy(phone = "+49 31"))
         assertEquals(DetailLine(DetailField.BEFORE, "+49 30"), ChatRules.detailLines(change, Words, Locale.UK, zone).last())
         // A delete whose answer was lost keeps its Undo.
         val failed = ChatRules.applyFailed(delete, CoreException.Temporary("offline"))

@@ -1165,13 +1165,17 @@ pub enum AiChange {
     /// `from_message`. Never automatic; its Undo deletes it while it is unchanged.
     AddContact {
         fields: AiContactFields,
+        book_id: String,
         book_name: String,
+        /// The uid the contact is made with, fixed when suggested: a second try finds it.
+        uid: String,
         from_message: Option<AiMessageRef>,
     },
     /// A contact of the user's own address book changed from `before` to `after`; only the fields
     /// that differ are written. Never automatic.
     ChangeContact {
         contact_id: String,
+        book_id: String,
         book_name: String,
         before: AiContactFields,
         after: AiContactFields,
@@ -1180,6 +1184,7 @@ pub enum AiChange {
     /// makes it again from the server's own copy (the same uid).
     DeleteContact {
         contact_id: String,
+        book_id: String,
         book_name: String,
         fields: AiContactFields,
     },

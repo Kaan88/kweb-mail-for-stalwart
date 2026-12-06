@@ -197,7 +197,7 @@ impl Core {
         let prep = self.sparkle_prepare(&account_id, &task)?;
         let endpoint = assistant::endpoint(&settings, &*self.secrets)?;
         let host = assistant::settings::host_label(&assistant::settings::check_base_url(&settings.base_url)?);
-        let reader = CoreReader { core: self, account_id: account_id.clone() };
+        let reader = CoreReader { core: self, account_id: account_id.clone(), about: None, added: Vec::new() };
 
         let (answer, usage, steps) = match prep.kind {
             Kind::Look => {
@@ -482,7 +482,7 @@ impl Core {
             true => Ok(()),
             false => Err(Error::invalid("today's date must be written like 2026-11-15")),
         };
-        let reader = CoreReader { core: self, account_id: account_id.to_string() };
+        let reader = CoreReader { core: self, account_id: account_id.to_string(), about: None, added: Vec::new() };
         let sender = |h: &crate::model::MessageHeader| {
             rules::address_text(&Address { name: h.from_name.clone(), email: h.from_email.clone() })
         };

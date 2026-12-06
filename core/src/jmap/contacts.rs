@@ -188,26 +188,34 @@ impl Connection {
 // ---- the assistant's changes (`assistant::people`), own address books only ----
 
 impl Connection {
-    /// Changes the fields a card of the chat shows from `before` to `after`: only what differs,
+    /// Changes the fields a card of the chat shows from `before` to `after`: only those fields,
     /// only while the contact still shows `before`, as of the state it was read at (a change in
-    /// between is refused, not merged). Already `after` is done.
-    pub async fn chat_change_contact(&self, id: &str, before: &AiContactFields, after: &AiContactFields) -> Result<()> {
+    /// between is refused, not merged). Returns the top-level properties the patch touches exactly
+    /// as they were (JSON; null for one that was not there), for the Undo.
+    pub async fn chat_change_contact(
+        &self,
+        id: &str,
+        before: &AiContactFields,
+        after: &AiContactFields,
+    ) -> Result<String> {
         let account = self.contacts_account_id();
         let books = self.address_books_in(&account).await?;
         let (card, state) = self.card_get_in(&account, id).await?;
         let now = jscontact::contact_from(&card);
-        let shown = people::fields_of(&now);
-        if shown == *after {
-            return Ok(());
-        }
-        if shown != *before {
+        if people::fields_of(&now) != *before {
             return Err(Error::invalid(people::CHANGED));
         }
+        // Only the changed fields: everything else is the card as it is, untrimmed.
         let wanted = people::with_fields(&now, before, after);
-        let clean = jscontact::validate(&wanted, &books, Some(&now))?;
-        let patch = jscontact::update_patch(&card, &clean, &now);
-        if patch.as_object().is_some_and(|fields| fields.is_empty()) {
-            return Ok(());
+        jscontact::validate(&wanted, &books, Some(&now))?;
+        let patch = jscontact::update_patch(&card, &wanted, &now);
+        let mut kept = serde_json::Map::new();
+        for key in patch.as_object().into_iter().flatten().map(|(k, _)| k) {
+            let top = key.split('/').next().unwrap_or(key).to_string();
+            kept.insert(top.clone(), card.get(&top).cloned().unwrap_or(Value::Null));
+        }
+        if kept.is_empty() {
+            return Err(Error::invalid(people::NOTHING_WRITTEN));
         }
         let mut args = json!({ "accountId": account, "update": { id: patch } });
         if let Some(state) = state {
@@ -216,7 +224,54 @@ impl Connection {
         match self.contacts_call(&[("ContactCard/set", args)]).await {
             Err(e) if is_state_mismatch(&e) => Err(Error::invalid(people::CHANGED)),
             Err(e) => Err(e),
+            Ok(responses) => {
+                updated(response(&responses, "ContactCard/set")?, id, NO_SUCH_CONTACT)?;
+                Ok(Value::Object(kept).to_string())
+            }
+        }
+    }
+
+    /// Puts back the properties `chat_change_contact` kept, only while the contact still shows
+    /// `after`, as of the state it was read at.
+    pub async fn chat_restore_contact(&self, id: &str, props: &str, after: &AiContactFields) -> Result<()> {
+        let props: Value = serde_json::from_str(props).map_err(|_| Error::invalid("there is nothing to put back"))?;
+        let account = self.contacts_account_id();
+        let (card, state) = self.card_get_in(&account, id).await?;
+        if people::fields_of(&jscontact::contact_from(&card)) != *after {
+            return Err(Error::invalid("the contact was changed since; it is kept as it is"));
+        }
+        let mut args = json!({ "accountId": account, "update": { id: props } });
+        if let Some(state) = state {
+            args["ifInState"] = json!(state);
+        }
+        match self.contacts_call(&[("ContactCard/set", args)]).await {
+            Err(e) if is_state_mismatch(&e) => {
+                Err(Error::invalid("the contact was changed since; it is kept as it is"))
+            }
+            Err(e) => Err(e),
             Ok(responses) => updated(response(&responses, "ContactCard/set")?, id, NO_SUCH_CONTACT),
+        }
+    }
+
+    /// Makes a contact with `uid` in the user's own address books; a create whose answer was lost
+    /// is found by its uid. Returns its id.
+    pub async fn chat_add_contact(&self, contact: &Contact, uid: &str) -> Result<String> {
+        let account = self.contacts_account_id();
+        let books = self.address_books_in(&account).await?;
+        let clean = jscontact::validate(contact, &books, None)?;
+        let mut object = jscontact::create_object(&clean);
+        object["uid"] = json!(uid);
+        let args = json!({ "accountId": account, "create": { CREATE_ID: object } });
+        let made = match self.contacts_call(&[("ContactCard/set", args)]).await {
+            Ok(responses) => created_id(response(&responses, "ContactCard/set")?),
+            Err(e) => Err(e),
+        };
+        match made {
+            Ok(id) => Ok(id),
+            Err(e) => match self.contact_with_uid(Some(uid)).await {
+                Some(found) => Ok(found),
+                None => Err(e),
+            },
         }
     }
 
@@ -246,7 +301,10 @@ impl Connection {
         let mut object = raw.as_object().cloned().ok_or_else(|| Error::invalid("there is nothing to make again"))?;
         object.remove("id");
         let uid = object.get("uid").and_then(Value::as_str).map(str::to_string);
-        if let Some(found) = self.contact_with_uid(uid.as_deref()).await? {
+        if uid.as_deref().is_none_or(str::is_empty) {
+            return Err(Error::invalid("there is nothing to make again"));
+        }
+        if let Some(found) = self.contact_with_uid(uid.as_deref()).await {
             return Ok(found);
         }
         let account = self.contacts_account_id();
@@ -258,8 +316,8 @@ impl Connection {
         match made {
             Ok(id) => Ok(id),
             Err(e) => match self.contact_with_uid(uid.as_deref()).await {
-                Ok(Some(found)) => Ok(found),
-                _ => Err(e),
+                Some(found) => Ok(found),
+                None => Err(e),
             },
         }
     }
@@ -288,12 +346,22 @@ impl Connection {
         }
     }
 
-    /// The id of the user's own contact with this uid, if there is one.
-    async fn contact_with_uid(&self, uid: Option<&str>) -> Result<Option<String>> {
-        let Some(uid) = uid.filter(|u| !u.is_empty()) else { return Ok(None) };
-        let args = json!({ "accountId": self.contacts_account_id(), "filter": { "uid": uid } });
-        let responses = self.contacts_call(&[("ContactCard/query", args)]).await?;
-        Ok(response(&responses, "ContactCard/query")?["ids"].get(0).and_then(Value::as_str).map(str::to_string))
+    /// The id of the user's own contact with this uid, if there is one: the server's query is
+    /// believed only when the card it names has that very uid. A lookup that fails is none.
+    pub async fn contact_with_uid(&self, uid: Option<&str>) -> Option<String> {
+        let uid = uid.filter(|u| !u.is_empty())?;
+        let account = self.contacts_account_id();
+        let args = json!({ "accountId": account, "filter": { "uid": uid } });
+        let responses = self.contacts_call(&[("ContactCard/query", args)]).await.ok()?;
+        let ids = response(&responses, "ContactCard/query").ok()?["ids"].as_array().cloned().unwrap_or_default();
+        for id in ids.iter().filter_map(Value::as_str) {
+            if let Ok((card, _)) = self.card_get_in(&account, id).await {
+                if card["uid"] == uid {
+                    return Some(id.to_string());
+                }
+            }
+        }
+        None
     }
 }
 

@@ -922,7 +922,7 @@ pub fn proposal_text(n: usize, proposal: &AiProposal) -> String {
             ),
             None,
         ),
-        AiChange::DeleteContact { contact_id, fields, book_name } => (
+        AiChange::DeleteContact { contact_id, fields, book_name, .. } => (
             format!(
                 "DELETE the contact {} <{}> ({}) from {}",
                 line(&fields.name),

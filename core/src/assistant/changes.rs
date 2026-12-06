@@ -126,13 +126,24 @@ pub trait Writer {
     fn discard_chat_draft(&self, _saved: &crate::model::Draft) -> Result<()> {
         Err(Error::invalid("drafts cannot be thrown away here"))
     }
-    /// Makes a contact in the user's own address book; returns its id.
-    fn add_contact(&self, _contact: &crate::model::Contact) -> Result<String> {
+    /// Makes a contact in the user's own address book with `uid`, or finds the one an earlier try
+    /// made with it; returns its id.
+    fn add_contact(&self, _contact: &crate::model::Contact, _uid: &str) -> Result<String> {
         Err(Error::invalid("contacts cannot be changed here"))
     }
     /// Changes a contact from `before` to `after` (the fields the chat shows), only what differs and
-    /// only while it is still `before`, as of the state it was read at; already `after` is done.
-    fn change_contact(&self, _id: &str, _before: &AiContactFields, _after: &AiContactFields) -> Result<()> {
+    /// only while it is still `before`, as of the state it was read at. Returns the touched
+    /// properties of the card exactly as they were (JSON), for the Undo.
+    fn change_contact(&self, _id: &str, _before: &AiContactFields, _after: &AiContactFields) -> Result<String> {
+        Err(Error::invalid("contacts cannot be changed here"))
+    }
+    /// The id of the user's own contact made with `uid`, checked on the card itself; None when
+    /// there is none or the lookup fails.
+    fn contact_with_uid(&self, _uid: &str) -> Result<Option<String>> {
+        Ok(None)
+    }
+    /// Puts back the properties `change_contact` kept, only while the contact still shows `after`.
+    fn restore_contact(&self, _id: &str, _props: &str, _after: &AiContactFields) -> Result<()> {
         Err(Error::invalid("contacts cannot be changed here"))
     }
     /// Reads the contact, lets `check` refuse it, and deletes it as of that read. Returns the
@@ -265,11 +276,11 @@ pub enum Undo {
         id: String,
         fields: AiContactFields,
     },
-    /// A contact's fields set back from `from` to `to`, only while they are still `from`.
-    ContactFields {
+    /// A contact's touched properties put back exactly (`props`, JSON), only while it shows `after`.
+    ContactRestore {
         id: String,
-        from: AiContactFields,
-        to: AiContactFields,
+        props: String,
+        after: AiContactFields,
     },
     /// A deleted contact made again from the server's JSON of it (a new id, the same uid).
     RecreateContact {
@@ -850,7 +861,7 @@ pub fn undo(writer: &dyn Writer, undo: &Undo) -> Result<()> {
         Undo::Answer { id, answer, expect } => writer.respond_to_event(id, answer, Some(expect)),
         Undo::Draft { saved } => writer.discard_chat_draft(saved),
         Undo::NewContact { id, fields } => writer.remove_new_contact(id, fields),
-        Undo::ContactFields { id, from, to } => writer.change_contact(id, from, to),
+        Undo::ContactRestore { id, props, after } => writer.restore_contact(id, props, after),
         Undo::RecreateContact { raw } => writer.recreate_contact(raw).map(|_| ()),
         Undo::Unblock { before, after, previous_active, filters_id, away_was_on } => {
             mail_acts::unblock_rules(writer, before, after)?;
@@ -892,7 +903,7 @@ pub fn may_retry(undo: &Undo) -> bool {
             | Undo::Unblock { .. }
             | Undo::Draft { .. }
             | Undo::NewContact { .. }
-            | Undo::ContactFields { .. }
+            | Undo::ContactRestore { .. }
             | Undo::RecreateContact { .. }
     )
 }

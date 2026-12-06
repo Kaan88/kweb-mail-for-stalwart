@@ -86,6 +86,14 @@ pub trait Reader {
     fn contact(&self, _id: &str) -> Result<Contact> {
         Err(Error::invalid("there is no such contact"))
     }
+    /// The conversation the chat was opened about, if it was.
+    fn about_thread(&self) -> Option<String> {
+        None
+    }
+    /// The addresses of contacts this chat added: they do not make an address known.
+    fn chat_added(&self) -> Vec<String> {
+        Vec::new()
+    }
 }
 
 /// What a run knows beside the mail: the phone's IANA zone, the time (Unix seconds), whether
@@ -976,6 +984,12 @@ impl Look<'_> {
     pub(super) fn contact(&self, id: &str) -> Result<Contact> {
         fixed(self.0.contact(id), NO_CONTACT)
     }
+    pub(super) fn about_thread(&self) -> Option<String> {
+        self.0.about_thread()
+    }
+    pub(super) fn chat_added(&self) -> Vec<String> {
+        self.0.chat_added()
+    }
 }
 
 // ---- arguments ----
@@ -1815,6 +1829,13 @@ pub(crate) mod fake {
         pub encrypted: RefCell<std::collections::HashSet<String>>,
         /// The own contacts: Zoë (`z1`) in the default book `b`.
         pub contacts: RefCell<Vec<(String, Contact)>>,
+        /// Contact id -> the uid it was made with.
+        pub uids: RefCell<HashMap<String, String>>,
+        /// The conversation the chat is about, and the addresses it added as contacts.
+        pub about: RefCell<Option<String>>,
+        pub added: RefCell<Vec<String>>,
+        /// The next contact write fails after it was done (its answer lost).
+        pub lose_answer: Cell<bool>,
     }
 
     pub(crate) fn zoe() -> Contact {
@@ -1909,6 +1930,10 @@ pub(crate) mod fake {
                 drafts: RefCell::new(Vec::new()),
                 encrypted: RefCell::new(Default::default()),
                 contacts: RefCell::new(vec![("z1".into(), zoe())]),
+                uids: RefCell::new(HashMap::new()),
+                about: RefCell::new(None),
+                added: RefCell::new(Vec::new()),
+                lose_answer: Cell::new(false),
                 away: RefCell::new(AwayMessage {
                     is_enabled: false,
                     from: None,
@@ -2054,6 +2079,12 @@ pub(crate) mod fake {
                 })
                 .cloned()
                 .collect())
+        }
+        fn about_thread(&self) -> Option<String> {
+            self.about.borrow().clone()
+        }
+        fn chat_added(&self) -> Vec<String> {
+            self.added.borrow().clone()
         }
         fn contact(&self, id: &str) -> Result<Contact> {
             self.up()?;
@@ -2366,7 +2397,9 @@ pub(crate) mod fake {
         }
         fn discard_chat_draft(&self, saved: &crate::model::Draft) -> Result<()> {
             let mut drafts = self.drafts.borrow_mut();
-            let Some(at) = drafts.iter().position(|d| d.id == saved.id) else { return Ok(()) };
+            let Some(at) = drafts.iter().position(|d| d.id == saved.id) else {
+                return Err(Error::invalid("the draft is gone: sent or thrown away"));
+            };
             if !super::super::drafts::unchanged(&drafts[at], saved) {
                 return Err(Error::invalid("the draft was changed since; it is kept"));
             }
@@ -2374,29 +2407,67 @@ pub(crate) mod fake {
             self.calls.borrow_mut().push(Call::DiscardDraft(saved.id.clone()));
             Ok(())
         }
-        fn add_contact(&self, contact: &Contact) -> Result<String> {
+        fn add_contact(&self, contact: &Contact, uid: &str) -> Result<String> {
             let id = format!("c{}", self.contacts.borrow().len() + 1);
             self.calls.borrow_mut().push(Call::AddContact(id.clone()));
             self.contacts.borrow_mut().push((id.clone(), contact.clone()));
+            self.uids.borrow_mut().insert(id.clone(), uid.to_string());
+            if self.lose_answer.replace(false) {
+                return Err(Error::temporary("the answer was lost"));
+            }
             Ok(id)
         }
+        fn contact_with_uid(&self, uid: &str) -> Result<Option<String>> {
+            let uids = self.uids.borrow();
+            let alive = |id: &String| self.contacts.borrow().iter().any(|(i, _)| i == id);
+            Ok(uids.iter().find(|(id, u)| *u == uid && alive(id)).map(|(id, _)| id.clone()))
+        }
+        // Written on its own (not with `people::with_fields`), so that a mistake there shows.
         fn change_contact(
             &self,
             id: &str,
             before: &crate::model::AiContactFields,
             after: &crate::model::AiContactFields,
-        ) -> Result<()> {
+        ) -> Result<String> {
             let mut contacts = self.contacts.borrow_mut();
             let (_, contact) = contacts.iter_mut().find(|(i, _)| i == id).ok_or_else(|| Error::invalid("gone"))?;
-            let now = super::super::people::fields_of(contact);
-            if now == *after {
-                return Ok(());
-            }
-            if now != *before {
+            if super::super::people::fields_of(contact) != *before {
                 return Err(Error::invalid(super::super::people::CHANGED));
             }
-            *contact = super::super::people::with_fields(contact, before, after);
+            let kept = serde_json::to_string(&*contact).unwrap();
+            if after.name != before.name {
+                contact.name = after.name.clone();
+                contact.given_name.clear();
+                contact.family_name.clear();
+            }
+            if after.email != before.email {
+                contact.emails[0].value = after.email.clone();
+            }
+            if after.phone != before.phone {
+                match (contact.phones.is_empty(), after.phone.is_empty()) {
+                    (true, false) => {
+                        contact.phones.push(crate::model::Labeled { label: String::new(), value: after.phone.clone() })
+                    }
+                    (false, true) => {
+                        contact.phones.remove(0);
+                    }
+                    (false, false) => contact.phones[0].value = after.phone.clone(),
+                    (true, true) => {}
+                }
+            }
+            if after.note != before.note {
+                contact.notes = after.note.clone();
+            }
             self.calls.borrow_mut().push(Call::ChangeContact(id.to_string()));
+            Ok(kept)
+        }
+        fn restore_contact(&self, id: &str, props: &str, after: &crate::model::AiContactFields) -> Result<()> {
+            let mut contacts = self.contacts.borrow_mut();
+            let (_, contact) = contacts.iter_mut().find(|(i, _)| i == id).ok_or_else(|| Error::invalid("gone"))?;
+            if super::super::people::fields_of(contact) != *after {
+                return Err(Error::invalid("the contact was changed since; it is kept as it is"));
+            }
+            *contact = serde_json::from_str(props).map_err(|_| Error::invalid("bad"))?;
             Ok(())
         }
         fn delete_contact_checked(

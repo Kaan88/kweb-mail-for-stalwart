@@ -35,6 +35,7 @@ const NO_TO: &str = "a new mail needs at least one address in 'to'";
 const TOO_MANY: &str = "a draft can have at most 20 recipients";
 const REPLY_ADDRESSES: &str =
     "a reply goes to the people the app's reply rules choose; leave out 'to' and 'cc', or use kind new";
+const BAD_NAME: &str = "a recipient's name cannot hold <, > or @";
 const NO_SUBJECT: &str = "a new mail needs a subject";
 /// The longest subject, in characters.
 const SUBJECT_CHARS: usize = 300;
@@ -86,6 +87,9 @@ fn parse_address(raw: &str) -> Result<Address> {
         (Some(at), true) => (raw[..at].trim().trim_matches('"').trim(), raw[at + 1..raw.len() - 1].trim()),
         _ => ("", raw),
     };
+    if name.contains(['<', '>', '@']) {
+        return refuse(BAD_NAME);
+    }
     if !rules::valid_address(email) {
         return Err(Error::invalid(format!(
             "\"{}\" is not a mail address",
@@ -116,25 +120,25 @@ fn once(list: Vec<Address>, seen: &mut HashSet<String>) -> Vec<Address> {
     list.into_iter().filter(|a| seen.insert(rules::address_key(&a.email))).collect()
 }
 
-/// The addresses a card counts as known: the user's own, the user's contacts' and everyone on the
-/// conversation of `about` (when there is one).
-fn known_addresses(look: &Look<'_>, about: Option<&MessageHeader>) -> Result<HashSet<String>> {
+/// The addresses a card counts as known: the user's own, the user's contacts' (not the ones this
+/// chat added) and everyone on the conversation `thread` (when there is one). For a reply that is
+/// the conversation answered; for a new mail only the one the chat was opened about, never a
+/// message the model names.
+fn known_addresses(look: &Look<'_>, thread: Option<&str>) -> Result<HashSet<String>> {
     let mut known: HashSet<String> = look.own_addresses()?.iter().map(|a| rules::address_key(a)).collect();
+    let added: HashSet<String> = look.chat_added().iter().map(|a| rules::address_key(a)).collect();
     for (_, contact) in look.contacts("")? {
-        known.extend(contact.emails.iter().map(|e| rules::address_key(&e.value)));
+        known.extend(contact.emails.iter().map(|e| rules::address_key(&e.value)).filter(|a| !added.contains(a)));
     }
-    if let Some(header) = about {
-        let mut thread = look.thread_of(&header.thread_id)?;
-        if thread.is_empty() {
-            thread.push(header.clone());
-        }
-        for h in &thread {
+    if let Some(thread) = thread {
+        for h in &look.thread_of(thread)? {
             known.insert(rules::address_key(&h.from_email));
             known.extend(h.to.iter().map(|a| rules::address_key(&a.email)));
-        }
-        let body = look.body_of(&header.id)?;
-        for a in body.to.iter().chain(&body.cc).chain(&body.reply_to) {
-            known.insert(rules::address_key(&a.email));
+            if let Ok(body) = look.body_of(&h.id) {
+                for a in body.to.iter().chain(&body.cc).chain(&body.reply_to) {
+                    known.insert(rules::address_key(&a.email));
+                }
+            }
         }
     }
     Ok(known)
@@ -198,7 +202,8 @@ pub(super) fn propose(look: &Look<'_>, env: &Env<'_>, args: &Value) -> Result<Ai
             let Some(id) = message_id else { return refuse("a reply needs 'message_id'") };
             let header = source(look, &id)?;
             let answer = reply_recipients(look, &header, all)?;
-            let known = known_addresses(look, Some(&header))?;
+            let mut known = known_addresses(look, Some(&header.thread_id))?;
+            known.insert(rules::address_key(&header.from_email));
             Ok(AiChange::SaveDraft {
                 reply_to: Some(super::changes::message_ref(&header, &folders)),
                 reply_all: all,
@@ -219,12 +224,7 @@ pub(super) fn propose(look: &Look<'_>, env: &Env<'_>, args: &Value) -> Result<Ai
                 return refuse(TOO_MANY);
             }
             let Some(subject) = subject else { return refuse(NO_SUBJECT) };
-            // A message named with a new mail is only the conversation its addresses are known from.
-            let about = match message_id {
-                Some(id) => Some(look.header(&id)?.ok_or_else(|| Error::invalid(NO_MESSAGE))?),
-                None => None,
-            };
-            let known = known_addresses(look, about.as_ref())?;
+            let known = known_addresses(look, look.about_thread().as_deref())?;
             Ok(AiChange::SaveDraft {
                 reply_to: None,
                 reply_all: false,
@@ -297,10 +297,27 @@ fn check(
     Ok(())
 }
 
+/// Whether a message's structure holds an encrypted part anywhere (also inside a signed one):
+/// OpenPGP/MIME, or S/MIME data that may be encrypted.
+pub fn has_encrypted_part(tree: &crate::crypto::mime::TypeTree) -> bool {
+    let media = tree.media.to_ascii_lowercase();
+    media == "multipart/encrypted"
+        || media == "application/pgp-encrypted"
+        || media.ends_with("pkcs7-mime")
+        || tree.children.iter().any(has_encrypted_part)
+}
+
+/// Whether a text (plain or HTML) carries an armored OpenPGP message.
+pub fn armored(text: Option<&str>) -> bool {
+    text.is_some_and(|t| t.contains("-----BEGIN PGP MESSAGE-----"))
+}
+
 /// Whether a draft as stored is still the one the chat saved: the recipients, the subject, the
 /// text and the files.
 pub fn unchanged(now: &crate::model::Draft, saved: &crate::model::Draft) -> bool {
-    now.to == saved.to
+    now.formats == saved.formats
+        && now.protection == saved.protection
+        && now.to == saved.to
         && now.cc == saved.cc
         && now.bcc == saved.bcc
         && now.subject == saved.subject
@@ -397,6 +414,25 @@ mod tests {
     #[test]
     fn a_new_mail_flags_addresses_nobody_knows() {
         let fake = Fake::with_mail(1);
+        let new = json!({ "kind": "new", "to": ["ann@example.test", "zoe@x.test"], "subject": "s", "text": "x", "message_id": "m1" });
+        // A message the model names makes no address known; the chat's own conversation does.
+        let AiChange::SaveDraft { to, .. } = suggest(&fake, new.clone()).unwrap() else { panic!() };
+        assert_eq!(to.iter().map(|r| r.known).collect::<Vec<_>>(), [false, true]);
+        // A contact this chat added counts for nothing.
+        fake.added.borrow_mut().push("ZOE@x.test".into());
+        let AiChange::SaveDraft { to, .. } = suggest(&fake, new).unwrap() else { panic!() };
+        assert_eq!(to.iter().map(|r| r.known).collect::<Vec<_>>(), [false, false]);
+        fake.added.borrow_mut().clear();
+        assert_eq!(
+            suggest(
+                &fake,
+                json!({ "kind": "new", "to": ["Boss <boss@x.test> <evil@y.test>"], "subject": "s", "text": "x" })
+            )
+            .unwrap_err()
+            .to_string(),
+            BAD_NAME
+        );
+        *fake.about.borrow_mut() = Some("t-m1".into());
         let change = suggest(
             &fake,
             json!({
@@ -425,6 +461,28 @@ mod tests {
             .contains("not a mail address"));
         let many: Vec<String> = (0..21).map(|i| format!("p{i}@x.test")).collect();
         assert_eq!(err(json!({ "kind": "new", "to": many, "subject": "s", "text": "x" })), TOO_MANY);
+    }
+
+    #[test]
+    fn an_encrypted_part_is_found_inside_a_signed_one_and_in_html() {
+        use crate::crypto::mime::TypeTree;
+        let leaf = |m: &str| TypeTree { media: m.into(), children: vec![] };
+        let signed = TypeTree {
+            media: "multipart/signed".into(),
+            children: vec![
+                TypeTree { media: "multipart/encrypted".into(), children: vec![leaf("application/pgp-encrypted")] },
+                leaf("application/pgp-signature"),
+            ],
+        };
+        assert!(has_encrypted_part(&signed));
+        assert!(has_encrypted_part(&leaf("application/x-pkcs7-mime")));
+        let plain = TypeTree {
+            media: "multipart/signed".into(),
+            children: vec![leaf("text/plain"), leaf("application/pgp-signature")],
+        };
+        assert!(!has_encrypted_part(&plain));
+        assert!(armored(Some("<p>-----BEGIN PGP MESSAGE-----</p>")));
+        assert!(!armored(Some("-----BEGIN PGP SIGNED MESSAGE-----")) && !armored(None));
     }
 
     #[test]

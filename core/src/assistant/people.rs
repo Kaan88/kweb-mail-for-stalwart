@@ -21,9 +21,12 @@ use crate::{
     Error, Result,
 };
 
+pub(crate) const NOTHING_WRITTEN: &str = "that would write nothing";
 pub(crate) const CHANGED: &str = "the contact changed since it was suggested";
 const NO_BOOK: &str = "the user has no address book that can be added to";
 const READ_ONLY: &str = "that contact is in an address book the user cannot change";
+const CUT: &str = "that contact has a field too long to show on a card; the assistant does not change it";
+const SECOND: &str = "that contact has more than one; the first cannot be taken away here";
 const NOTHING: &str = "that changes nothing";
 const NO_NAME: &str = "give the contact a name or a mail address";
 const BAD_EMAIL: &str = "the argument 'email' must be one mail address";
@@ -115,14 +118,25 @@ fn book_for_new(books: &[AddressBook]) -> Result<&AddressBook> {
         .ok_or_else(|| Error::invalid(NO_BOOK))
 }
 
-/// The contact as it is now, if the assistant may change it, with its book's name.
+/// The contact as it is now, if the assistant may change it, with its book's name. A contact
+/// whose shown fields would be cut on a card is not changed or deleted: the card must show it whole.
 fn own_contact(look: &Look<'_>, id: &str) -> Result<(Contact, String)> {
     let contact = look.contact(id)?;
     let books = look.address_books()?;
-    match books.iter().find(|b| b.id == contact.address_book_id) {
-        Some(book) if book.may_write => Ok((contact, book.name.clone())),
-        _ => refuse(READ_ONLY),
+    let book = match books.iter().find(|b| b.id == contact.address_book_id) {
+        Some(book) if book.may_write => book.name.clone(),
+        _ => return refuse(READ_ONLY),
+    };
+    let shown = fields_of(&contact);
+    let first = |list: &[Labeled]| list.first().map_or(String::new(), |l| l.value.trim().to_string());
+    let whole = shown.name == contact.name.trim()
+        && shown.email == first(&contact.emails)
+        && shown.phone == first(&contact.phones)
+        && shown.note == contact.notes.trim();
+    if !whole {
+        return refuse(CUT);
     }
+    Ok((contact, book))
 }
 
 fn email_arg(args: &Value) -> Result<Option<String>> {
@@ -220,7 +234,9 @@ pub(super) fn propose(look: &Look<'_>, kind: AiToolKind, args: &Value) -> Result
             let folders = look.folders()?;
             Ok(AiChange::AddContact {
                 fields,
+                book_id: book.id.clone(),
                 book_name: book.name.clone(),
+                uid: crate::jmap::new_contact_uid()?,
                 from_message: from.map(|h| changes::message_ref(&h, &folders)),
             })
         }
@@ -247,6 +263,11 @@ pub(super) fn propose(look: &Look<'_>, kind: AiToolKind, args: &Value) -> Result
             if after == before {
                 return refuse(NOTHING);
             }
+            if (after.phone.is_empty() && !before.phone.is_empty() && contact.phones.len() > 1)
+                || (after.email.is_empty() && !before.email.is_empty() && contact.emails.len() > 1)
+            {
+                return refuse(SECOND);
+            }
             if after.email != before.email && !after.email.is_empty() {
                 if let Some(other) = holder(look, &after.email)?.filter(|other| *other != id) {
                     return Err(Error::invalid(format!(
@@ -255,12 +276,14 @@ pub(super) fn propose(look: &Look<'_>, kind: AiToolKind, args: &Value) -> Result
                     )));
                 }
             }
-            Ok(AiChange::ChangeContact { contact_id: id, book_name, before, after })
+            let book_id = contact.address_book_id.clone();
+            Ok(AiChange::ChangeContact { contact_id: id, book_id, book_name, before, after })
         }
         AiToolKind::DeleteContact => {
             let id = id_arg(args, "contact_id")?;
             let (contact, book_name) = own_contact(look, &id)?;
-            Ok(AiChange::DeleteContact { contact_id: id, book_name, fields: fields_of(&contact) })
+            let book_id = contact.address_book_id.clone();
+            Ok(AiChange::DeleteContact { contact_id: id, book_id, book_name, fields: fields_of(&contact) })
         }
         _ => refuse("that tool suggests no change"),
     }
@@ -274,11 +297,15 @@ pub(super) fn apply(look: &Look<'_>, writer: &dyn Writer, change: &AiChange) -> 
     };
     let failed = |e: Error, undo: Option<Undo>| Applied { result: Err(e), undo };
     match change {
-        AiChange::AddContact { fields, book_name, .. } => {
+        AiChange::AddContact { fields, book_id, uid, .. } => {
             let made = (|| {
+                // An earlier try that went through is found by its uid, not made twice.
+                if let Some(id) = writer.contact_with_uid(uid)? {
+                    return Ok(id);
+                }
                 let books = look.address_books()?;
                 let book = book_for_new(&books)?;
-                if book.name != *book_name {
+                if book.id != *book_id {
                     return refuse(CHANGED);
                 }
                 if !fields.email.is_empty() && holder(look, &fields.email)?.is_some() {
@@ -299,28 +326,28 @@ pub(super) fn apply(look: &Look<'_>, writer: &dyn Writer, change: &AiChange) -> 
                     addresses: Vec::new(),
                     notes: fields.note.clone(),
                 };
-                writer.add_contact(&contact)
+                writer.add_contact(&contact, uid)
             })();
             match made {
                 Ok(id) => done(Some(Undo::NewContact { id, fields: fields.clone() })),
                 Err(e) => failed(e, None),
             }
         }
-        AiChange::ChangeContact { contact_id, before, after, .. } => {
-            let changed = own_contact(look, contact_id).and_then(|_| writer.change_contact(contact_id, before, after));
+        AiChange::ChangeContact { contact_id, book_id, before, after, .. } => {
+            let changed = own_contact(look, contact_id).and_then(|(now, _)| match now.address_book_id == *book_id {
+                true => writer.change_contact(contact_id, before, after),
+                false => refuse(CHANGED),
+            });
             match changed {
-                Ok(()) => {
-                    done(Some(Undo::ContactFields { id: contact_id.clone(), from: after.clone(), to: before.clone() }))
-                }
+                Ok(props) => done(Some(Undo::ContactRestore { id: contact_id.clone(), props, after: after.clone() })),
                 Err(e) => failed(e, None),
             }
         }
-        AiChange::DeleteContact { contact_id, fields, .. } => {
-            let book_id = match own_contact(look, contact_id) {
-                Ok((contact, _)) => contact.address_book_id,
-                Err(e) => return failed(e, None),
-            };
-            let check = |now: &Contact| match fields_of(now) == *fields && now.address_book_id == book_id {
+        AiChange::DeleteContact { contact_id, book_id, fields, .. } => {
+            if let Err(e) = own_contact(look, contact_id) {
+                return failed(e, None);
+            }
+            let check = |now: &Contact| match fields_of(now) == *fields && now.address_book_id == *book_id {
                 true => Ok(()),
                 false => refuse(CHANGED),
             };
@@ -366,7 +393,8 @@ mod tests {
         let fake = Fake::with_mail(1);
         let change =
             suggest(&fake, AiToolKind::AddContact, json!({ "message_id": "m1", "phone": "+90 555 0101" })).unwrap();
-        let AiChange::AddContact { fields, book_name, from_message } = &change else { panic!() };
+        let AiChange::AddContact { fields, book_name, from_message, uid, .. } = &change else { panic!() };
+        assert!(uid.starts_with("urn:uuid:"));
         assert_eq!((fields.name.as_str(), fields.email.as_str()), ("Ann", "ann@example.test"));
         assert_eq!((book_name.as_str(), from_message.as_ref().unwrap().id.as_str()), ("Contacts", "m1"));
         assert_eq!(changes::risk(&change), AiRisk::Change);
@@ -439,6 +467,51 @@ mod tests {
         assert_eq!(said, READ_ONLY);
         let said = suggest(&fake, AiToolKind::DeleteContact, json!({ "contact_id": "nope" })).unwrap_err().to_string();
         assert_eq!(said, tools::NO_CONTACT);
+    }
+
+    #[test]
+    fn an_add_whose_answer_was_lost_is_found_by_its_uid_and_not_made_twice() {
+        let fake = Fake::with_mail(1);
+        let change = suggest(&fake, AiToolKind::AddContact, json!({ "message_id": "m1" })).unwrap();
+        fake.lose_answer.set(true);
+        assert!(changes::apply(&fake, &fake, &change).result.is_err());
+        let applied = changes::apply(&fake, &fake, &change);
+        assert!(applied.result.unwrap().can_undo);
+        assert_eq!(fake.contacts.borrow().len(), 2, "made once");
+    }
+
+    #[test]
+    fn a_contact_that_cannot_be_shown_whole_or_would_lose_a_second_number_is_left_alone() {
+        let fake = Fake::new();
+        fake.contacts.borrow_mut()[0].1.notes = "n".repeat(NOTE_CHARS + 1);
+        let said = suggest(&fake, AiToolKind::ChangeContact, json!({ "contact_id": "z1", "name": "Z" }));
+        assert_eq!(said.unwrap_err().to_string(), CUT);
+        let said = suggest(&fake, AiToolKind::DeleteContact, json!({ "contact_id": "z1" }));
+        assert_eq!(said.unwrap_err().to_string(), CUT);
+        let fake = Fake::new();
+        fake.contacts.borrow_mut()[0].1.phones.push(Labeled { label: "home".into(), value: "2".into() });
+        let said = suggest(&fake, AiToolKind::ChangeContact, json!({ "contact_id": "z1", "phone": "" }));
+        assert_eq!(said.unwrap_err().to_string(), SECOND);
+    }
+
+    #[test]
+    fn the_undo_of_a_change_puts_back_exactly_what_was_there() {
+        let fake = Fake::new();
+        {
+            let mut contacts = fake.contacts.borrow_mut();
+            let c = &mut contacts[0].1;
+            c.given_name = "Zo".into();
+            c.phones[0].label = "work".into();
+        }
+        let original = fake.contacts.borrow()[0].1.clone();
+        let change =
+            suggest(&fake, AiToolKind::ChangeContact, json!({ "contact_id": "z1", "name": "Zoe Z", "phone": "9" }))
+                .unwrap();
+        let applied = changes::apply(&fake, &fake, &change);
+        applied.result.unwrap();
+        assert!(fake.contacts.borrow()[0].1.given_name.is_empty());
+        changes::undo(&fake, &applied.undo.unwrap()).unwrap();
+        assert_eq!(fake.contacts.borrow()[0].1, original, "the name's parts and the phone's label are back");
     }
 
     #[test]

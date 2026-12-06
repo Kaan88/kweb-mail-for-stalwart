@@ -394,6 +394,34 @@ impl Store {
         })
     }
 
+    /// Throws away a draft the assistant saved, only while it is a plain draft (never a message
+    /// being sent or held back) and `same` says it is still as saved. The check and the update
+    /// are one write: the update names the state and the edit count that were checked.
+    pub fn draft_discard_if(&self, account_id: &str, id: &str, same: &dyn Fn(&Draft) -> bool) -> Result<()> {
+        self.write(|c| {
+            let Some(row) = load(c, account_id, id)? else {
+                return Err(Error::invalid("the draft is gone: sent or thrown away"));
+            };
+            if row.discarded {
+                return Err(Error::invalid("the draft is gone: sent or thrown away"));
+            }
+            if row.state != DraftState::Draft {
+                return Err(Error::invalid("the draft is being sent; it is kept"));
+            }
+            if !same(&row.draft) {
+                return Err(Error::invalid("the draft was changed since it was saved; it is kept"));
+            }
+            let done = c.execute(
+                "UPDATE drafts SET discarded = 1 WHERE account_id = ?1 AND id = ?2 AND state = 'draft' AND rev = ?3                  AND discarded = 0",
+                rusqlite::params![account_id, id, row.rev],
+            )?;
+            match done {
+                1 => Ok(()),
+                _ => Err(Error::invalid("the draft was changed since it was saved; it is kept")),
+            }
+        })
+    }
+
     /// Takes a held-back message back as a draft. Only while it is still held back; the update
     /// is one statement, so it and the pass starting the send cannot both win.
     pub fn draft_undo_send(&self, account_id: &str, id: &str) -> Result<Draft> {
