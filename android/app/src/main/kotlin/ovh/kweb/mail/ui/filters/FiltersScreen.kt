@@ -23,12 +23,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -43,6 +46,8 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -376,8 +381,19 @@ private fun RuleRow(
             IconButton(onClick = onDown, enabled = !last && enabled, modifier = Modifier.size(40.dp)) {
                 Icon(Icons.Filled.KeyboardArrowDown, contentDescription = stringResource(R.string.filters_move_down, name))
             }
-            IconButton(onClick = onDelete, enabled = enabled, modifier = Modifier.size(40.dp)) {
-                Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.filters_delete_named, name))
+            // Deleting is one step further than moving: it sits in the overflow, not beside the arrows.
+            var menu by remember { mutableStateOf(false) }
+            Box {
+                IconButton(onClick = { menu = true }, enabled = enabled, modifier = Modifier.size(40.dp)) {
+                    Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.filters_more_named, name))
+                }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(
+                        text = { Text(stringResource(R.string.filters_delete_named, name), color = colors.error) },
+                        leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = colors.error) },
+                        onClick = { menu = false; onDelete() },
+                    )
+                }
             }
         }
     }

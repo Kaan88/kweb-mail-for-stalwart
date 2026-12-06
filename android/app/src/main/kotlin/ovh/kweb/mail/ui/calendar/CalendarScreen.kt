@@ -200,6 +200,7 @@ fun CalendarScreen(
             Column(Modifier.background(MaterialTheme.colorScheme.background).statusBarsPadding()) {
                 TitleRow(
                     title = if (tasksMode) stringResource(R.string.cal_tasks_title) else WeekRules.title(state.selected, locale),
+                    shortTitle = if (tasksMode) null else WeekRules.shortTitle(state.selected, locale),
                     todaySelected = state.selected == state.today,
                     onToday = vm::goToToday,
                     onTitle = { jumpOpen = true },
@@ -345,7 +346,7 @@ private fun androidx.compose.foundation.lazy.LazyItemScope.Centered(content: @Co
 }
 
 @Composable
-private fun TitleRow(title: String, todaySelected: Boolean, onToday: () -> Unit, onTitle: () -> Unit, showToday: Boolean, sparks: Int, onSpark: () -> Unit) {
+private fun TitleRow(title: String, shortTitle: String?, todaySelected: Boolean, onToday: () -> Unit, onTitle: () -> Unit, showToday: Boolean, sparks: Int, onSpark: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().padding(start = 24.dp, end = 4.dp, top = 8.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -356,11 +357,16 @@ private fun TitleRow(title: String, todaySelected: Boolean, onToday: () -> Unit,
                 .then(if (showToday) Modifier.clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClickLabel = stringResource(R.string.cal_jump_open), onClick = onTitle) else Modifier),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            // The whole month name when it fits, "Dec 2026" when it would be cut.
+            val widthDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+            val textScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+            var compact by remember(title, widthDp, textScale, sparks, showToday) { mutableStateOf(false) }
             Text(
-                title,
-                modifier = Modifier.weight(1f, fill = false).semantics { heading() },
+                if (compact && shortTitle != null) shortTitle else title,
+                modifier = Modifier.weight(1f, fill = false).semantics { heading(); contentDescription = title },
                 style = if (sparks > 0) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall,
                 maxLines = 1,
+                onTextLayout = { if (it.hasVisualOverflow && shortTitle != null) compact = true },
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
             )
             if (showToday) {

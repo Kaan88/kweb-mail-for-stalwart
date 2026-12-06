@@ -27,6 +27,9 @@ object WeekRules {
     /** "November 2026". */
     fun title(date: LocalDate, locale: Locale): String = DateTimeFormatter.ofPattern("LLLL yyyy", locale).format(date)
 
+    /** "Nov 2026": the title when the whole month name does not fit. */
+    fun shortTitle(date: LocalDate, locale: Locale): String = DateTimeFormatter.ofPattern("LLL yyyy", locale).format(date)
+
     /** The one-letter name over a day of the strip. */
     fun initial(day: DayOfWeek, locale: Locale): String = day.getDisplayName(TextStyle.NARROW, locale)
 

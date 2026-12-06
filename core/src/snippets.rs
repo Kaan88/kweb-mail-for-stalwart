@@ -30,12 +30,16 @@ pub fn marked(escaped: &str, cut_trailing_space: bool) -> Marked {
             }
             rest = after;
         } else if let Some((decoded, after)) = entity(rest) {
-            text.push(decoded);
-            units += decoded.len_utf16() as u32;
+            if keep(decoded, text.chars().last(), after.chars().next()) {
+                text.push(decoded);
+                units += decoded.len_utf16() as u32;
+            }
             rest = after;
         } else {
-            text.push(c);
-            units += c.len_utf16() as u32;
+            if keep(c, text.chars().last(), rest[c.len_utf8()..].chars().next()) {
+                text.push(c);
+                units += c.len_utf16() as u32;
+            }
             rest = &rest[c.len_utf8()..];
         }
     }
@@ -50,6 +54,184 @@ pub fn marked(escaped: &str, cut_trailing_space: bool) -> Marked {
         }
     }
     Marked { text, marks: merged(marks) }
+}
+
+/// A character that draws nothing wherever it stands: zero-width space, word joiner, soft hyphen, the
+/// combining grapheme joiner, the byte order mark and the direction marks newsletters use as padding.
+pub fn is_invisible(c: char) -> bool {
+    matches!(c, '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{2060}'..='\u{2064}' | '\u{FEFF}' | '\u{034F}' | '\u{00AD}'
+        | '\u{180E}' | '\u{061C}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
+/// The zero-width non-joiner and joiner: padding between spaces, but part of the text between letters
+/// (Persian, Indic scripts, emoji sequences).
+fn is_joiner(c: char) -> bool {
+    c == '\u{200C}' || c == '\u{200D}'
+}
+
+/// Whether `c` is shown, given the shown character before it and the one after it.
+fn keep(c: char, prev: Option<char>, next: Option<char>) -> bool {
+    if is_invisible(c) {
+        return false;
+    }
+    if is_joiner(c) {
+        let pad = |n: Option<char>| n.is_none_or(|n| n.is_whitespace() || is_joiner(n) || is_invisible(n));
+        return !(pad(prev) || pad(next));
+    }
+    true
+}
+
+/// A list preview as plain text: padding characters gone, Markdown links shown as their text
+/// (images gone), XML namespace declarations and Office tags gone, white space made single.
+pub fn clean_preview(raw: &str) -> String {
+    if is_clean(raw) {
+        return raw.to_string();
+    }
+    let chars: Vec<char> = raw.chars().filter(|c| !is_invisible(*c)).collect();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let rest = &chars[i..];
+        if let Some((text, used)) = markdown_link(rest) {
+            out.push_str(&text);
+            i += used;
+        } else if let Some(used) = namespace_declaration(rest) {
+            i += used;
+        } else if let Some(used) = prefixed_tag(rest) {
+            i += used;
+        } else {
+            let prev = i.checked_sub(1).map(|j| chars[j]);
+            if keep(chars[i], prev, chars.get(i + 1).copied()) {
+                out.push(chars[i]);
+            }
+            i += 1;
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Whether `raw` is already what [`clean_preview`] would make of it: nothing that could start a link or
+/// a tag, no padding characters, only single spaces inside. The usual preview, and the cheap way out.
+fn is_clean(raw: &str) -> bool {
+    if raw.contains("xmlns") || raw.starts_with(' ') || raw.ends_with(' ') {
+        return false;
+    }
+    let mut last_space = false;
+    for c in raw.chars() {
+        let space = c == ' ';
+        if (space && last_space)
+            || (c.is_whitespace() && !space)
+            || c == '['
+            || c == '<'
+            || is_invisible(c)
+            || is_joiner(c)
+        {
+            return false;
+        }
+        last_space = space;
+    }
+    true
+}
+
+/// Whether a link target looks like one: a web address, `mailto:`, a path or an anchor.
+fn url_like(target: &str) -> bool {
+    let t = target.to_ascii_lowercase();
+    t.starts_with("http://")
+        || t.starts_with("https://")
+        || t.starts_with("mailto:")
+        || t.starts_with("tel:")
+        || t.starts_with("ftp://")
+        || t.starts_with("cid:")
+        || t.starts_with("data:")
+        || t.starts_with("www.")
+        || t.starts_with('/')
+        || t.starts_with('#')
+}
+
+/// `[text](url)` or `![alt](url)` at the start: the text to show and the characters used. The text may
+/// itself hold an image (`[![logo](a)](b)`), which shows nothing.
+fn markdown_link(rest: &[char]) -> Option<(String, usize)> {
+    let image = rest.first() == Some(&'!');
+    let start = usize::from(image);
+    if rest.get(start) != Some(&'[') {
+        return None;
+    }
+    let mut depth = 0usize;
+    let mut close = None;
+    for (k, c) in rest.iter().enumerate().skip(start) {
+        match c {
+            '[' => depth += 1,
+            ']' => {
+                depth -= 1;
+                if depth == 0 {
+                    close = Some(k);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let close = close?;
+    if rest.get(close + 1) != Some(&'(') {
+        return None;
+    }
+    let end = rest.iter().skip(close + 2).position(|c| *c == ')')? + close + 2;
+    let target: String = rest[close + 2..end].iter().collect();
+    if target.contains(char::is_whitespace) || (!image && !url_like(&target)) {
+        return None;
+    }
+    let text: String = rest[start + 1..close].iter().collect();
+    Some((if image { String::new() } else { clean_preview(&text) }, end + 1))
+}
+
+/// `xmlns:o="urn:..."` (also `xmlns="..."`) at the start: the characters used.
+fn namespace_declaration(rest: &[char]) -> Option<usize> {
+    let head = rest.get(..6)?;
+    let word = ['x', 'm', 'l', 'n', 's'];
+    if head[..5] != word || (head[5] != ':' && head[5] != '=') {
+        return None;
+    }
+    let eq = rest.iter().position(|c| *c == '=')?;
+    let quote = *rest.get(eq + 1)?;
+    if quote != '"' && quote != '\'' {
+        return None;
+    }
+    let close = rest.iter().skip(eq + 2).position(|c| *c == quote)? + eq + 2;
+    Some(close + 1)
+}
+
+/// An Office-style tag at the start (`<o:p>`, `</v:shape ...>`, `<st1:place/>`): a prefix of one to three
+/// letters or digits that starts with a letter, a colon, a name of letters, then `>`, `/>` or attributes.
+/// `<mailto:a@b>`, `<tel:+1>` and `<10:30>` are not tags and stay.
+fn prefixed_tag(rest: &[char]) -> Option<usize> {
+    if rest.first() != Some(&'<') {
+        return None;
+    }
+    let mut i = if rest.get(1) == Some(&'/') { 2 } else { 1 };
+    let prefix = rest[i..].iter().take_while(|c| c.is_ascii_alphanumeric()).count();
+    if !(1..=3).contains(&prefix) || !rest[i].is_ascii_alphabetic() {
+        return None;
+    }
+    i += prefix;
+    if rest.get(i) != Some(&':') {
+        return None;
+    }
+    i += 1;
+    let name = rest[i..].iter().take_while(|c| c.is_ascii_alphabetic()).count();
+    if name == 0 {
+        return None;
+    }
+    i += name;
+    match rest.get(i)? {
+        '>' => Some(i + 1),
+        '/' if rest.get(i + 1) == Some(&'>') => Some(i + 2),
+        c if c.is_whitespace() => {
+            let end = rest.iter().take(200).position(|c| *c == '>')?;
+            let inside = rest.get(i..end)?;
+            (inside.contains(&'=') && !inside.contains(&'<')).then_some(end + 1)
+        }
+        _ => None,
+    }
 }
 
 /// `rest` without the tag when it starts with it (any case).
@@ -69,6 +251,9 @@ fn entity(rest: &str) -> Option<(char, &str)> {
         "amp" => '&',
         "quot" => '"',
         "apos" => '\'',
+        "shy" => '\u{00AD}',
+        "zwnj" => '\u{200C}',
+        "zwj" => '\u{200D}',
         _ => {
             let number = name.strip_prefix('#')?;
             let code = match number.strip_prefix(['x', 'X']) {
@@ -135,6 +320,63 @@ mod tests {
         assert_eq!(m.marks, [r(0, 9), r(10, 18)]);
         let m = marked("<mark>a</mark><mark>b</mark>", false);
         assert_eq!(m.marks, [r(0, 2)]);
+    }
+
+    #[test]
+    fn previews_lose_padding_links_and_namespaces() {
+        assert_eq!(clean_preview("Hi\u{200c}\u{200b} \u{034f}\u{00ad} there"), "Hi there");
+        assert_eq!(clean_preview("See [our site](https://x.org/a) now"), "See our site now");
+        assert_eq!(clean_preview("![logo](https://x.org/l.png) Hello"), "Hello");
+        assert_eq!(clean_preview("[![logo](https://x.org/l.png)](https://x.org) Hello"), "Hello");
+        assert_eq!(clean_preview("xmlns:o=\"urn:schemas-microsoft-com:office:office\" Dear Bo"), "Dear Bo");
+        assert_eq!(clean_preview("<o:p></o:p>Dear Bo"), "Dear Bo");
+        assert_eq!(clean_preview("<v:shape id=\"x\">Dear Bo</v:shape>"), "Dear Bo");
+        assert_eq!(clean_preview("1 < 2 and [x] (y)"), "1 < 2 and [x] (y)");
+        assert_eq!(clean_preview("Wow! [note](see below) and Wow!"), "Wow! [note](see below) and Wow!");
+    }
+
+    #[test]
+    fn joiners_stay_inside_words_and_emoji() {
+        let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+        assert_eq!(clean_preview(family), family);
+        let persian = "\u{0645}\u{06CC}\u{200C}\u{062E}\u{0648}\u{0627}\u{0647}\u{0645}";
+        assert_eq!(clean_preview(persian), persian);
+        assert_eq!(clean_preview("\u{200c} \u{200c} \u{200d}Hello\u{200c}\u{200c} \u{200c}"), "Hello");
+        assert_eq!(marked(persian, false).text, persian);
+        assert_eq!(marked("a&#8203;b&shy;c &#x200c; d", false).text, "abc  d");
+    }
+
+    #[test]
+    fn the_usual_preview_is_returned_as_it_is_and_odd_ones_are_not() {
+        assert!(is_clean("Hello, this is fine: 1 > 0."));
+        assert!(!is_clean("two  spaces"));
+        assert!(!is_clean("tab	here"));
+        assert!(!is_clean(" lead"));
+        assert_eq!(
+            clean_preview(
+                "a  b
+c"
+            ),
+            "a b c"
+        );
+        assert_eq!(clean_preview("See [pic](cid:abc) and ![x](cid:y) and [t](tel:+15551234)"), "See pic and and t");
+        assert_eq!(clean_preview("a <w:foo bar> b <o:p x=\"1\">c</o:p>"), "a <w:foo bar> b c");
+    }
+
+    #[test]
+    fn only_office_tags_go() {
+        assert_eq!(
+            clean_preview("Mail <mailto:bo@x.org> or <tel:+15551234> at <10:30>"),
+            "Mail <mailto:bo@x.org> or <tel:+15551234> at <10:30>"
+        );
+        assert_eq!(clean_preview("a <st1:place w=\"1\">Rome</st1:place> b <w:sdt/>"), "a Rome b");
+    }
+
+    #[test]
+    fn snippets_drop_padding_and_keep_marks_in_place() {
+        let m = marked("a\u{200b}b <mark>c\u{200b}d</mark>", false);
+        assert_eq!(m.text, "ab cd");
+        assert_eq!((m.marks[0].start, m.marks[0].end), (3, 5));
     }
 
     #[test]

@@ -8,6 +8,7 @@
     <string name="accounts_current">Shown now</string>
     <string name="accounts_sign_in_needed">Sign-in needed</string>
     <string name="accounts_open_switcher">Switch account</string>
+    <string name="accounts_avatar_description">Accounts, current account %1$s</string>
     <string name="accounts_next">Next account</string>
     <string name="accounts_previous">Previous account</string>
     <string name="accounts_switch">Switch</string>

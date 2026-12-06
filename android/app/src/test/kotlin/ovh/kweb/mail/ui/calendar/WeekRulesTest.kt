@@ -58,6 +58,8 @@ class WeekRulesTest {
 
     @Test fun theTitleFollowsTheLanguage() = assertEquals("November 2026", WeekRules.title(thursday, Locale.GERMANY))
 
+    @Test fun theShortTitleIsMonthAbbreviatedAndYear() = assertEquals("Nov 2026", WeekRules.shortTitle(thursday, Locale.UK))
+
     @Test fun narrowAndFullNames() {
         assertEquals("T", WeekRules.initial(DayOfWeek.THURSDAY, Locale.UK))
         assertEquals("Thursday", WeekRules.fullName(DayOfWeek.THURSDAY, Locale.UK))

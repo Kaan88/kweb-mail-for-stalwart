@@ -1,6 +1,12 @@
 package ovh.kweb.mail.ui.mailextras
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -55,6 +61,8 @@ fun LabelScreen(route: Route.Label, onBack: () -> Unit, onOpen: (threadId: Strin
             )
         },
         containerColor = MaterialTheme.colorScheme.background,
+        // The list runs behind the gesture bar, as the search does; its end is padded by the bar's height.
+        contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
     ) { padding ->
         Box(Modifier.padding(padding).fillMaxSize()) {
             when (val results = state) {
@@ -83,7 +91,12 @@ fun LabelScreen(route: Route.Label, onBack: () -> Unit, onOpen: (threadId: Strin
                             }
                             LazyColumn(
                                 Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 16.dp),
+                                contentPadding = PaddingValues(
+                                    start = 12.dp,
+                                    end = 12.dp,
+                                    top = 4.dp,
+                                    bottom = 16.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(),
+                                ),
                                 verticalArrangement = Arrangement.spacedBy(3.dp),
                             ) {
                                 itemsIndexed(results.messages, key = { _, message -> message.id }) { index, message ->

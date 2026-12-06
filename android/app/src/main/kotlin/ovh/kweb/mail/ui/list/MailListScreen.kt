@@ -21,6 +21,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -896,7 +901,9 @@ private fun DrawerContent(
     onSettings: () -> Unit,
     onAccountChosen: () -> Unit,
 ) {
-    ModalDrawerSheet {
+    // The system bars' space is kept outside the scrolling part, so the folders do not run under the clock.
+    ModalDrawerSheet(windowInsets = WindowInsets(0, 0, 0, 0)) {
+      Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Vertical + WindowInsetsSides.Start))) {
         val scroll = rememberScrollState()
         var selectedTop by remember(currentId) { mutableStateOf<Int?>(null) }
         var selectedHeight by remember(currentId) { mutableStateOf(0) }
@@ -1089,6 +1096,7 @@ private fun DrawerContent(
                 )
             }
         }
+      }
     }
 }
 

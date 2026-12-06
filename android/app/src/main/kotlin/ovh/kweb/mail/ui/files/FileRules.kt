@@ -28,6 +28,20 @@ data class SizeUnits(val byte: String = "B", val kilo: String = "KB", val mega: 
 
 object FileRules {
     /**
+     * A long name cut in the middle so that its beginning and its ending (the extension) both stay:
+     * "quarterly-report-final-v3-signed.pdf" becomes "quarterly-report-final-…signed.pdf". Names of
+     * [limit] characters or fewer are kept whole; the tail is the last 12 characters.
+     */
+    fun middleCut(name: String, limit: Int = 40): String {
+        // By code points, so that a character outside the basic plane is never cut in two.
+        val count = name.codePointCount(0, name.length)
+        if (count <= limit) return name
+        val tail = 12
+        val head = name.substring(0, name.offsetByCodePoints(0, limit - tail - 1))
+        return head + "…" + name.substring(name.offsetByCodePoints(0, count - tail))
+    }
+
+    /**
      * A size as people read it, in thousands as Android's own file sizes are: "0 B", "999 B", "1.5 KB",
      * "25 MB". One decimal below 10, none from 10 up.
      */

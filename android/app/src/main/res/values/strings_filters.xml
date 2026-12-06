@@ -20,6 +20,7 @@
     <string name="filters_move_up">Move %1$s up</string>
     <string name="filters_move_down">Move %1$s down</string>
     <string name="filters_delete_named">Delete %1$s</string>
+    <string name="filters_more_named">More options for %1$s</string>
     <string name="filters_deleted">Rule %1$s deleted.</string>
     <string name="filters_undo">Undo</string>
     <string name="filters_period_badge">Period</string>

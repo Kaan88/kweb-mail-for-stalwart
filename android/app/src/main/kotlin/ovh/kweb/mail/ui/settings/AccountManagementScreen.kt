@@ -1,6 +1,8 @@
 package ovh.kweb.mail.ui.settings
 
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
@@ -94,16 +96,23 @@ fun AccountManagementScreen(
             SectionTitle(stringResource(R.string.settings_account))
             Group {
                 SettingsRow(
-                    Groups.shape(0, 4),
+                    Groups.shape(0, 3),
                     stringResource(R.string.settings_account_name),
                     state.accountName.ifEmpty { stringResource(R.string.settings_account_name_none) },
                     icon = { Icon(Icons.Filled.Edit, contentDescription = null) },
                     onClick = { naming = true },
                 )
-                SettingsRow(Groups.shape(1, 4), stringResource(R.string.settings_name), state.name.ifEmpty { "…" })
-                SettingsRow(Groups.shape(2, 4), stringResource(R.string.settings_server), state.server.ifEmpty { "…" })
+                SettingsRow(Groups.shape(1, 3), stringResource(R.string.settings_name), state.name.ifEmpty { "…" })
+                SettingsRow(Groups.shape(2, 3), stringResource(R.string.settings_server), state.server.ifEmpty { "…" })
+            }
+
+            SecurityGroup(state, onOpenMasked, onOpenSecurity, onSignInAgain, onOpenAdmin)
+
+            // Last and apart: the one action here that cannot be undone by a tap.
+            Spacer(Modifier.height(24.dp))
+            Group {
                 SettingsRow(
-                    Groups.shape(3, 4),
+                    Groups.shape(0, 1),
                     stringResource(if (several) R.string.accounts_remove else R.string.sign_out),
                     if (deliveryState.signingOut) stringResource(R.string.settings_signing_out) else null,
                     icon = { Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
@@ -111,8 +120,6 @@ fun AccountManagementScreen(
                     onClick = if (deliveryState.signingOut) null else ({ delivery.askSignOut() }),
                 )
             }
-
-            SecurityGroup(state, onOpenMasked, onOpenSecurity, onSignInAgain, onOpenAdmin)
         }
     }
 

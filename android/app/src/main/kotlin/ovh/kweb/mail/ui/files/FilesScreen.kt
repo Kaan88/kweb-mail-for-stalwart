@@ -627,7 +627,7 @@ private fun GroupRow(
             }
         }
         Column(Modifier.weight(1f).padding(vertical = 2.dp)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(FileRules.middleCut(title), modifier = Modifier.semantics { contentDescription = title }, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
             if (subtitle.isNotEmpty()) {
                 Text(
                     subtitle,
