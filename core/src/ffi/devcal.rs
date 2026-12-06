@@ -1,13 +1,24 @@
 //! The calendars on the phone's own calendar provider ("Device calendar"): the sync and the
 //! choice of which of the user's calendars it mirrors. The engine is `jmap::devcal`.
 
-use std::sync::Arc;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, LazyLock, Mutex},
+};
 
 use super::Core;
 use crate::{
     jmap::devcal::{self, CalendarProvider, DeviceCalendarChoice, DeviceSyncReport, Options},
     Result,
 };
+
+/// One lock per app account: two runs at once (the sync adapter's and the last upload of switching off) could
+/// both make the same new event.
+static RUNS: LazyLock<Mutex<BTreeMap<String, Arc<Mutex<()>>>>> = LazyLock::new(Default::default);
+
+fn run_lock(owner: &str) -> Arc<Mutex<()>> {
+    RUNS.lock().unwrap_or_else(|e| e.into_inner()).entry(owner.to_string()).or_default().clone()
+}
 
 #[uniffi::export]
 impl Core {
@@ -37,7 +48,7 @@ impl Core {
 
     /// One run of the sync for the phone's calendar provider: what changed on the server comes to the phone, what
     /// the user changed there goes up. `owner` is the app account id (the prefix of every sync id), `device_zone`
-    /// the phone's time zone. Blocks until the run is done; the host calls it from its sync adapter. What was done,
+    /// the phone's time zone. Runs of one account never overlap: a second waits for the first. Blocks until the run is done; the host calls it from its sync adapter. What was done,
     /// or why it stopped, is in the report; the server being out of reach is an error.
     pub fn device_calendar_sync(
         &self,
@@ -45,6 +56,9 @@ impl Core {
         owner: String,
         device_zone: String,
     ) -> Result<DeviceSyncReport> {
+        let lock = run_lock(&owner);
+        // Runs of one account wait for each other; a run that panicked leaves nothing half-held.
+        let _one = lock.lock().unwrap_or_else(|e| e.into_inner());
         let off = devcal::parse_off(self.store.kv_get(&self.account_id()?, devcal::OFF_KEY)?);
         self.with_connection(|conn| {
             let (provider, owner, off, zone) = (provider.clone(), owner.clone(), off.clone(), device_zone.clone());

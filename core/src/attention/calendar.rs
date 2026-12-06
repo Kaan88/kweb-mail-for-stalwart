@@ -137,16 +137,15 @@ fn busy_days(input: &Input<'_>, out: &mut Vec<Finding>) {
     for k in 0..2i64 {
         let date = today + Duration::days(k);
         let start = c.ts(date.and_hms_opt(0, 0, 0).unwrap_or_default());
-        let end = c.ts((date + Duration::days(1)).and_hms_opt(0, 0, 0).unwrap_or_default());
-        // What is left of today; all of tomorrow.
-        if k == 0 && c.now >= c.at_hour(start, 18) {
+        // The working window, 09:00 to 18:00: what is left of it today, all of it tomorrow. Late in the day so little
+        // is left that any two events would look like a full day: today is not judged then.
+        let (open, close) = (c.at_hour(start, 9).max(c.now), c.at_hour(start, 18));
+        if close - open < BUSY_MIN_LEFT_MINUTES * 60 {
             continue;
         }
-        let day: Vec<&Occurrence> = input
-            .entries
-            .iter()
-            .filter(|e| slots::takes_time(e) && e.starts_at >= start && e.starts_at < end && e.ends_at > c.now)
-            .collect();
+        // Only what takes time inside the window counts.
+        let day: Vec<&Occurrence> =
+            input.entries.iter().filter(|e| slots::takes_time(e) && e.starts_at < close && e.ends_at > open).collect();
         let busy = slots::busy(input.entries, None);
         let gaps = slots::gaps(c, &busy, start);
         let free: i64 = gaps.iter().map(|g| g.end - g.start).sum::<i64>() / 60;

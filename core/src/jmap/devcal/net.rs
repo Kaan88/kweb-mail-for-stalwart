@@ -50,8 +50,10 @@ impl Connection {
         });
         let responses = self.calendar_call(&[("Calendar/get", args)]).await?;
         let get = response(&responses, "Calendar/get")?;
+        // No list is not "no calendars": an answer without one stops the run before anything is removed.
+        let list = get["list"].as_array().ok_or_else(|| Error::temporary("the server's answer has no calendars"))?;
         let mut out = Vec::new();
-        for c in get["list"].as_array().into_iter().flatten() {
+        for c in list {
             let Some(id) = c["id"].as_str() else { continue };
             let rights = &c["myRights"];
             out.push(ServerCalendar {

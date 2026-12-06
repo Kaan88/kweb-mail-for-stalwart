@@ -48,6 +48,19 @@ class DeviceCalendarTest {
     }
 
     @Test
+    fun aChangeWithinTheGapIsSyncedWhenTheGapEnds() {
+        assertEquals(0L, DeviceCalendarRules.delayFor(0L, 10L))
+        assertEquals(31_000L, DeviceCalendarRules.delayFor(1_000L, 30_000L))
+        assertEquals(0L, DeviceCalendarRules.delayFor(1_000L, 61_000L))
+    }
+
+    @Test
+    fun switchingOffRemovesTheCalendarsOnlyWhenNothingIsWaiting() {
+        assertTrue(DeviceCalendarRules.mayRemove(0))
+        assertFalse(DeviceCalendarRules.mayRemove(1))
+    }
+
+    @Test
     fun everySyncIdOfAnAccountStartsWithItsId() {
         assertEquals("a1/", DeviceCalendarRules.syncPrefix("a1"))
     }
@@ -56,10 +69,10 @@ class DeviceCalendarTest {
     fun theLastRunSurvivesTheSettingsAsText() {
         val report = DeviceSyncReport(
             outcome = DeviceSyncOutcome.DONE, full = false, calendars = 2u, written = 3u, removedHere = 1u, uploaded = 1u, created = 1u,
-            destroyed = 0u, conflicts = 2u, reverted = 1u, heldBack = 0u, notSent = 0u,
+            destroyed = 0u, conflicts = 2u, reverted = 1u, heldBack = 0u, notSent = 0u, refused = 1u, waiting = 1u,
         )
         val run = DeviceRun.of(report)
-        assertEquals(DeviceRun(DeviceRun.Kind.Ok, listOf(3, 2, 2, 1, 0)), run)
+        assertEquals(DeviceRun(DeviceRun.Kind.Ok, listOf(3, 2, 2, 1, 0, 1)), run)
         assertEquals(run, DeviceRun.decode(run.encode()))
         assertTrue(run.good)
         val stopped = DeviceRun.of(report.copy(outcome = DeviceSyncOutcome.STOPPED_TOO_MANY_DELETIONS, heldBack = 55u))

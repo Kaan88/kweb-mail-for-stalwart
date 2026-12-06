@@ -62,6 +62,8 @@ struct World {
     sent: Vec<MessageHeader>,
     others: HashMap<String, i64>,
     settings: AttentionSettings,
+    /// Another "now" than [`now`].
+    at: Option<i64>,
 }
 
 impl World {
@@ -69,7 +71,7 @@ impl World {
         let own: HashSet<String> = ["kaan@example.org".to_string()].into();
         let names = vec!["Kaan".to_string()];
         evaluate(&Input {
-            clock: Clock { now: now(), zone: Tz::UTC },
+            clock: Clock { now: self.at.unwrap_or_else(now), zone: Tz::UTC },
             entries: &self.entries,
             mail: &self.mail,
             recent_mail: &self.mail,
@@ -462,4 +464,45 @@ fn the_follow_up_has_its_own_switch_and_follows_the_mail_switch() {
     w.settings.follow_up = true;
     w.settings.mail = false;
     assert!(!w.rules().contains(&AttentionRule::NoReply));
+}
+
+#[test]
+fn a_repeating_task_is_one_task_and_keeps_its_key() {
+    let weekly = |n: u32, day: u32| {
+        let mut t = task("series", "Water the plants", at(day, 0, 0), true);
+        t.recurrence_id = Some(format!("r{n}"));
+        t
+    };
+    let w = world(vec![weekly(1, 2), weekly(2, 9), weekly(3, 16), task("t2", "Renew the domain", at(15, 0, 0), true)]);
+    let f = w.one(AttentionRule::Overdue);
+    assert_eq!(f.count, 2);
+    assert_eq!(f.task_ids, ["series", "t2"]);
+    // A week on, one more occurrence is overdue: the same finding, so a swipe stays.
+    let later = world(vec![weekly(2, 9), weekly(3, 16), task("t2", "Renew the domain", at(15, 0, 0), true)]);
+    assert_eq!(later.one(AttentionRule::Overdue).id, f.id);
+}
+
+#[test]
+fn a_relative_date_is_read_from_the_day_the_mail_came() {
+    let mut w = world(vec![]);
+    // Sent on Friday the 13th: "tomorrow" was the 14th, gone by now.
+    w.mail = vec![mail("m1", "merve@example.com", "Call?", "Could we talk tomorrow 15:00", at(13, 9, 0))];
+    assert!(!w.rules().contains(&AttentionRule::DateInMail), "{:?}", w.rules());
+    // Sent yesterday: "tomorrow" is today, still ahead.
+    w.mail = vec![mail("m2", "merve@example.com", "Call?", "Could we talk tomorrow 15:00", at(16, 9, 0))];
+    let f = w.one(AttentionRule::DateInMail);
+    let PhoneAction::AddToCalendar { prefill } = &f.phone[0] else { panic!() };
+    assert_eq!(prefill.start, "2026-11-17T15:00:00");
+}
+
+#[test]
+fn late_in_the_day_today_is_not_judged_busy() {
+    let mut w = world(vec![event("a", "A", at(17, 9, 0), 60, "x"), event("b", "B", at(17, 17, 0), 60, "y")]);
+    w.at = Some(at(17, 17, 40));
+    assert!(!w.rules().contains(&AttentionRule::BusyDay), "{:?}", w.rules());
+    // Events outside 09:00 to 18:00 do not count towards a crowded day.
+    let mut e: Vec<Occurrence> =
+        (0..4).map(|i| event(&format!("e{i}"), "Late", at(18, 19 + i, 0), 30, "Room")).collect();
+    e.push(event("m", "Morning", at(18, 10, 0), 30, "Room"));
+    assert!(!world(e).rules().contains(&AttentionRule::BusyDay));
 }

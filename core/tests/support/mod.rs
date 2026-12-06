@@ -516,6 +516,16 @@ impl MockServer {
         self.shared.calendar.lock().unwrap().patch(id, &patch);
     }
 
+    /// `CalendarEvent/set` refuses for good a change of this event id, or the making of an event with this title.
+    pub fn refuse_event(&self, id_or_title: &str) {
+        self.shared.calendar.lock().unwrap().refuse.insert(id_or_title.to_string());
+    }
+
+    /// `Calendar/get` answers with an empty list (`false` puts the calendars back).
+    pub fn hide_calendars(&self, hidden: bool) {
+        self.shared.calendar.lock().unwrap().no_calendars = hidden;
+    }
+
     /// The next `CalendarEvent/changes` answers `cannotCalculateChanges`.
     pub fn forget_calendar_history(&self) {
         self.shared.calendar.lock().unwrap().forget_history = true;

@@ -5,9 +5,15 @@ import android.content.ContentResolver
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import androidx.core.content.ContextCompat
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import ovh.kweb.mail.accounts.AccountRecord
 import ovh.kweb.mail.accounts.Accounts
 import ovh.kweb.mail.background.Background
@@ -25,6 +31,18 @@ import uniffi.kweb_core.ProviderException
  */
 object DeviceCalendarController {
     private val lastRequest = ConcurrentHashMap<String, Long>()
+
+    /** Accounts with a sync waiting for the end of the gap ([onCalendarChanged]). */
+    private val trailing: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /** Accounts being switched off right now: [reconcile] leaves them to [disable]. */
+    private val closing: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /** The last upload of switching off runs here, so that it can be given up on after [LAST_UPLOAD_SECONDS]. */
+    private val lastUploads = Executors.newCachedThreadPool()
+
+    /** How long switching off waits for the last upload. */
+    private const val LAST_UPLOAD_SECONDS = 60L
 
     fun hasPermission(context: Context): Boolean =
         DeviceCalendarRules.PERMISSIONS.all { ContextCompat.checkSelfPermission(context, it) == PackageManager.PERMISSION_GRANTED }
@@ -74,23 +92,29 @@ object DeviceCalendarController {
      * lose the edits without a word. With [force] (the user was told) they are removed anyway. Blocks.
      */
     fun disable(context: Context, record: AccountRecord, force: Boolean = false): Disabled {
-        val settings = Settings.of(context, record)
-        val account = DeviceCalendarAccounts.find(context, record.id)
-        // First, so that no queued sync brings anything back while this runs.
-        settings.deviceCalendar = false
-        if (account != null) {
-            ContentResolver.setSyncAutomatically(account, DeviceCalendarRules.AUTHORITY, false)
-            ContentResolver.cancelSync(account, DeviceCalendarRules.AUTHORITY)
-            val stuck = if (!force && hasPermission(context)) uploadBeforeRemoval(context, record, account) else null
-            if (stuck != null) {
-                // Back as it was: on, syncing, and the calendars with the edits still there.
-                settings.deviceCalendar = true
-                ContentResolver.setSyncAutomatically(account, DeviceCalendarRules.AUTHORITY, true)
-                return stuck
+        closing.add(record.id)
+        try {
+            val settings = Settings.of(context, record)
+            val account = DeviceCalendarAccounts.find(context, record.id)
+            // First, so that no queued sync brings anything back while this runs. Should the removal below fail or the
+            // process die, [reconcile] finishes it: off with an Android account left over is removed there.
+            settings.deviceCalendar = false
+            if (account != null) {
+                ContentResolver.setSyncAutomatically(account, DeviceCalendarRules.AUTHORITY, false)
+                ContentResolver.cancelSync(account, DeviceCalendarRules.AUTHORITY)
+                val stuck = if (!force && hasPermission(context)) uploadBeforeRemoval(context, record, account) else null
+                if (stuck != null) {
+                    // Back as it was: on, syncing, and the calendars with the edits still there.
+                    settings.deviceCalendar = true
+                    ContentResolver.setSyncAutomatically(account, DeviceCalendarRules.AUTHORITY, true)
+                    return stuck
+                }
             }
+            DeviceCalendarNotices.clear(context, record)
+            return if (DeviceCalendarAccounts.remove(context, record.id)) Disabled.Removed else Disabled.NotRemoved
+        } finally {
+            closing.remove(record.id)
         }
-        DeviceCalendarNotices.clear(context, record)
-        return if (DeviceCalendarAccounts.remove(context, record.id)) Disabled.Removed else Disabled.NotRemoved
     }
 
     /** Null when nothing is waiting or it all went up; else what is waiting and why it was not sent. */
@@ -108,9 +132,18 @@ object DeviceCalendarController {
                 }
                 val counted = waiting
                 val session = Accounts.session(record.id) ?: return Disabled.Waiting(counted, DeviceRun(DeviceRun.Kind.Failed))
-                val run = DeviceRun.of(session.core.deviceCalendarSync(provider, record.id, java.util.TimeZone.getDefault().id))
-                // The run left the phone as the server has it.
-                return if (run.good) null else Disabled.Waiting(counted, run)
+                val zone = java.util.TimeZone.getDefault().id
+                // A minute at most: a run that takes longer goes on by itself, and nothing is removed under it.
+                val job = lastUploads.submit<uniffi.kweb_core.DeviceSyncReport> { session.core.deviceCalendarSync(provider, record.id, zone) }
+                val report = try {
+                    job.get(LAST_UPLOAD_SECONDS, TimeUnit.SECONDS)
+                } catch (e: TimeoutException) {
+                    return Disabled.Waiting(counted, DeviceRun(DeviceRun.Kind.Failed))
+                } catch (e: ExecutionException) {
+                    throw e.cause ?: e
+                }
+                // A guard may have held deletions back; what matters here is whether every change of the phone's went up.
+                return if (DeviceCalendarRules.mayRemove(report.waiting.toInt())) null else Disabled.Waiting(report.waiting.toInt(), DeviceRun.of(report))
             } finally {
                 client.close()
             }
@@ -130,13 +163,27 @@ object DeviceCalendarController {
         accountOf(context, record)?.let { request(it, manual = true) }
     }
 
-    /** The server's calendars changed (push): a sync, unless one was asked for in the last minute. */
+    /**
+     * The server's calendars changed (push): a sync now, or, within a minute of the last one, one sync when that minute
+     * ends, so that the last change of a burst is not left for the hourly sync.
+     */
     fun onCalendarChanged(context: Context, record: AccountRecord) {
         val account = accountOf(context, record) ?: return
         val now = System.currentTimeMillis()
-        if (!DeviceCalendarRules.mayRequest(lastRequest[record.id] ?: 0L, now)) return
-        lastRequest[record.id] = now
-        request(account, manual = false)
+        val delay = DeviceCalendarRules.delayFor(lastRequest[record.id] ?: 0L, now)
+        if (delay == 0L) {
+            lastRequest[record.id] = now
+            request(account, manual = false)
+            return
+        }
+        if (!trailing.add(record.id)) return
+        val app = context.applicationContext
+        Handler(Looper.getMainLooper()).postDelayed({
+            trailing.remove(record.id)
+            val still = accountOf(app, record) ?: return@postDelayed
+            lastRequest[record.id] = System.currentTimeMillis()
+            request(still, manual = false)
+        }, delay)
     }
 
     /** The app came to the foreground: every account with the device calendar on asks for a sync (at most one a minute). */
@@ -165,10 +212,36 @@ object DeviceCalendarController {
     fun reconcile(context: Context) {
         for (record in Accounts.records.value) {
             val settings = Settings.of(context, record)
-            if (settings.deviceCalendar && DeviceCalendarAccounts.find(context, record.id) == null) {
+            val account = DeviceCalendarAccounts.find(context, record.id)
+            if (settings.deviceCalendar && account == null) {
                 settings.deviceCalendar = false
                 DeviceCalendarNotices.clear(context, record)
+            } else if (!settings.deviceCalendar && account != null && record.id !in closing) {
+                // Switched off, but the Android account is still there (its removal failed, or the app was stopped
+                // during it): finish the switching off in the background, the last upload first. With changes that
+                // could not be sent it stays, and the next start tries again.
+                val app = context.applicationContext
+                lastUploads.execute { finishOff(app, record) }
             }
+        }
+    }
+
+    private fun finishOff(context: Context, record: AccountRecord) {
+        if (!closing.add(record.id)) return
+        try {
+            val settings = Settings.of(context, record)
+            val account = DeviceCalendarAccounts.find(context, record.id) ?: return
+            if (settings.deviceCalendar) return
+            ContentResolver.setSyncAutomatically(account, DeviceCalendarRules.AUTHORITY, false)
+            val stuck = if (hasPermission(context)) uploadBeforeRemoval(context, record, account) else null
+            if (stuck == null) {
+                DeviceCalendarNotices.clear(context, record)
+                DeviceCalendarAccounts.remove(context, record.id)
+            }
+        } catch (e: Exception) {
+            Log.w(Background.TAG, "finishing the switching off of the device calendar failed (${e.javaClass.simpleName})")
+        } finally {
+            closing.remove(record.id)
         }
     }
 
