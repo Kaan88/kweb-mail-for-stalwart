@@ -116,6 +116,10 @@ pub enum Signer<'a> {
         key: &'a SignedSecretKey,
         passphrase: &'a str,
     },
+    /// An OpenPGP key whose private part is elsewhere (a security key): it signs through rPGP's trait.
+    PgpExternal {
+        key: &'a dyn SigningKey,
+    },
     /// The certificate (DER) and the PKCS#8 RSA key (DER).
     Smime {
         cert: &'a [u8],
@@ -374,16 +378,32 @@ fn pgp_password(key: &SignedSecretKey, passphrase: &str) -> Result<Password, Bui
     Ok(Password::from(passphrase))
 }
 
-fn pgp_sign_detached(key: &SignedSecretKey, passphrase: &str, data: &[u8]) -> Result<String, BuildError> {
-    let password = pgp_password(key, passphrase)?;
-    let which = pgp_signing(key).ok_or(BuildError::NoSigningKey)?;
+/// Who signs an OpenPGP message: a key on this phone with its passphrase, or one elsewhere.
+#[derive(Clone, Copy)]
+enum PgpSign<'a> {
+    Soft(&'a SignedSecretKey, &'a str),
+    External(&'a dyn SigningKey),
+}
+
+fn pgp_sign_detached(sign: PgpSign<'_>, data: &[u8]) -> Result<String, BuildError> {
     let failed = |_| BuildError::Failed("The signature could not be made.".into());
-    let signature = match which {
-        PgpSigning::Primary(k) => {
-            DetachedSignature::sign_binary_data(SysRng, k, &password, HashAlgorithm::Sha256, data).map_err(failed)?
+    let signature = match sign {
+        PgpSign::Soft(key, passphrase) => {
+            let password = pgp_password(key, passphrase)?;
+            match pgp_signing(key).ok_or(BuildError::NoSigningKey)? {
+                PgpSigning::Primary(k) => {
+                    DetachedSignature::sign_binary_data(SysRng, k, &password, HashAlgorithm::Sha256, data)
+                        .map_err(failed)?
+                }
+                PgpSigning::Sub(k) => {
+                    DetachedSignature::sign_binary_data(SysRng, k, &password, HashAlgorithm::Sha256, data)
+                        .map_err(failed)?
+                }
+            }
         }
-        PgpSigning::Sub(k) => {
-            DetachedSignature::sign_binary_data(SysRng, k, &password, HashAlgorithm::Sha256, data).map_err(failed)?
+        PgpSign::External(k) => {
+            DetachedSignature::sign_binary_data(SysRng, &Box::new(k), &Password::empty(), k.hash_alg(), data)
+                .map_err(failed)?
         }
     };
     signature.to_armored_string(ArmorOptions::default()).map_err(failed)
@@ -446,7 +466,7 @@ fn pgp_encrypt(
     plaintext: &[u8],
     keys: &[&SignedPublicKey],
     hide: bool,
-    sign: Option<(&SignedSecretKey, &str)>,
+    sign: Option<PgpSign<'_>>,
     now: i64,
 ) -> Result<String, BuildError> {
     let failed = |_| BuildError::Failed("The message could not be encrypted.".into());
@@ -465,13 +485,19 @@ fn pgp_encrypt(
             (PgpEncryptTo::Primary(k), true) => builder.encrypt_to_key_anonymous(&mut rng, k).map_err(failed)?,
         };
     }
-    if let Some((key, passphrase)) = sign {
-        let password = pgp_password(key, passphrase)?;
-        let signer: &dyn SigningKey = match pgp_signing(key).ok_or(BuildError::NoSigningKey)? {
-            PgpSigning::Primary(k) => k,
-            PgpSigning::Sub(k) => k,
-        };
-        builder.sign(signer, password, HashAlgorithm::Sha256);
+    match sign {
+        Some(PgpSign::Soft(key, passphrase)) => {
+            let password = pgp_password(key, passphrase)?;
+            let signer: &dyn SigningKey = match pgp_signing(key).ok_or(BuildError::NoSigningKey)? {
+                PgpSigning::Primary(k) => k,
+                PgpSigning::Sub(k) => k,
+            };
+            builder.sign(signer, password, HashAlgorithm::Sha256);
+        }
+        Some(PgpSign::External(k)) => {
+            builder.sign(k, Password::empty(), k.hash_alg());
+        }
+        None => {}
     }
     builder.to_armored_string(&mut rng, ArmorOptions::default()).map_err(failed)
 }
@@ -677,9 +703,14 @@ pub fn build(headers: &Headers, text: &str, files: &[File], protect: &Protect<'_
     }
     let inner = content_entity(text, files);
     let entity = match (&protect.sign, &protect.encrypt) {
-        (Some(Signer::Pgp { key, passphrase }), None) => {
+        (Some(sign @ (Signer::Pgp { .. } | Signer::PgpExternal { .. })), None) => {
             let bytes = inner.bytes();
-            let armored = pgp_sign_detached(key, passphrase, &bytes)?;
+            let which = match sign {
+                Signer::Pgp { key, passphrase } => PgpSign::Soft(key, passphrase),
+                Signer::PgpExternal { key } => PgpSign::External(*key),
+                Signer::Smime { .. } => unreachable!("matched above"),
+            };
+            let armored = pgp_sign_detached(which, &bytes)?;
             let part = format!(
                 "Content-Type: application/pgp-signature; name=\"signature.asc\"\r\nContent-Description: OpenPGP digital signature\r\nContent-Disposition: attachment; filename=\"signature.asc\"\r\n\r\n{}",
                 armored.replace("\r\n", "\n").replace('\n', "\r\n").trim_end_matches("\r\n").to_string() + "\r\n"
@@ -688,7 +719,8 @@ pub fn build(headers: &Headers, text: &str, files: &[File], protect: &Protect<'_
         }
         (sign, Some(Encrypt::Pgp { keys, hide })) => {
             let signing = match sign {
-                Some(Signer::Pgp { key, passphrase }) => Some((*key, *passphrase)),
+                Some(Signer::Pgp { key, passphrase }) => Some(PgpSign::Soft(key, passphrase)),
+                Some(Signer::PgpExternal { key }) => Some(PgpSign::External(*key)),
                 Some(Signer::Smime { .. }) => {
                     return Err(BuildError::Failed("OpenPGP encryption cannot be signed with an S/MIME key.".into()))
                 }
@@ -701,7 +733,7 @@ pub fn build(headers: &Headers, text: &str, files: &[File], protect: &Protect<'_
         (sign, Some(Encrypt::Smime { certs })) => {
             let content = match sign {
                 Some(Signer::Smime { cert, pkcs8 }) => smime_signed_entity(&inner, cert, pkcs8, protect.now)?,
-                Some(Signer::Pgp { .. }) => {
+                Some(Signer::Pgp { .. } | Signer::PgpExternal { .. }) => {
                     return Err(BuildError::Failed("S/MIME encryption cannot be signed with an OpenPGP key.".into()))
                 }
                 None => inner,

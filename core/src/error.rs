@@ -18,6 +18,28 @@ pub enum Error {
     /// Only the fact: nothing of the service's answer is kept.
     #[error("the model does not support tools")]
     ToolsUnsupported,
+    /// A security key (OpenPGP card) failed; `kind` says how, so the host can ask the right thing next. The
+    /// text is plain and holds nothing of the card or the PIN.
+    #[error("{msg}")]
+    Card { kind: CardErrorKind, tries_left: Option<u8>, msg: String },
+}
+
+/// How a security key failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum CardErrorKind {
+    /// The PIN was wrong; `tries_left` says how many remain when the card says.
+    WrongPin,
+    /// The PIN has no tries left: nothing more can be tried on this phone.
+    Blocked,
+    /// Only one try is left: the call was not made; ask the user to confirm and call again with the confirmation.
+    LastTry,
+    /// The key was taken away or the connection failed.
+    Lost,
+    /// This is not the security key the key was linked to, or it does not hold the key needed.
+    NotThisCard,
+    /// The key works in a way this app does not support (a PIN derivation, a curve).
+    Unsupported,
+    Other,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

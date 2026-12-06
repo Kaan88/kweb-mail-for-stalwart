@@ -29,7 +29,7 @@ sealed interface SignInError {
             is CoreException.Temporary -> Unreachable
             is CoreException.SignInNeeded -> Refused
             is CoreException.Store -> Other(e.msg)
-            is CoreException.ToolsUnsupported -> Other("")
+            is CoreException.ToolsUnsupported, is CoreException.Card -> Other("")
         }
 
         /** Sorts a failure of `finishSignIn`. */
@@ -38,7 +38,7 @@ sealed interface SignInError {
                 if (e.msg.contains("no answer from the browser", ignoreCase = true)) NoBrowserAnswer else Unreachable
             is CoreException.SignInNeeded, is CoreException.Invalid -> Refused
             is CoreException.Store -> Other(e.msg)
-            is CoreException.ToolsUnsupported -> Other("")
+            is CoreException.ToolsUnsupported, is CoreException.Card -> Other("")
         }
 
         private fun mentionsOAuth(msg: String): Boolean =

@@ -285,6 +285,8 @@ pub enum DecryptError {
     /// A kind of encryption this program does not open (vendor extensions).
     Unsupported,
     Unreadable,
+    /// The security key failed (wrong PIN, taken away, not the right card).
+    Card(super::card::CardFail),
 }
 
 /// The plaintext of a decrypted message, wiped when dropped, and who signed it inside.
@@ -302,6 +304,35 @@ pub fn decrypt(
     verify_with: &[SignedPublicKey],
     now: i64,
 ) -> Result<Decrypted, DecryptError> {
+    let message = protected_message(data)?;
+    let passwords: Vec<Password> = secrets.iter().map(|s| Password::from(s.passphrase)).collect();
+    let keys: Vec<&SignedSecretKey> = secrets.iter().map(|s| s.key).collect();
+    let passwords_ref: Vec<&Password> = passwords.iter().collect();
+    let decrypted = message.decrypt_with_keys(passwords_ref, keys).map_err(classify_decrypt_error)?;
+    read_decrypted(decrypted, verify_with, now)
+}
+
+/// Decrypts with a security key: the session key comes from the card, the rest is the same as [`decrypt`].
+/// `keyring` must hold the public key whose component the card reports as its decryption key.
+pub fn decrypt_with_card(
+    data: &[u8],
+    card: &dyn super::card::CardKeys,
+    keyring: &[SignedPublicKey],
+    verify_with: &[SignedPublicKey],
+    now: i64,
+) -> Result<Decrypted, DecryptError> {
+    use super::card::{pgp as cardpgp, CardFail};
+    let message = protected_message(data)?;
+    let fpr = card.decrypt_fingerprint().ok_or(DecryptError::Card(CardFail::NotThisCard))?;
+    let (_, comp) = cardpgp::component(keyring, &fpr).ok_or(DecryptError::Card(CardFail::NotThisCard))?;
+    let Message::Encrypted { esk, .. } = &message else { return Err(DecryptError::Unreadable) };
+    let session_key = cardpgp::session_key_from(card, &comp, esk).map_err(DecryptError::Card)?;
+    let decrypted = message.decrypt_with_session_key(session_key).map_err(|_| DecryptError::Unreadable)?;
+    read_decrypted(decrypted, verify_with, now)
+}
+
+/// The message, if it is encrypted with integrity protection.
+fn protected_message(data: &[u8]) -> Result<Message<'static>, DecryptError> {
     let message = if is_armored(data) {
         Message::from_armor(Cursor::new(data.to_vec())).map(|(m, _)| m)
     } else {
@@ -319,10 +350,14 @@ pub fn decrypt(
             _ => return Err(DecryptError::Unsupported),
         }
     }
-    let passwords: Vec<Password> = secrets.iter().map(|s| Password::from(s.passphrase)).collect();
-    let keys: Vec<&SignedSecretKey> = secrets.iter().map(|s| s.key).collect();
-    let passwords_ref: Vec<&Password> = passwords.iter().collect();
-    let decrypted = message.decrypt_with_keys(passwords_ref, keys).map_err(classify_decrypt_error)?;
+    Ok(message)
+}
+
+fn read_decrypted(
+    decrypted: Message<'_>,
+    verify_with: &[SignedPublicKey],
+    now: i64,
+) -> Result<Decrypted, DecryptError> {
     let mut decrypted = decrypted.decompress().map_err(|_| DecryptError::Unreadable)?;
     let is_signed = decrypted.is_signed();
     let mut plaintext = Zeroizing::new(Vec::new());
@@ -419,6 +454,20 @@ pub fn is_recipient(key: &SignedSecretKey, ids: &[Vec<u8>]) -> bool {
         mine.push(sub.key.legacy_key_id().as_ref().to_vec());
         mine.push(sub.key.fingerprint().as_bytes().to_vec());
     }
+    for sub in &key.public_subkeys {
+        mine.push(sub.key.legacy_key_id().as_ref().to_vec());
+        mine.push(sub.key.fingerprint().as_bytes().to_vec());
+    }
+    ids.iter().any(|id| mine.contains(id))
+}
+
+/// Whether a public key (primary or a subkey) is one of the recipients.
+pub fn is_public_recipient(key: &SignedPublicKey, ids: &[Vec<u8>]) -> bool {
+    if ids.is_empty() {
+        return true;
+    }
+    let mut mine: Vec<Vec<u8>> =
+        vec![key.primary_key.legacy_key_id().as_ref().to_vec(), key.primary_key.fingerprint().as_bytes().to_vec()];
     for sub in &key.public_subkeys {
         mine.push(sub.key.legacy_key_id().as_ref().to_vec());
         mine.push(sub.key.fingerprint().as_bytes().to_vec());

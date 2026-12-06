@@ -43,6 +43,9 @@ pub struct SendCheck {
     pub missing: Vec<String>,
     /// The label of the own key that needs its passphrase before it can sign.
     pub needs_passphrase: Option<String>,
+    /// The signing key is on a security key with this id: the card and its PIN are asked for at Send
+    /// (`send_protected_with_card`).
+    pub needs_card: Option<String>,
     /// Things to read, such as a key that has not been checked.
     pub warnings: Vec<String>,
     /// The text quotes a message that was encrypted, and this one is not encrypted.
@@ -56,6 +59,10 @@ pub struct SendCheck {
 pub struct Typed {
     pub passphrase: Option<Zeroizing<String>>,
     pub keep: bool,
+    /// A security key presented for this send and its PIN (for a signing key that lives on a card).
+    pub card: Option<(std::sync::Arc<dyn super::crypto_card::CardTransport>, Zeroizing<String>)>,
+    /// The user agreed to use the card's last PIN try.
+    pub confirm_last_try: bool,
 }
 
 fn addr(a: &Address) -> Addr {
@@ -111,9 +118,43 @@ impl Core {
         let mut used_passphrase: Option<(String, Zeroizing<String>)> = None;
         let pgp_secret;
         let pgp_pass: Zeroizing<String>;
-        let signer = match &resolved.signer {
-            None => None,
-            Some(id) => {
+        let card_host;
+        let card_session;
+        let mut card_ref: Option<crate::crypto::card::pgp::SessionRef<'_>> = None;
+        let card_signer;
+        let on_card = resolved.signer.as_ref().filter(|id| self.card_links(account_id).iter().any(|(k, _)| k == *id));
+        let signer = match (&resolved.signer, on_card) {
+            (None, _) => None,
+            (Some(id), Some(_)) => {
+                use crate::crypto::card;
+                let (transport, pin) = typed.card.as_ref().ok_or_else(|| {
+                    Error::invalid("This key is on a security key: hold it to the phone or plug it in.")
+                })?;
+                let key = keys
+                    .iter()
+                    .find(|k| &k.entry.id == id)
+                    .and_then(|k| openpgp::parse_public(&k.material).ok())
+                    .and_then(|mut v| (!v.is_empty()).then(|| v.remove(0)))
+                    .ok_or_else(|| Error::invalid("The key could not be read."))?;
+                card_host = super::crypto_card::host(transport.clone());
+                card_session = card::Session::open(&card_host, pin.clone(), typed.confirm_last_try)
+                    .map_err(super::crypto_card::card_error)?;
+                // Only the security key this key was linked to gets the PIN.
+                let linked = self.card_links(account_id).into_iter().find(|(k, _)| k == id).map(|(_, ident)| ident);
+                if linked.as_deref() != Some(card_session.info.ident.as_str()) {
+                    return Err(super::crypto_card::card_error(card::CardFail::NotThisCard));
+                }
+                let fpr = card_session
+                    .info
+                    .sign_fpr
+                    .ok_or_else(|| super::crypto_card::card_error(card::CardFail::NotThisCard))?;
+                let comp = card::pgp::signing_component(&key, &fpr, super::now())
+                    .ok_or_else(|| super::crypto_card::card_error(card::CardFail::NotThisCard))?;
+                card_ref = Some(card::pgp::SessionRef { session: &card_session, failure: Default::default() });
+                card_signer = card::pgp::CardSigner { comp, session: card_ref.as_ref().expect("just set") };
+                Some(Signer::PgpExternal { key: &card_signer })
+            }
+            (Some(id), None) => {
                 let secret = secrets
                     .iter()
                     .find(|s| &s.id == id)
@@ -244,7 +285,16 @@ impl Core {
         // A link the user put over words goes out with its address after them, as in the plain
         // part of an ordinary message: protected mail has no HTML part to carry it.
         let text = crate::compose::html::plain_with_links(&draft.body, &draft.formats, None);
-        let raw = build::build(&headers, &text, &files, &protect).map_err(to_error)?;
+        let raw = match build::build(&headers, &text, &files, &protect) {
+            Ok(raw) => raw,
+            Err(e) => {
+                // A card's own failure (wrong PIN, taken away) says more than the build's.
+                if let Some(why) = card_ref.as_ref().and_then(|r| r.failure.borrow().clone()) {
+                    return Err(super::crypto_card::card_error(why));
+                }
+                return Err(to_error(e));
+            }
+        };
         // The passphrase is kept only after it did its work.
         if let Some((key_id, pass)) = used_passphrase {
             self.secrets
@@ -275,7 +325,12 @@ impl Core {
                     .any(|k| k.entry.has_secret && k.entry.emails.iter().any(|e| e.to_ascii_lowercase() == email))
             })
         });
-        Protection { sign: sign_by_default && has_key, encrypt: encrypted_source && has_key, quotes_decrypted: false }
+        Protection {
+            sign: sign_by_default && has_key,
+            encrypt: encrypted_source && has_key,
+            quotes_decrypted: false,
+            plain_confirmed: false,
+        }
     }
 
     /// The body of a message to answer, when it was encrypted: its decrypted text, so the quote is the text and not
@@ -289,7 +344,7 @@ impl Core {
             Ok(crate::crypto::types::CryptoKind::None) | Err(_) => return (body, false, false),
             Ok(_) => {}
         }
-        let Ok(outcome) = self.analyse(message_id, None) else { return (body, false, false) };
+        let Ok(outcome) = self.analyse(message_id, None, None) else { return (body, false, false) };
         use crate::crypto::types::EncryptionState;
         match outcome.view.encryption {
             EncryptionState::NotEncrypted => (body, false, false),
@@ -338,6 +393,7 @@ impl Core {
             problem: None,
             missing: Vec::new(),
             needs_passphrase: None,
+            needs_card: None,
             warnings: Vec::new(),
             quotes_decrypted_unencrypted: draft.protection.quotes_decrypted && !draft.protection.encrypt,
             bcc_hidden: false,
@@ -357,7 +413,9 @@ impl Core {
                 check.warnings = resolved.warnings.clone();
                 check.bcc_hidden = draft.protection.encrypt && !draft.bcc.is_empty();
                 if let Some(id) = &resolved.signer {
-                    if let Some(key) = keys.iter().find(|k| &k.entry.id == id) {
+                    check.needs_card =
+                        self.card_links(&account_id).into_iter().find(|(k, _)| k == id).map(|(_, ident)| ident);
+                    if let Some(key) = keys.iter().find(|k| &k.entry.id == id).filter(|_| check.needs_card.is_none()) {
                         let kept = self.secrets.get(pass_name(id)).ok().flatten().is_some_and(|p| !p.is_empty());
                         if key.entry.needs_passphrase && !kept {
                             check.needs_passphrase = Some(key.entry.label.clone());
@@ -386,7 +444,12 @@ impl Core {
         passphrase: Option<String>,
         keep_unlocked: bool,
     ) -> Result<crate::model::PendingSend> {
-        let typed = Typed { passphrase: passphrase.map(Zeroizing::new), keep: keep_unlocked };
+        let typed = Typed {
+            passphrase: passphrase.map(Zeroizing::new),
+            keep: keep_unlocked,
+            card: None,
+            confirm_last_try: false,
+        };
         self.send_with(draft, delay_secs, &typed)
     }
 
@@ -398,7 +461,41 @@ impl Core {
         passphrase: Option<String>,
         keep_unlocked: bool,
     ) -> Result<crate::model::ScheduledSend> {
-        let typed = Typed { passphrase: passphrase.map(Zeroizing::new), keep: keep_unlocked };
+        let typed = Typed {
+            passphrase: passphrase.map(Zeroizing::new),
+            keep: keep_unlocked,
+            card: None,
+            confirm_last_try: false,
+        };
+        self.schedule_with(draft, send_at, &typed)
+    }
+
+    /// [`Core::send_protected`] for a signing key on a security key: the card signs during this call, with `pin`,
+    /// before anything is stored or handed over. A missing or failing card stops the call with the draft intact.
+    pub fn send_protected_with_card(
+        &self,
+        draft: Draft,
+        delay_secs: u32,
+        pin: String,
+        confirm_last_try: bool,
+        transport: std::sync::Arc<dyn super::crypto_card::CardTransport>,
+    ) -> Result<crate::model::PendingSend> {
+        let typed =
+            Typed { passphrase: None, keep: false, card: Some((transport, Zeroizing::new(pin))), confirm_last_try };
+        self.send_with(draft, delay_secs, &typed)
+    }
+
+    /// [`Core::schedule_send_protected`] with a security key; see [`Core::send_protected_with_card`].
+    pub fn schedule_send_protected_with_card(
+        &self,
+        draft: Draft,
+        send_at: i64,
+        pin: String,
+        confirm_last_try: bool,
+        transport: std::sync::Arc<dyn super::crypto_card::CardTransport>,
+    ) -> Result<crate::model::ScheduledSend> {
+        let typed =
+            Typed { passphrase: None, keep: false, card: Some((transport, Zeroizing::new(pin))), confirm_last_try };
         self.schedule_with(draft, send_at, &typed)
     }
 }

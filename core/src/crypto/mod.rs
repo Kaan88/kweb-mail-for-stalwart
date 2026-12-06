@@ -13,9 +13,12 @@
 pub mod analyze;
 pub mod autocrypt;
 pub mod build;
+pub mod card;
+pub mod chain;
 pub mod mime;
 pub mod openpgp;
 pub mod plan;
+pub mod revocation;
 pub mod smime;
 pub mod types;
 pub mod wkd;
@@ -27,11 +30,21 @@ use analyze::HeldPart;
 /// How many messages' decrypted files are held at once.
 const HELD_MESSAGES: usize = 8;
 
+/// Certificates found revoked, by fingerprint, for the life of the process (only Good and Unknown answers expire).
+static REVOKED: std::sync::LazyLock<Mutex<HashMap<String, revocation::Revocation>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
 #[derive(Default)]
 pub struct State {
     kinds: Mutex<HashMap<String, types::CryptoKind>>,
     /// Files of opened messages, oldest first. Each part wipes itself when dropped.
     held: Mutex<Vec<(String, Vec<HeldPart>)>>,
+    /// S/MIME messages whose certificate chain was valid: the signer's certificate and its issuer, for a
+    /// revocation check on the user's tap. Public data.
+    #[allow(clippy::type_complexity)]
+    chains: Mutex<HashMap<String, (Vec<u8>, Vec<u8>)>>,
+    /// Revocation answers by certificate fingerprint, kept in memory until their next update (at most a day).
+    revocations: Mutex<HashMap<String, (revocation::Revocation, i64)>>,
 }
 
 impl State {
@@ -65,8 +78,42 @@ impl State {
         held.iter().find(|(id, _)| id == message_id).and_then(|(_, parts)| parts.get(index)).map(f)
     }
 
+    pub fn set_chain(&self, message_id: &str, chain: Option<(Vec<u8>, Vec<u8>)>) {
+        let mut chains = self.chains.lock().unwrap_or_else(|e| e.into_inner());
+        if chains.len() > 200 {
+            chains.clear();
+        }
+        match chain {
+            Some(c) => chains.insert(message_id.to_string(), c),
+            None => chains.remove(message_id),
+        };
+    }
+
+    pub fn chain(&self, message_id: &str) -> Option<(Vec<u8>, Vec<u8>)> {
+        self.chains.lock().unwrap_or_else(|e| e.into_inner()).get(message_id).cloned()
+    }
+
+    pub fn revocation(&self, fingerprint: &str, now: i64) -> Option<revocation::Revocation> {
+        // A revoked certificate stays revoked for the life of the process, whatever else is forgotten.
+        if let Some(r) = REVOKED.lock().unwrap_or_else(|e| e.into_inner()).get(fingerprint) {
+            return Some(r.clone());
+        }
+        let map = self.revocations.lock().unwrap_or_else(|e| e.into_inner());
+        map.get(fingerprint).filter(|(_, until)| *until > now).map(|(r, _)| r.clone())
+    }
+
+    pub fn set_revocation(&self, fingerprint: &str, r: revocation::Revocation, until: i64) {
+        if r.status == revocation::RevocationStatus::Revoked {
+            REVOKED.lock().unwrap_or_else(|e| e.into_inner()).insert(fingerprint.to_string(), r);
+            return;
+        }
+        self.revocations.lock().unwrap_or_else(|e| e.into_inner()).insert(fingerprint.to_string(), (r, until));
+    }
+
     /// Forgets everything: the kinds and every held file.
     pub fn forget(&self) {
+        self.chains.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        self.revocations.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.kinds.lock().unwrap_or_else(|e| e.into_inner()).clear();
         self.held.lock().unwrap_or_else(|e| e.into_inner()).clear();
     }
@@ -98,5 +145,7 @@ mod content_type_tests {
 mod tests;
 #[cfg(test)]
 mod tests_build;
+#[cfg(test)]
+mod tests_chain;
 #[cfg(test)]
 mod tests_decrypt;

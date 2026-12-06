@@ -280,6 +280,7 @@ fn stored(file: &str, secret: bool, kind: KeyKind, origin: KeyOrigin) -> StoredK
             expires_at: None,
             verified: false,
             changed_for: Vec::new(),
+            on_card: None,
         },
         material: row.material,
     }

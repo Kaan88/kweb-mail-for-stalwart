@@ -44,6 +44,7 @@ fn read_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<StoredKey> {
             expires_at: r.get(11)?,
             verified: r.get::<_, i64>(12)? != 0,
             changed_for: Vec::new(),
+            on_card: None,
         },
         material: r.get(8)?,
     })
@@ -206,6 +207,7 @@ mod tests {
                 expires_at: None,
                 verified: false,
                 changed_for: Vec::new(),
+                on_card: None,
             },
             material: vec![1, 2, 3],
         }

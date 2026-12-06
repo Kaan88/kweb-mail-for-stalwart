@@ -326,6 +326,11 @@ pub struct Protection {
     pub encrypt: bool,
     /// The text quotes a message that was encrypted (set by the core when it made the reply; never by the user).
     pub quotes_decrypted: bool,
+    /// The user agreed to send text quoted from an encrypted message without encrypting it. Without this the core
+    /// refuses to send such a message (M9; set only by the user's answer to that question).
+    #[serde(default)]
+    #[uniffi(default = false)]
+    pub plain_confirmed: bool,
 }
 
 impl Protection {

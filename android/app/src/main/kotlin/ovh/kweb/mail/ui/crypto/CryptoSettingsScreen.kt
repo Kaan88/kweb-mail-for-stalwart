@@ -85,6 +85,7 @@ data class CryptoSettingsState(
     /** A PKCS#12 file the user chose that waits for its passphrase. Its bytes are in the view model, in memory only. */
     val askingPassphrase: Boolean = false,
     val passphraseWrong: Boolean = false,
+    val anchors: Boolean = true,
 )
 
 /** What the screen says once: a snackbar, in the user's words. */
@@ -114,7 +115,8 @@ class CryptoSettingsViewModel(app: Application, private val session: AccountSess
             try {
                 val (on, keys) = withContext(Dispatchers.IO) { session.core.cryptoEnabled() to session.core.cryptoKeys() }
                 val sign = withContext(Dispatchers.IO) { session.core.cryptoSignDefault() }
-                stateFlow.value = CryptoSettingsState(on, sign, keys, loaded = true)
+                val anchors = ovh.kweb.mail.ui.UiPrefs(getApplication()).smimeAnchors
+                stateFlow.value = CryptoSettingsState(on, sign, keys, loaded = true, anchors = anchors)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -129,6 +131,32 @@ class CryptoSettingsViewModel(app: Application, private val session: AccountSess
     fun setSignDefault(on: Boolean) = act { session.core.setCryptoSignDefault(on) }
 
     fun remove(id: String) = act { session.core.cryptoRemoveKey(id) }
+
+    fun setAnchors(on: Boolean) {
+        ovh.kweb.mail.ui.UiPrefs(getApplication()).smimeAnchors = on
+        stateFlow.update { it.copy(anchors = on) }
+        act { ovh.kweb.mail.card.TrustAnchors.apply(getApplication(), on) }
+    }
+
+    fun unlinkCard(id: String) = act { session.core.cryptoCardUnlink(id) }
+
+    /** Links the keys of a security key that was presented; [onDone] gets null or the core's words. */
+    fun linkCard(transport: uniffi.kweb_core.CardTransport, onDone: (CardProblem?) -> Unit) {
+        viewModelScope.launch {
+            val failed = try {
+                val linked = withContext(Dispatchers.IO) { session.core.cryptoCardLink(transport) }
+                eventsFlow.send(CryptoSettingsEvent.Added(linked.joinToString(", ") { it.label }))
+                null
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: CoreException) {
+                Log.w(Background.TAG, "linking a security key failed: ${e.javaClass.simpleName}")
+                cardProblemOf(e)
+            }
+            onDone(failed)
+            load()
+        }
+    }
 
     /** The user compared the fingerprint by hand (or takes that back). */
     fun setVerified(id: String, verified: Boolean) = act { session.core.cryptoSetVerified(id, verified) }
@@ -263,6 +291,9 @@ fun CryptoSettingsScreen(onBack: () -> Unit, vm: CryptoSettingsViewModel = viewM
     var removing by remember { mutableStateOf<KeyEntry?>(null) }
     var pasting by remember { mutableStateOf(false) }
     var forgetting by remember { mutableStateOf(false) }
+    var linking by remember { mutableStateOf(false) }
+    var linkBusy by remember { mutableStateOf(false) }
+    var linkProblem by remember { mutableStateOf<CardProblem?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) vm.importFile(uri) }
     val privatePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) vm.importPrivateFile(uri) }
 
@@ -312,6 +343,14 @@ fun CryptoSettingsScreen(onBack: () -> Unit, vm: CryptoSettingsViewModel = viewM
                         onClick = { vm.setSignDefault(!state.signDefault) },
                     ) { KwebSwitch(checked = state.signDefault, onCheckedChange = { vm.setSignDefault(it) }) }
                 }
+                Group(Modifier.padding(top = 12.dp)) {
+                    KeyRow(
+                        Groups.shape(0, 1),
+                        stringResource(R.string.crypto_anchors_title),
+                        stringResource(R.string.crypto_anchors_detail),
+                        onClick = { vm.setAnchors(!state.anchors) },
+                    ) { KwebSwitch(checked = state.anchors, onCheckedChange = { vm.setAnchors(it) }) }
+                }
             }
             Text(
                 stringResource(if (state.enabled) R.string.crypto_not_searchable else R.string.crypto_off_note),
@@ -330,14 +369,22 @@ fun CryptoSettingsScreen(onBack: () -> Unit, vm: CryptoSettingsViewModel = viewM
                 if (own.isEmpty()) {
                     KeyRow(Groups.shape(0, 1), stringResource(R.string.crypto_own_empty), null, quiet = true)
                 }
-                own.forEachIndexed { i, key -> KeyEntryRow(Groups.shape(i, own.size), key, onForget = { vm.forgetPassphrase(key.id) }) { removing = key } }
+                own.forEachIndexed { i, key ->
+                    KeyEntryRow(Groups.shape(i, own.size), key, onForget = { vm.forgetPassphrase(key.id) }, onUnlink = { vm.unlinkCard(key.id) }) { removing = key }
+                }
             }
             Group(Modifier.padding(top = 12.dp)) {
                 KeyRow(
-                    Groups.shape(0, 1),
+                    Groups.shape(0, 2),
                     stringResource(R.string.crypto_import_own),
                     stringResource(R.string.crypto_import_own_detail),
                     onClick = { privatePicker.launch(arrayOf("*/*")) },
+                )
+                KeyRow(
+                    Groups.shape(1, 2),
+                    stringResource(R.string.card_link),
+                    stringResource(R.string.card_link_detail),
+                    onClick = { linkProblem = null; linking = true },
                 )
             }
 
@@ -393,6 +440,23 @@ fun CryptoSettingsScreen(onBack: () -> Unit, vm: CryptoSettingsViewModel = viewM
             body = stringResource(R.string.crypto_import_passphrase_body),
         )
     }
+    if (linking) {
+        CardPrompt(
+            title = stringResource(R.string.card_link_title),
+            askPin = false,
+            busy = linkBusy,
+            problem = linkProblem,
+            onCard = { transport, _, _ ->
+                linkBusy = true
+                linkProblem = null
+                vm.linkCard(transport) { failed ->
+                    linkBusy = false
+                    if (failed == null) linking = false else linkProblem = failed
+                }
+            },
+            onDismiss = { if (!linkBusy) linking = false },
+        )
+    }
     if (pasting) PasteDialog(onAdd = { vm.importText(it); pasting = false }, onDismiss = { pasting = false })
 }
 
@@ -419,7 +483,14 @@ private val dateFormat: DateTimeFormatter = DateTimeFormatter.ofLocalizedDate(Fo
 
 /** One key: its name, addresses, fingerprint and where it came from, with Remove at the end. */
 @Composable
-private fun KeyEntryRow(shape: Shape, key: KeyEntry, onForget: () -> Unit = {}, onVerify: ((Boolean) -> Unit)? = null, onRemove: () -> Unit) {
+private fun KeyEntryRow(
+    shape: Shape,
+    key: KeyEntry,
+    onForget: () -> Unit = {},
+    onVerify: ((Boolean) -> Unit)? = null,
+    onUnlink: () -> Unit = {},
+    onRemove: () -> Unit,
+) {
     val kind = stringResource(if (key.kind == KeyKind.PGP) R.string.crypto_kind_pgp else R.string.crypto_kind_smime)
     val origin = when (key.origin) {
         KeyOrigin.FILE -> stringResource(R.string.crypto_from_file)
@@ -443,6 +514,7 @@ private fun KeyEntryRow(shape: Shape, key: KeyEntry, onForget: () -> Unit = {}, 
         kind + " · " + key.emails.joinToString(", "),
         stringResource(R.string.crypto_fingerprint, key.fingerprint),
         origin,
+        key.onCard?.let { stringResource(R.string.card_on_key, it) },
         if (key.hasSecret) null else stringResource(R.string.crypto_first_seen_on, firstSeen),
         trust,
         changed,
@@ -451,6 +523,7 @@ private fun KeyEntryRow(shape: Shape, key: KeyEntry, onForget: () -> Unit = {}, 
     ).joinToString("\n")
     KeyRow(shape, key.label, detail) {
         if (key.unlocked) TextButton(onClick = onForget) { Text(stringResource(R.string.crypto_forget_passphrase)) }
+        if (key.onCard != null) TextButton(onClick = onUnlink) { Text(stringResource(R.string.card_unlink)) }
         if (onVerify != null && !key.hasSecret) {
             TextButton(onClick = { onVerify(!key.verified) }) {
                 Text(stringResource(if (key.verified) R.string.crypto_unverify else R.string.crypto_verify))

@@ -87,6 +87,8 @@ data class ComposeState(
     val check: SendCheck? = null,
     /** The signing key is locked: its passphrase is asked for before anything is sent. */
     val passphrasePrompt: PassphrasePrompt? = null,
+    /** The signing key is on a security key: the card and its PIN are asked for before the message is made. */
+    val cardPrompt: CardSendPrompt? = null,
     /** The text quotes an encrypted message and the reply is not encrypted: sending asks first. */
     val confirmPlain: ComposeAction? = null,
     /** The address whose key the user is about to look for (the question is open), and a lookup that is running. */
@@ -132,6 +134,15 @@ sealed interface ComposeAction {
 
 /** The question for the passphrase of the signing key. [wrong]: the last one did not open it. */
 data class PassphrasePrompt(val action: ComposeAction, val keyName: String, val wrong: Boolean)
+
+/** A security key presented for one send, with its PIN and whether the last try may be used. */
+class CardUse(val transport: uniffi.kweb_core.CardTransport, val pin: String, val confirmLastTry: Boolean)
+
+data class CardSendPrompt(
+    val action: ComposeAction,
+    val busy: Boolean = false,
+    val problem: ovh.kweb.mail.ui.crypto.CardProblem? = null,
+)
 
 /** What the screen has to do once. */
 sealed interface ComposeEvent {
@@ -806,6 +817,11 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
         if (assemble() == null) return
         update { it.copy(sending = true, error = null, canLeaveAnyway = false, passphrasePrompt = null, confirmPlain = null) }
         val mine = epoch
+        // Decrypted text going out unencrypted is asked about first, on every path (the core refuses it otherwise).
+        if (state.protection.let { it.quotesDecrypted && !it.encrypt && !it.plainConfirmed } && !plainConfirmed) {
+            update { it.copy(sending = false, confirmPlain = action) }
+            return
+        }
         if (!state.protection.let { it.sign || it.encrypt }) {
             run(action, null, false, mine)
             return
@@ -827,8 +843,10 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
             val key = check.needsPassphrase
             when {
                 !check.ready -> updateIn(mine) { it.copy(sending = false, error = check.problem ?: context.getString(R.string.crypto_send_check_failed)) }
-                key != null -> updateIn(mine) { it.copy(passphrasePrompt = PassphrasePrompt(action, key, wrong = false)) }
+                // Decrypted text going out unencrypted is asked about first, before a card or a passphrase is used.
                 check.quotesDecryptedUnencrypted && !plainConfirmed -> updateIn(mine) { it.copy(confirmPlain = action) }
+                check.needsCard != null -> updateIn(mine) { it.copy(cardPrompt = CardSendPrompt(action)) }
+                key != null -> updateIn(mine) { it.copy(passphrasePrompt = PassphrasePrompt(action, key, wrong = false)) }
                 else -> run(action, null, false, mine)
             }
         }
@@ -841,17 +859,31 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
         run(prompt.action, passphrase, keep, epoch)
     }
 
+    /** A security key was presented for signing, with its PIN. */
+    fun submitCard(transport: uniffi.kweb_core.CardTransport, pin: String, confirmLastTry: Boolean) {
+        val prompt = state.cardPrompt ?: return
+        update { it.copy(cardPrompt = prompt.copy(busy = true, problem = null)) }
+        run(prompt.action, null, false, epoch, card = CardUse(transport, pin, confirmLastTry))
+    }
+
     /** The passphrase question or the plain-reply question was dismissed: nothing was sent. */
-    fun cancelQuestion() = update { it.copy(passphrasePrompt = null, confirmPlain = null, sending = false) }
+    fun cancelQuestion() = update { it.copy(passphrasePrompt = null, confirmPlain = null, cardPrompt = null, sending = false) }
 
     /** "Send without encrypting" was confirmed. */
     fun confirmPlainSend() {
         val action = state.confirmPlain ?: return
-        update { it.copy(confirmPlain = null, sending = false) }
+        // The user's yes travels with the draft: the core refuses the send without it.
+        update { it.copy(confirmPlain = null, sending = false, protection = it.protection.copy(plainConfirmed = true)) }
         begin(action, plainConfirmed = true)
     }
 
-    private fun run(action: ComposeAction, passphrase: String?, keep: Boolean, mine: Int) {
+    private fun run(
+        action: ComposeAction,
+        passphrase: String?,
+        keep: Boolean,
+        mine: Int,
+        card: CardUse? = null,
+    ) {
         val context = getApplication<Application>()
         val undoSeconds = ovh.kweb.mail.ui.UiPrefs(context).undoSeconds.toUInt()
         viewModelScope.launch {
@@ -863,13 +895,15 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
                             // Assembled once the save or upload in front of it has finished, so it carries what they changed.
                             lock.withLock {
                                 val draft = withBookkeeping(checkNotNull(assemble()))
-                                if (protected) acct.core.sendProtected(draft, undoSeconds, passphrase, keep)
+                                if (card != null) acct.core.sendProtectedWithCard(draft, undoSeconds, card.pin, card.confirmLastTry, card.transport)
+                                else if (protected) acct.core.sendProtected(draft, undoSeconds, passphrase, keep)
                                 else acct.core.send(draft, undoSeconds)
                             }
                         }
                         // The message is with the core whatever became of the screen: the list must hear of it.
                         Outbox.announce(acct.record.id, pending)
                         if (mine != epoch) return@launch
+                        update { it.copy(cardPrompt = null) }
                         done = true
                         eventChannel.send(ComposeEvent.Sent)
                     }
@@ -877,20 +911,30 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
                         withContext(Dispatchers.IO) {
                             lock.withLock {
                                 val draft = withBookkeeping(checkNotNull(assemble()))
-                                if (protected) acct.core.scheduleSendProtected(draft, action.sendAt, passphrase, keep)
+                                if (card != null) acct.core.scheduleSendProtectedWithCard(draft, action.sendAt, card.pin, card.confirmLastTry, card.transport)
+                                else if (protected) acct.core.scheduleSendProtected(draft, action.sendAt, passphrase, keep)
                                 else acct.core.scheduleSend(draft, action.sendAt)
                             }
                         }
                         // The message is with the core whatever became of the screen: the confirmation must still be shown.
                         ScheduledNotices.announce(action.sendAt)
                         if (mine != epoch) return@launch
+                        update { it.copy(cardPrompt = null) }
                         done = true
                         eventChannel.send(ComposeEvent.Leave)
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: CoreException.Card) {
+                // A wrong PIN, one try left, a card taken away: the draft is untouched; the card question stays with
+                // the reason and waits for the user (nothing is tried again by itself).
+                updateIn(mine) { it.copy(cardPrompt = it.cardPrompt?.copy(busy = false, problem = ovh.kweb.mail.ui.crypto.cardProblemOf(e))) }
             } catch (e: CoreException.Invalid) {
+                if (card != null) {
+                    updateIn(mine) { it.copy(cardPrompt = it.cardPrompt?.copy(busy = false, problem = ovh.kweb.mail.ui.crypto.cardProblemOf(e))) }
+                    return@launch
+                }
                 wrongOrRefused(mine, e.msg, action, passphrase != null)
             } catch (e: CoreException.Temporary) {
                 if (action is ComposeAction.SendLater) {
@@ -898,14 +942,14 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
                     afterUnsureSchedule(mine, R.string.send_later_offline)
                 } else {
                     Log.w(Background.TAG, "sending failed", e)
-                    updateIn(mine) { it.copy(sending = false, error = context.getString(R.string.compose_send_failed)) }
+                    updateIn(mine) { it.copy(sending = false, cardPrompt = null, error = context.getString(R.string.compose_send_failed)) }
                 }
             } catch (e: Exception) {
                 Log.w(Background.TAG, "sending failed", e)
                 if (action is ComposeAction.SendLater) {
                     afterUnsureSchedule(mine, R.string.send_later_unsure)
                 } else {
-                    updateIn(mine) { it.copy(sending = false, error = context.getString(R.string.compose_send_failed)) }
+                    updateIn(mine) { it.copy(sending = false, cardPrompt = null, error = context.getString(R.string.compose_send_failed)) }
                 }
             }
         }
@@ -955,9 +999,9 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
             false
         }
         if (ordinary) {
-            updateIn(mine) { it.copy(sending = false, error = context.getString(stillDraftText)) }
+            updateIn(mine) { it.copy(sending = false, cardPrompt = null, error = context.getString(stillDraftText)) }
         } else {
-            updateIn(mine) { it.copy(sending = true, error = context.getString(R.string.send_later_unsure), canLeaveAnyway = true) }
+            updateIn(mine) { it.copy(sending = true, cardPrompt = null, error = context.getString(R.string.send_later_unsure), canLeaveAnyway = true) }
         }
     }
 

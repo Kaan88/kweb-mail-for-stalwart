@@ -177,6 +177,10 @@ fun ThreadScreen(
     var senderId by rememberSaveable { mutableStateOf<String?>(null) }
     // The passphrase prompt: only the page the user is on asks, once per message until the user asks again from the chip.
     var passphraseId by rememberSaveable { mutableStateOf<String?>(null) }
+    val revocations by vm.crypto.revocations.collectAsStateWithLifecycle()
+    var cardId by remember { mutableStateOf<String?>(null) }
+    var cardBusy by remember { mutableStateOf(false) }
+    var cardProblem by remember { mutableStateOf<ovh.kweb.mail.ui.crypto.CardProblem?>(null) }
     var skipped by remember { mutableStateOf(setOf<String>()) }
     LaunchedEffect(cryptos, active) {
         if (passphraseId == null) {
@@ -841,8 +845,28 @@ fun ThreadScreen(
                 onRetry = { vm.crypto.recheck(id) },
                 onTakeOffer = { offer -> vm.crypto.takeOffer(id, offer) { say(R.string.crypto_offer_failed) } },
                 onPassphrase = { cryptoId = null; skipped = skipped - id; passphraseId = id },
+                onCard = { cryptoId = null; cardProblem = null; cardId = id },
+                revocation = revocations[id],
+                onCheckRevocation = { vm.crypto.checkRevocation(id) },
             )
         }
+    }
+    cardId?.let { id ->
+        ovh.kweb.mail.ui.crypto.CardPrompt(
+            title = stringResource(R.string.card_open_title),
+            askPin = true,
+            busy = cardBusy,
+            problem = cardProblem,
+            onCard = { transport, pin, lastTry ->
+                cardBusy = true
+                cardProblem = null
+                vm.crypto.openWithCard(id, transport, pin, lastTry) { failed ->
+                    cardBusy = false
+                    if (failed == null) cardId = null else cardProblem = failed
+                }
+            },
+            onDismiss = { if (!cardBusy) cardId = null },
+        )
     }
     unsubscribeId?.let { id ->
         val header = state.messages.firstOrNull { it.id == id }

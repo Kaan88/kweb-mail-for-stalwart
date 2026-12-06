@@ -234,6 +234,9 @@ pub fn signature_words(s: SignatureState) -> &'static str {
         SignatureState::CertificateNotChecked => {
             "signed; the certificate came with the message and is not checked against an authority"
         }
+        SignatureState::CertificateValid => {
+            "valid signature; the certificate is issued by an authority this device trusts"
+        }
         SignatureState::OtherAddress => "valid signature, but from a different address than From",
         SignatureState::NoKey => "cannot check: no key or certificate for the signer",
         SignatureState::Invalid => "INVALID: the message was changed or the signature is false",
@@ -254,6 +257,7 @@ pub fn encryption_words(s: EncryptionState) -> &'static str {
         EncryptionState::NeedKey => "encrypted; none of your keys opens it",
         EncryptionState::NeedPassphrase => "encrypted; the key needs its passphrase",
         EncryptionState::WrongPassphrase => "encrypted; that passphrase does not open the key",
+        EncryptionState::NeedCard => "encrypted; the key is on a security key (tap or plug it in)",
         EncryptionState::NoIntegrity => "encrypted without protection against change: not opened",
         EncryptionState::Unsupported => "encrypted in a way this app cannot open",
         EncryptionState::Failed => "encrypted; it could not be opened",
