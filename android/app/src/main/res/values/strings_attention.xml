@@ -44,6 +44,8 @@
     <string name="home_unit_minutes">%1$d min</string>
     <string name="home_unit_hours">%1$d h</string>
     <string name="home_unit_hours_minutes">%1$d h %2$d</string>
+    <string name="home_unit_days">%1$d d</string>
+    <string name="home_unit_days_hours">%1$d d %2$d h</string>
     <string name="home_loading">Loading</string>
 
     <!-- The sparkle and the sheet -->

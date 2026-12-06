@@ -157,5 +157,12 @@ class ThreadRulesTest {
         assertEquals("d2", ThreadRules.replyTarget(messages, listOf(box("drafts", "drafts")))?.id)
     }
 
+    @Test fun theSubjectMovesToTheBarOnceTheHeadingIsGone() {
+        assertFalse(ThreadRules.subjectInBar(0, 0, 150))
+        assertFalse(ThreadRules.subjectInBar(0, 149, 150))
+        assertTrue(ThreadRules.subjectInBar(0, 150, 150))
+        assertTrue(ThreadRules.subjectInBar(3, 0, 150))
+    }
+
     @Test fun anEmptyThreadHasNothingToAnswer() = assertNull(ThreadRules.replyTarget(emptyList(), boxes))
 }

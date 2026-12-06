@@ -17,16 +17,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.ExitToApp
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
 import ovh.kweb.mail.BuildConfig
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -55,7 +54,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
@@ -74,8 +72,6 @@ import ovh.kweb.mail.ui.account.FeaturesRow
 import ovh.kweb.mail.ui.assistant.AssistantRules
 import ovh.kweb.mail.ui.away.AwayLine
 import ovh.kweb.mail.ui.away.AwayRules
-import ovh.kweb.mail.ui.delivery.DeliveryViewModel
-import ovh.kweb.mail.ui.delivery.SignOutDialog
 import ovh.kweb.mail.ui.list.Groups
 import ovh.kweb.mail.ui.theme.themeModeName
 import ovh.kweb.mail.ui.theme.ThemeState
@@ -84,9 +80,8 @@ import uniffi.kweb_core.Quota
 import uniffi.kweb_core.SyncWindow
 
 /**
- * The settings of the app in grouped rows: the account, how much storage is used, the theme, the
- * Delivery check and Sign out. Signing out is the Delivery check's own flow ([DeliveryViewModel]),
- * not a copy of it.
+ * The settings of the app in grouped rows: everyday settings first, then mail, storage and one row for the
+ * account's own tools ([AccountManagementScreen], which also holds Sign out).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -107,28 +102,20 @@ fun SettingsScreen(
     onOpenScheduled: () -> Unit,
     onOpenSenders: () -> Unit,
     onOpenTemplates: () -> Unit,
-    onOpenAdmin: () -> Unit,
-    onOpenMasked: () -> Unit,
-    onOpenSecurity: () -> Unit,
-    onSignInAgain: () -> Unit,
+    onOpenAccountManagement: () -> Unit,
     onAddAccount: (() -> Unit)? = null,
     vm: SettingsViewModel = viewModel(),
-    delivery: DeliveryViewModel = viewModel(),
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
-    val deliveryState by delivery.state.collectAsStateWithLifecycle()
     val theme by ThemeState.choice.collectAsStateWithLifecycle()
     val themeMode by ThemeState.mode.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
     val resources = LocalResources.current
-    val signOutPrompt by delivery.signOutPrompt.collectAsStateWithLifecycle()
 
     LifecycleResumeEffect(vm) {
         vm.load()
         onPauseOrDispose { }
     }
-    // "Signing out did not work" comes back from the shared flow.
-    LaunchedEffect(delivery) { delivery.messages.collect { snackbar.showSnackbar(resources.getString(it)) } }
     LaunchedEffect(vm) { vm.messages.collect { snackbar.showSnackbar(it.resolve(resources)) } }
     var asking by remember { mutableStateOf<String?>(null) }
 
@@ -148,143 +135,46 @@ fun SettingsScreen(
         containerColor = MaterialTheme.colorScheme.background,
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-            // Everything on this screen but the app group belongs to one account; with several, the title says which.
-            val accounts = LocalAccountsUi.current.rows
-            val shown = accounts.firstOrNull { it.active }
-            val several = AccountRows.showsAccountNames(accounts.size)
-            SectionTitle(
-                if (several && shown != null) stringResource(R.string.accounts_settings_account) + " · " + shown.label else stringResource(R.string.settings_account),
-            )
+            // Everyday settings first, then what is rarely touched; the account's own tools are one row near the end.
+            SectionTitle(stringResource(R.string.settings_general))
             Group {
                 SettingsRow(
-                    Groups.shape(0, 4),
-                    stringResource(R.string.settings_account_name),
-                    state.accountName.ifEmpty { stringResource(R.string.settings_account_name_none) },
-                    icon = { Icon(Icons.Filled.Edit, contentDescription = null) },
-                    onClick = { asking = "name" },
-                )
-                SettingsRow(Groups.shape(1, 4), stringResource(R.string.settings_name), state.name.ifEmpty { "…" })
-                SettingsRow(Groups.shape(2, 4), stringResource(R.string.settings_server), state.server.ifEmpty { "…" })
-                SettingsRow(
-                    Groups.shape(3, 4),
-                    stringResource(if (several) R.string.accounts_remove else R.string.sign_out),
-                    if (deliveryState.signingOut) stringResource(R.string.settings_signing_out) else null,
-                    icon = { Icon(Icons.AutoMirrored.Filled.ExitToApp, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
-                    titleColor = MaterialTheme.colorScheme.error,
-                    onClick = if (deliveryState.signingOut) null else ({ delivery.askSignOut() }),
-                )
-            }
-
-            SecurityGroup(state, onOpenMasked, onOpenSecurity, onSignInAgain, onOpenAdmin)
-
-            SectionTitle(stringResource(R.string.settings_storage))
-            StorageGroup(state.storage)
-            Group(Modifier.padding(top = 8.dp)) {
-                SettingsRow(
-                    Groups.shape(0, 2),
-                    stringResource(R.string.settings_window),
-                    state.syncWindow?.let { stringResource(windowLabel(it)) },
-                    icon = { Icon(painterResource(R.drawable.ic_sync), contentDescription = null) },
-                    onClick = { asking = "window" },
+                    Groups.shape(0, 6),
+                    stringResource(R.string.appearance_title),
+                    stringResource(R.string.appearance_detail, stringResource(themeName(theme)), stringResource(themeModeName(themeMode))),
+                    icon = { Icon(painterResource(R.drawable.ic_palette), contentDescription = null) },
+                    onClick = onOpenAppearance,
                 )
                 SettingsRow(
-                    Groups.shape(1, 2),
-                    stringResource(R.string.settings_clear),
-                    stringResource(if (state.clearing) R.string.settings_clearing else R.string.settings_clear_detail),
-                    icon = { Icon(Icons.Filled.Delete, contentDescription = null) },
-                    onClick = if (state.clearing) null else ({ asking = "clear" }),
-                )
-            }
-
-            SectionTitle(stringResource(R.string.reading_title))
-            Group {
-                SettingsRow(
-                    Groups.shape(0, 1),
+                    Groups.shape(1, 6),
                     stringResource(R.string.reading_title),
                     stringResource(R.string.reading_settings_detail),
                     icon = { Icon(painterResource(R.drawable.ic_article), contentDescription = null) },
                     onClick = onOpenReading,
                 )
-            }
-
-            SectionTitle(stringResource(R.string.actions_title))
-            Group {
                 SettingsRow(
-                    Groups.shape(0, 1),
+                    Groups.shape(2, 6),
                     stringResource(R.string.actions_title),
                     stringResource(R.string.actions_settings_detail),
                     icon = { Icon(painterResource(R.drawable.ic_archive), contentDescription = null) },
                     onClick = onOpenActions,
                 )
-            }
-
-            SectionTitle(stringResource(R.string.settings_mail))
-            Group {
                 SettingsRow(
-                    Groups.shape(0, 7),
-                    stringResource(R.string.away_title),
-                    awayLine(state.away),
-                    icon = { Icon(painterResource(R.drawable.ic_schedule), contentDescription = null) },
-                    onClick = onOpenAway,
-                )
-                SettingsRow(
-                    Groups.shape(1, 7),
-                    stringResource(R.string.filters_title),
-                    filtersLine(state.filters),
-                    icon = { Icon(painterResource(R.drawable.ic_filter), contentDescription = null) },
-                    onClick = onOpenFilters,
-                )
-                SettingsRow(
-                    Groups.shape(2, 7),
-                    stringResource(R.string.scheduled_title),
-                    state.scheduled?.takeIf { it > 0 }?.let { pluralStringResource(R.plurals.scheduled_count, it, it) },
-                    icon = { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null) },
-                    onClick = onOpenScheduled,
-                )
-                SettingsRow(
-                    Groups.shape(3, 7),
-                    stringResource(R.string.senders_title),
-                    icon = { Icon(Icons.Filled.Person, contentDescription = null) },
-                    onClick = onOpenSenders,
-                )
-                SettingsRow(
-                    Groups.shape(4, 7),
+                    Groups.shape(3, 6),
                     stringResource(R.string.templates_title),
                     stringResource(R.string.templates_detail),
-                    icon = { Icon(painterResource(R.drawable.ic_article), contentDescription = null) },
+                    icon = { Icon(painterResource(R.drawable.ic_notes), contentDescription = null) },
                     onClick = onOpenTemplates,
                 )
                 SettingsRow(
-                    Groups.shape(5, 7),
-                    stringResource(R.string.crypto_title),
-                    stringResource(R.string.crypto_settings_detail),
-                    icon = { Icon(Icons.Filled.Lock, contentDescription = null) },
-                    onClick = onOpenCrypto,
-                )
-                SettingsRow(
-                    Groups.shape(6, 7),
-                    stringResource(R.string.assistant_title),
-                    assistantLine(state.assistant),
-                    icon = { Icon(painterResource(R.drawable.ic_assistant), contentDescription = null) },
-                    onClick = onOpenAssistant,
-                )
-            }
-
-            SectionTitle(stringResource(R.string.att_settings_title))
-            Group {
-                SettingsRow(
-                    Groups.shape(0, 1),
+                    Groups.shape(4, 6),
                     stringResource(R.string.att_settings_title),
                     stringResource(R.string.att_settings_detail),
                     icon = { Icon(painterResource(R.drawable.ic_home), contentDescription = null) },
                     onClick = onOpenHomeAttention,
                 )
-            }
-
-            SectionTitle(stringResource(R.string.devcal_section))
-            Group {
                 SettingsRow(
-                    Groups.shape(0, 1),
+                    Groups.shape(5, 6),
                     stringResource(R.string.devcal_title),
                     stringResource(R.string.devcal_settings_detail),
                     icon = { Icon(painterResource(R.drawable.ic_calendar), contentDescription = null) },
@@ -310,14 +200,82 @@ fun SettingsScreen(
                 )
             }
 
-            SectionTitle(stringResource(R.string.settings_app))
+            SectionTitle(stringResource(R.string.settings_mail))
             Group {
                 SettingsRow(
+                    Groups.shape(0, 6),
+                    stringResource(R.string.away_title),
+                    awayLine(state.away),
+                    icon = { Icon(painterResource(R.drawable.ic_schedule), contentDescription = null) },
+                    onClick = onOpenAway,
+                )
+                SettingsRow(
+                    Groups.shape(1, 6),
+                    stringResource(R.string.filters_title),
+                    filtersLine(state.filters),
+                    icon = { Icon(painterResource(R.drawable.ic_filter), contentDescription = null) },
+                    onClick = onOpenFilters,
+                )
+                SettingsRow(
+                    Groups.shape(2, 6),
+                    stringResource(R.string.scheduled_title),
+                    state.scheduled?.takeIf { it > 0 }?.let { pluralStringResource(R.plurals.scheduled_count, it, it) },
+                    icon = { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null) },
+                    onClick = onOpenScheduled,
+                )
+                SettingsRow(
+                    Groups.shape(3, 6),
+                    stringResource(R.string.senders_title),
+                    null,
+                    icon = { Icon(Icons.Filled.Person, contentDescription = null) },
+                    onClick = onOpenSenders,
+                )
+                SettingsRow(
+                    Groups.shape(4, 6),
+                    stringResource(R.string.crypto_title),
+                    stringResource(R.string.crypto_settings_detail),
+                    icon = { Icon(Icons.Filled.Lock, contentDescription = null) },
+                    onClick = onOpenCrypto,
+                )
+                SettingsRow(
+                    Groups.shape(5, 6),
+                    stringResource(R.string.assistant_title),
+                    assistantLine(state.assistant),
+                    icon = { Icon(painterResource(R.drawable.ic_assistant), contentDescription = null) },
+                    onClick = onOpenAssistant,
+                )
+            }
+
+            SectionTitle(stringResource(R.string.settings_storage))
+            StorageGroup(state.storage)
+            Group(Modifier.padding(top = 8.dp)) {
+                SettingsRow(
                     Groups.shape(0, 2),
-                    stringResource(R.string.appearance_title),
-                    stringResource(R.string.appearance_detail, stringResource(themeName(theme)), stringResource(themeModeName(themeMode))),
-                    icon = { Icon(painterResource(R.drawable.ic_palette), contentDescription = null) },
-                    onClick = onOpenAppearance,
+                    stringResource(R.string.settings_window),
+                    state.syncWindow?.let { stringResource(windowLabel(it)) },
+                    icon = { Icon(painterResource(R.drawable.ic_sync), contentDescription = null) },
+                    onClick = { asking = "window" },
+                )
+                SettingsRow(
+                    Groups.shape(1, 2),
+                    stringResource(R.string.settings_clear),
+                    stringResource(if (state.clearing) R.string.settings_clearing else R.string.settings_clear_detail),
+                    icon = { Icon(Icons.Filled.Delete, contentDescription = null) },
+                    onClick = if (state.clearing) null else ({ asking = "clear" }),
+                )
+            }
+
+            // The account's own tools (name, sign out, masked addresses, security, administration) are on one screen of their own.
+            val accounts = LocalAccountsUi.current.rows
+            val shown = accounts.firstOrNull { it.active }
+            val several = AccountRows.showsAccountNames(accounts.size)
+            Group(Modifier.padding(top = 20.dp)) {
+                SettingsRow(
+                    Groups.shape(0, 2),
+                    stringResource(R.string.account_management_title),
+                    if (several && shown != null) shown.label else stringResource(R.string.account_management_detail),
+                    icon = { Icon(Icons.Filled.Settings, contentDescription = null) },
+                    onClick = onOpenAccountManagement,
                 )
                 SettingsRow(
                     Groups.shape(1, 2),
@@ -343,7 +301,6 @@ fun SettingsScreen(
     }
 
     when (asking) {
-        "name" -> NameDialog(state.accountName, onSave = { vm.setAccountName(it); asking = null }, onDismiss = { asking = null })
         "window" -> ChoiceDialog(
             R.string.settings_window,
             SyncWindow.entries.map { Option(it, windowLabel(it)) },
@@ -360,9 +317,6 @@ fun SettingsScreen(
         )
     }
 
-    signOutPrompt?.let {
-        SignOutDialog(it, onConfirm = delivery::signOut, onDismiss = delivery::dismissSignOutPrompt, several = AccountRows.showsAccountNames(LocalAccountsUi.current.rows.size))
-    }
 }
 
 /**
@@ -371,7 +325,7 @@ fun SettingsScreen(
  * the row for server administration (it is there for every signed-in account). The shapes follow the rows shown.
  */
 @Composable
-private fun SecurityGroup(
+internal fun SecurityGroup(
     state: SettingsState,
     onOpenMasked: () -> Unit,
     onOpenSecurity: () -> Unit,
@@ -586,7 +540,7 @@ private fun windowLabel(window: SyncWindow): Int = when (window) {
 
 /** The account's name: one line of at most 40 characters; saving it blank removes it. */
 @Composable
-private fun NameDialog(current: String, onSave: (String) -> Unit, onDismiss: () -> Unit) {
+internal fun NameDialog(current: String, onSave: (String) -> Unit, onDismiss: () -> Unit) {
     var text by rememberSaveable { mutableStateOf(current) }
     AlertDialog(
         onDismissRequest = onDismiss,

@@ -324,6 +324,15 @@ class FilesController(
         load(clear = true, refreshing = false)
     }
 
+    /** A part of the path line: back to the folder [depth] levels down from the space (0: the top of the space). */
+    fun goToDepth(depth: Int) {
+        val s = flow.value
+        if (s.space == null || !s.trailConfirmed || depth < 0 || depth >= s.trail.size) return
+        clearSelection()
+        flow.update { it.copy(trail = it.trail.take(depth), listing = null) }
+        load(clear = true, refreshing = false)
+    }
+
     /** The back arrow and system back: up a folder, or from the top of a space to the choice of places. */
     fun up() {
         clearSelection()

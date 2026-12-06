@@ -7,7 +7,7 @@ import uniffi.kweb_core.AiCatchUp
 import uniffi.kweb_core.AiCatchUpItem
 import uniffi.kweb_core.AiSettings
 
-/** What the Catch me up screens decide without Android: whether the entry is shown, and how a result is read. */
+/** What the Summarize mail with AI screens decide without Android: whether the entry is shown, and how a result is read. */
 object CatchUpRules {
     /** The id of the finding the result's "Find to-dos and dates" runs under; not a real finding, never kept. */
     const val FINDER_ID = "catchup-finder"

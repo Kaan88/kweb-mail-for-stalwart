@@ -68,10 +68,17 @@ object AttentionWords {
         }
     }
 
-    /** How long [seconds] is, rounded up to the minute: "42 min", "3 h", "1 h 20". */
+    /**
+     * How long [seconds] is, rounded up to the minute: "42 min", "3 h", "1 h 20"; from 48 hours on in days and hours
+     * ("6 d 4 h", "7 d"), as "163 h 46" says little.
+     */
     fun span(seconds: Long, t: Texts): String {
         val minutes = (seconds.coerceAtLeast(0) + 59) / 60
         val (h, m) = (minutes / 60).toInt() to (minutes % 60).toInt()
+        if (h >= 48) {
+            val (d, rest) = (h / 24) to (h % 24)
+            return if (rest == 0) t.string(R.string.home_unit_days, d) else t.string(R.string.home_unit_days_hours, d, rest)
+        }
         return when {
             h == 0 -> t.string(R.string.home_unit_minutes, m)
             m == 0 -> t.string(R.string.home_unit_hours, h)

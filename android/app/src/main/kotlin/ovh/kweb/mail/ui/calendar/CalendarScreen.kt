@@ -140,6 +140,11 @@ fun CalendarScreen(
     // A list keeps what is on screen when something is put above it: the box is brought into view.
     val tasksListState = androidx.compose.foundation.lazy.rememberLazyListState()
     LaunchedEffect(boxOpen, tasksMode) { if (boxOpen && tasksMode) tasksListState.animateScrollToItem(0) }
+    ovh.kweb.mail.ui.ReselectToTop(ovh.kweb.mail.ui.Route.Calendar) {
+        // The agenda goes to today (its own "top"); the tasks list to its first row.
+        if (tasksMode) tasksListState.animateScrollToItem(0)
+        else vm.listState.animateScrollToItem(AgendaRules.indexOfDay(vm.state.value.rows, vm.state.value.today) ?: 0)
+    }
     val todayHeader = state.rows.any { it is AgendaRules.Row.Header && it.date == state.today }
     val runner = rememberFindingRunner(attention, attentionNav)
     val clock = rememberWordClock(found.at.takeIf { it > 0 } ?: (System.currentTimeMillis() / 1000))

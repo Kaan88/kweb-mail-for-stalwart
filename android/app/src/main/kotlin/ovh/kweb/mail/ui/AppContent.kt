@@ -125,6 +125,7 @@ fun AppContent(app: AppViewModel = viewModel()) {
                         LocalAccountSession provides current,
                         LocalViewModelStoreOwner provides owner,
                         LocalAccountsUi provides ui,
+                        LocalReselected provides app.reselected,
                     ) { SignedInContent(app, snackbar) }
                 }
             }
@@ -194,7 +195,7 @@ private fun SignedInContent(app: AppViewModel, snackbar: SnackbarHostState) {
                     }),
                 )
             }
-            val bottomBar: @Composable () -> Unit = { MainNavBar(stack.last(), badge, app::switchTo, homeOn) }
+            val bottomBar: @Composable () -> Unit = { MainNavBar(stack.last(), badge, app::tabTapped, homeOn) }
             // What a finding of the attention layer can open: a conversation, or the editor (the user saves it himself).
             val attentionNav = remember(app) {
                 AttentionNav(
@@ -475,7 +476,6 @@ private fun SignedInContent(app: AppViewModel, snackbar: SnackbarHostState) {
                     onOpenCrypto = { app.open(Route.Crypto) },
                     onOpenAway = { app.open(Route.Away) },
                     onOpenFilters = { app.open(Route.Filters()) },
-                    onOpenAdmin = { app.open(Route.Admin(ovh.kweb.mail.ui.admin.AdminScreen.Home)) },
                     onOpenAssistant = { app.open(Route.Assistant) },
                     onOpenNotifications = { app.open(Route.Notifications) },
                     onOpenHomeAttention = { app.open(Route.HomeAttention) },
@@ -483,10 +483,15 @@ private fun SignedInContent(app: AppViewModel, snackbar: SnackbarHostState) {
                     onOpenScheduled = { app.open(Route.Scheduled) },
                     onOpenSenders = { app.open(Route.Senders) },
                     onOpenTemplates = { app.open(Route.Templates) },
+                    onOpenAccountManagement = { app.open(Route.AccountManagement) },
+                    onAddAccount = { app.open(Route.AddAccount) },
+                )
+                Route.AccountManagement -> ovh.kweb.mail.ui.settings.AccountManagementScreen(
+                    onBack = app::back,
+                    onOpenAdmin = { app.open(Route.Admin(ovh.kweb.mail.ui.admin.AdminScreen.Home)) },
                     onOpenMasked = { app.open(Route.MaskedAddresses) },
                     onOpenSecurity = { app.open(Route.AccountSecurity) },
                     onSignInAgain = { app.open(Route.SignInAgain) },
-                    onAddAccount = { app.open(Route.AddAccount) },
                 )
                 Route.Search -> SearchScreen(
                     onBack = app::back,

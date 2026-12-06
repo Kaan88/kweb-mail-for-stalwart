@@ -47,6 +47,7 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -61,6 +62,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -406,10 +408,29 @@ fun ThreadScreen(
         ActionRules.replyAllPrimary(actionPrefs.replyAllDefault, body?.let { it.to.size + it.cc.size } ?: target.to.size)
     } ?: false
 
+    // The list is made here, above the bar: once the subject heading has scrolled out the bar shows it on one line.
+    val listState = rememberLazyListState()
+    val headingPx = with(androidx.compose.ui.platform.LocalDensity.current) { 56.dp.toPx() }.toInt()
+    val subjectInBar by remember(listState) {
+        derivedStateOf {
+            ThreadRules.subjectInBar(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset, headingPx)
+        }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
-                title = {},
+                title = {
+                    if (subjectInBar) {
+                        Text(
+                            state.subject.ifEmpty { stringResource(R.string.list_no_subject) },
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                            modifier = Modifier.semantics { heading() },
+                        )
+                    }
+                },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back))
@@ -540,7 +561,6 @@ fun ThreadScreen(
         // lands on ThreadRules.scrollTarget (the first unread message, else the last) once the page is on screen;
         // it follows the content while it loads and stops for good at the first touch. A thread returned to (back
         // stack, pager) keeps its own position.
-        val listState = rememberLazyListState()
         var scrollDone by rememberSaveable { mutableStateOf(false) }
         // Item 0 is the subject. A target that is the first message needs no scroll, but stays the target: older
         // messages that arrive later land above it, and the list then goes to it.
@@ -584,7 +604,7 @@ fun ThreadScreen(
                 modifier = Modifier
                     .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 12.dp)
                     .semantics { customActions = stepActions },
-                style = MaterialTheme.typography.headlineSmall,
+                style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Medium,
             )
             ovh.kweb.mail.ui.attention.SparkleBoxes(sparkIds, sparkActions, sparkle, Modifier.padding(start = 12.dp, end = 12.dp, bottom = 10.dp))
@@ -645,11 +665,6 @@ fun ThreadScreen(
                             } else {
                                 null
                             },
-                            onSummarize = if (AssistantRules.Kind.SUMMARY in offered) {
-                                { assistant.open(owner, AssistantRules.Kind.SUMMARY, AiTask.SummarizeMessage(header.id)) }
-                            } else {
-                                null
-                            },
                             onDraftReply = if (AssistantRules.Kind.DRAFT in offered) {
                                 { assistant.open(owner, AssistantRules.Kind.DRAFT, AiTask.DraftReply(header.id, "", emptyList())) }
                             } else {
@@ -657,11 +672,6 @@ fun ThreadScreen(
                             },
                             onReplyIdeas = if (AssistantRules.Kind.IDEAS in offered) {
                                 { assistant.open(owner, AssistantRules.Kind.IDEAS, AiTask.ReplyIdeas(header.id)) }
-                            } else {
-                                null
-                            },
-                            onFindDates = if (AssistantRules.Kind.EXTRACT in offered) {
-                                { assistant.open(owner, AssistantRules.Kind.EXTRACT, AiTask.Extract(header.id, LocalDate.now().toString(), ZoneId.systemDefault().id)) }
                             } else {
                                 null
                             },

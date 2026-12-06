@@ -85,6 +85,7 @@ fun ContactsScreen(
     vm: ContactsViewModel = viewModel(),
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
+    ovh.kweb.mail.ui.ReselectToTop(ovh.kweb.mail.ui.Route.Contacts) { vm.listState.animateScrollToItem(0) }
     val locale = rememberLocale()
     val entries = remember(state.rows, locale) { ContactRules.group(state.rows, locale) }
 

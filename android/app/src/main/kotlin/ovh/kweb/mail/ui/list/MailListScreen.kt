@@ -191,6 +191,7 @@ fun MailListScreen(
 ) {
     val state by vm.state.collectAsStateWithLifecycle()
     val listState = vm.listState
+    ovh.kweb.mail.ui.ReselectToTop(ovh.kweb.mail.ui.Route.MailList) { listState.animateScrollToItem(0) }
     // With Home off, a conversation a mail finding is about wears a small mark beside its time (with Home on the Unread tile has it).
     val attention: AttentionViewModel = viewModel()
     val found by attention.state.collectAsStateWithLifecycle()
@@ -827,7 +828,7 @@ private fun DrawerContent(
     onAdminEntry: () -> Unit,
     /** The chat with the assistant; null while it is not switched on, and then there is no entry. */
     onChat: (() -> Unit)?,
-    /** "Catch me up"; null while the assistant may not summarize, and then there is no entry. */
+    /** "Summarize mail with AI"; null while the assistant may not summarize, and then there is no entry. */
     onCatchUp: (() -> Unit)?,
     onSettings: () -> Unit,
     onAccountChosen: () -> Unit,
@@ -1300,7 +1301,7 @@ private fun SelectionBar(
                 Icon(Icons.Filled.Delete, contentDescription = stringResource(if (inTrash) R.string.action_delete_forever else R.string.action_delete))
             }
             IconButton(onClick = onMark) {
-                Icon(painterResource(R.drawable.ic_mail), contentDescription = stringResource(if (marksRead) R.string.action_mark_read else R.string.action_mark_unread))
+                Icon(painterResource(if (marksRead) R.drawable.ic_mail_open else R.drawable.ic_mail), contentDescription = stringResource(if (marksRead) R.string.action_mark_read else R.string.action_mark_unread))
             }
             var menuOpen by remember { mutableStateOf(false) }
             Box {

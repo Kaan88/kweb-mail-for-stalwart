@@ -107,6 +107,12 @@ class AttentionWordsTest {
         assertEquals("s${R.string.att_move}:Standup", AttentionWords.phoneLabel(PhoneAction.MoveEvent("e", null), finding, t))
     }
 
+    @Test fun spansOfTwoDaysOrMoreAreInDaysAndHours() {
+        assertEquals("s${R.string.home_unit_hours}:47", AttentionWords.span(47 * 3600L, t))
+        assertEquals("s${R.string.home_unit_days}:2", AttentionWords.span(48 * 3600L, t))
+        assertEquals("s${R.string.home_unit_days_hours}:6|19", AttentionWords.span((163 * 3600 + 46 * 60).toLong(), t))
+    }
+
     @Test fun spansRoundUpToTheMinute() {
         assertEquals("s${R.string.home_unit_minutes}:1", AttentionWords.span(1, t))
         assertEquals("s${R.string.home_unit_hours}:2", AttentionWords.span(7200, t))

@@ -58,7 +58,7 @@ sealed interface CatchUpState {
 }
 
 /**
- * "Catch me up" for one account: the question before the run, the run (the core has one slot), and the result.
+ * "Summarize mail with AI" for one account: the question before the run, the run (the core has one slot), and the result.
  * Nothing is changed by it: its result is lines and links to open. The first use for a service and model asks for
  * the agreement itself, and "Ask before each run" asks again because the run sends mail.
  */
@@ -107,7 +107,7 @@ class CatchUpViewModel(app: Application, private val session: AccountSession) : 
         }
     }
 
-    /** The user chose "Catch me up": works out what would be sent, asks when the rules say so, then runs. */
+    /** The user chose "Summarize mail with AI": works out what would be sent, asks when the rules say so, then runs. */
     fun start() {
         if (stateFlow.value is CatchUpState.Running || stateFlow.value is CatchUpState.Asking) return
         val zone = ZoneId.systemDefault()

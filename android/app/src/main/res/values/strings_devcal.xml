@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- Settings: Device calendar -->
-    <string name="devcal_section">Calendar</string>
     <string name="devcal_title">Device calendar</string>
     <string name="devcal_settings_detail">Show your calendars in the phone\'s calendar apps</string>
     <string name="devcal_switch">Show in the phone\'s calendar apps</string>

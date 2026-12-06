@@ -67,7 +67,11 @@ object ContactRules {
     }
 
     /** The quiet line under a name: the first mail address and the organization, as far as there are any. */
-    fun subtitle(row: ContactRow): String = listOf(row.email, row.organization).map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" · ")
+    fun subtitle(row: ContactRow): String {
+        // A card with no name is shown under its address: the line then does not say it a second time.
+        val email = row.email.trim().takeUnless { it.equals(row.name.trim(), ignoreCase = true) }.orEmpty()
+        return listOf(email, row.organization).map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" · ")
+    }
 
     /** The first mail address of a contact that has a value, the one "Recent mail" is searched by. */
     fun firstEmail(emails: List<uniffi.kweb_core.Labeled>): String? = emails.map { it.value.trim() }.firstOrNull { it.isNotEmpty() }

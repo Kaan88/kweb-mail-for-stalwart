@@ -1,12 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="catchup_entry">Catch me up</string>
-    <string name="catchup_title">Catch me up</string>
+    <string name="catchup_entry">Summarize mail with AI</string>
+    <string name="catchup_title">Summarize mail with AI</string>
     <string name="catchup_close">Close</string>
     <string name="catchup_running">Reading your unread mail…</string>
-    <string name="catchup_failed">The catch-up could not be made.</string>
+    <string name="catchup_failed">The summary could not be made.</string>
     <string name="catchup_since">Unread mail since %1$s</string>
-    <string name="catchup_more">%1$d newer unread mails were left out (the most sent is 30). Run Catch me up again for them.</string>
+    <string name="catchup_more">%1$d newer unread mails were left out (the most sent is 30). Run it again for them.</string>
     <plurals name="catchup_needing">
         <item quantity="one">%1$d mail asks for an answer</item>
         <item quantity="other">%1$d mails ask for an answer</item>

@@ -132,7 +132,7 @@ fun HomeScreen(
         }
     }
 
-    // "Catch me up" as an action beside the status chips, while the assistant may summarize.
+    // "Summarize mail with AI" as an action beside the status chips, while the assistant may summarize.
     val catchUp: ovh.kweb.mail.ui.catchup.CatchUpViewModel = viewModel()
     val catchUpOffered by catchUp.offered.collectAsStateWithLifecycle()
     val catchUpState by catchUp.state.collectAsStateWithLifecycle()
@@ -177,8 +177,10 @@ fun HomeScreen(
         },
         containerColor = MaterialTheme.colorScheme.background,
     ) { padding ->
+        val scroll = rememberScrollState()
+        ovh.kweb.mail.ui.ReselectToTop(ovh.kweb.mail.ui.Route.Home) { scroll.animateScrollTo(0) }
         Column(
-            Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, bottom = 16.dp),
+            Modifier.padding(padding).fillMaxSize().verticalScroll(scroll).padding(start = 12.dp, end = 12.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             val chips = (tiles.delivery && state.problem != null) || (tiles.away && state.away) || catchUpOffered
