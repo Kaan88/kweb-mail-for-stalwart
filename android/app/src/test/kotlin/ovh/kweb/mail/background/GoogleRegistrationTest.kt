@@ -175,4 +175,14 @@ class GoogleRegistrationTest {
         assertEquals("no answer (got an answer for another request)", attempt.text)
         assertTrue(attempt.sent)
     }
+
+    @Test
+    fun onlyPlayServicesIsBelievedAsTheSender() {
+        val gms = GoogleRegistration.GMS_PACKAGE
+        assertTrue(GoogleRegistration.senderTrusted(gms, null))
+        assertTrue(GoogleRegistration.senderTrusted(gms, gms))
+        assertFalse("another app defined the permission", GoogleRegistration.senderTrusted("com.evil", null))
+        assertFalse("the permission is not defined", GoogleRegistration.senderTrusted(null, null))
+        assertFalse("Android names another sender", GoogleRegistration.senderTrusted(gms, "com.evil"))
+    }
 }

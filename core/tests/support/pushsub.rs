@@ -219,6 +219,13 @@ impl PushSubs {
         }
     }
 
+    /// The types a subscription carries, as an older version of the app made it.
+    pub fn set_types(&mut self, id: &str, types: &[&str]) {
+        if let Some(sub) = self.subs.get_mut(id) {
+            sub.types = types.iter().map(|t| t.to_string()).collect();
+        }
+    }
+
     /// A subscription of another device (for the quota).
     pub fn add_foreign(&mut self, device: &str) -> String {
         self.purge_expired();

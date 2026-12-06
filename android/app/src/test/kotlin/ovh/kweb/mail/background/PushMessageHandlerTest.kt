@@ -57,10 +57,16 @@ class PushMessageHandlerTest {
     }
 
     @Test
-    fun ignoredAndUndecryptableMessagesDoNothing() {
+    fun anIgnoredMessageDoesNothing() {
         assertEquals(MessageOutcome.Nothing, handler { WebPushMessage.Ignored }.run())
-        assertEquals(MessageOutcome.Nothing, handler { WebPushMessage.Undecryptable }.run())
         assertEquals(0, handedOver)
+        assertEquals(emptyList<Plan>(), applied)
+    }
+
+    @Test
+    fun anUndecryptableMessageForAKnownAccountEndsInACheck() {
+        assertEquals(MessageOutcome.HandedOver, handler { WebPushMessage.Undecryptable }.run())
+        assertEquals(1, handedOver)
         assertEquals(emptyList<Plan>(), applied)
     }
 

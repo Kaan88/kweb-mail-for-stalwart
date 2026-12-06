@@ -85,8 +85,13 @@ class PushService : Service() {
         synchronized(renderLock) { destroyed = true }
         scope.cancel()
         worker.shutdown()
-        // Only the connections of connection-mode accounts: a Google-mode account's loop belongs to LiveWindow.
-        val cores = Accounts.openSessions().filter { it.settings.deliveryMode == DeliveryMode.Connection }.map { it.core }
+        // Only the connections of connection-mode accounts and of the Google-mode ones the service carried: any other
+        // Google-mode account's loop belongs to LiveWindow (and so does a carried one while the app is on screen).
+        val held = carried
+        carried = emptySet()
+        val cores = Accounts.openSessions().filter {
+            it.settings.deliveryMode == DeliveryMode.Connection || (it.record.id in held && !LiveWindow.onScreen)
+        }.map { it.core }
         // stop() blocks until the connection is down, so never on the main thread.
         // A service started right after this one waits for it ([begin]), or it would have its
         // fresh connections stopped by this call.
@@ -121,7 +126,25 @@ class PushService : Service() {
     private fun begin() {
         try {
             pendingStop?.join()
-            val records = ModeRules.connectionOnly(Accounts.load(this)) { Settings.of(this, it).deliveryMode }
+            val all = Accounts.load(this)
+            val nowCarried = carriedIds(this)
+            val before = carried
+            carried = nowCarried
+            // A Google-mode account the service carried and whose push stands again: its connection ends unless the
+            // app is on screen (then it is LiveWindow's loop).
+            if (!LiveWindow.onScreen) {
+                for (id in before - nowCarried) {
+                    val session = Accounts.openSessions().firstOrNull { it.record.id == id } ?: continue
+                    if (session.settings.deliveryMode != DeliveryMode.Google) continue
+                    try {
+                        session.core.stop()
+                        session.publishStatus(session.core.status())
+                    } catch (e: Exception) {
+                        Log.w(Background.TAG, "stopping a carried connection failed", e)
+                    }
+                }
+            }
+            val records = ModeRules.connectionOnly(all) { Settings.of(this, it).deliveryMode } + all.filter { it.id in nowCarried }
             if (records.isEmpty()) {
                 // No account needs the connection (none, or all get their news through Google): no service, no entry.
                 stopSelf()
@@ -161,19 +184,19 @@ class PushService : Service() {
         if (collecting != null) return
         collecting = scope.launch {
             Accounts.connection.collect { summary ->
-                if (ModeRules.serviceItems(summary.items).isEmpty()) stopSelf() else render(summary)
+                if (ModeRules.serviceItems(summary.items, carried).isEmpty()) stopSelf() else render(summary)
             }
         }
     }
 
     private fun renderCurrent() {
         val summary = Accounts.connection.value
-        if (ModeRules.serviceItems(summary.items).isNotEmpty()) render(summary)
+        if (ModeRules.serviceItems(summary.items, carried).isNotEmpty()) render(summary)
     }
 
     private fun render(summary: ConnectionSummary) {
         // The entry speaks of the connections the service holds; a Google-mode account is not one of them.
-        val items = ModeRules.serviceItems(summary.items)
+        val items = ModeRules.serviceItems(summary.items, carried)
         val labels = AccountLabels.of(summary.items.map { it.record }, Accounts.names.value)
         render(ServiceEntryRules.plan(items.map { labels.getValue(it.record.id) to it.status }))
     }
@@ -251,11 +274,35 @@ class PushService : Service() {
             }
         }
 
-        /** Every account as the service decision sees it (see [ModeRules.mustRunService]). Blocks a little (prefs). */
+        /**
+         * The Google-mode accounts the service holds a connection for (their push is gone or failed). Kept by the
+         * running service; LiveWindow leaves their loops alone.
+         */
+        @Volatile var carried: Set<String> = emptySet()
+            private set
+
+        /**
+         * Every account as the service decision sees it (see [ModeRules.mustRunService]). Blocks a little (prefs, and
+         * a cache read for each open Google-mode account; an account whose core is not open is not asked).
+         */
         fun deliveries(context: Context): List<ModeRules.Delivery> {
             val labels = Accounts.load(context)
             val names = AccountLabels.of(labels, Accounts.names.value)
-            return labels.map { ModeRules.Delivery(names.getValue(it.id), Settings.of(context, it).deliveryMode) }
+            val open = Accounts.openSessions().associateBy { it.record.id }
+            val now = System.currentTimeMillis()
+            return labels.map {
+                val mode = Settings.of(context, it).deliveryMode
+                val state = if (mode == DeliveryMode.Google) open[it.id]?.let { s -> runCatching { s.core.webPushState() }.getOrNull() } else null
+                ModeRules.Delivery(names.getValue(it.id), mode, ModeRules.googleRegistered(mode, state, now))
+            }
+        }
+
+        /** The ids of the Google-mode accounts whose push does not stand now (see [ModeRules.googleRegistered]). */
+        private fun carriedIds(context: Context): Set<String> {
+            val records = Accounts.load(context)
+            return deliveries(context).zip(records)
+                .filter { (d, _) -> ModeRules.serviceReason(d) is ModeRules.ServiceReason.GoogleNotRegistered }
+                .map { (_, r) -> r.id }.toSet()
         }
 
         /** Stops the service and, through its `onDestroy`, the live connection. */

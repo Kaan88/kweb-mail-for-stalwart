@@ -93,7 +93,11 @@ object GooglePush {
     private fun <T> startSwitch(context: Context, session: AccountSession, block: suspend () -> T): Deferred<T>? {
         val id = session.record.id
         var taken = false
-        switchingFlow.update { if (id in it) it else { taken = true; it + id } }
+        switchingFlow.update {
+            // The lambda may run more than once (compare and set): only its last run counts.
+            taken = false
+            if (id in it) it else { taken = true; it + id }
+        }
         if (!taken) return null
         // On the scope of its own: a screen that is left must not cancel a switch half way.
         val job = scope.async { lock(id).withLock { block() } }

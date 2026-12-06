@@ -148,6 +148,25 @@ object GoogleRegistration {
 
     @Volatile private var appPackage: String = ""
 
+    /**
+     * Whether a broadcast to the receivers guarded by [PERMISSION_SEND] may be believed: the permission must be Play
+     * services' own (on a phone without it any app can define it and so send to them), and when Android names the
+     * sender (API 34 on, only if the sender shares it) that must be Play services too.
+     */
+    fun senderTrusted(permissionOwner: String?, sentFrom: String?): Boolean =
+        permissionOwner == GMS_PACKAGE && (sentFrom == null || sentFrom == GMS_PACKAGE)
+
+    /** [senderTrusted] for a broadcast [receiver] is handling now. */
+    fun senderTrusted(context: Context, receiver: android.content.BroadcastReceiver): Boolean {
+        val owner = try {
+            context.packageManager.getPermissionInfo(PERMISSION_SEND, 0).packageName
+        } catch (e: Exception) {
+            null
+        }
+        val from = if (android.os.Build.VERSION.SDK_INT >= 34) receiver.sentFromPackage else null
+        return senderTrusted(owner, from)
+    }
+
     /** An answer from Play services, by broadcast or through the messenger. Never logs the token. */
     fun onReply(intent: Intent, packageName: String, road: String) {
         val reply = try {

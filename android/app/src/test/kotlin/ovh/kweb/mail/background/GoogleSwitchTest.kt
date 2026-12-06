@@ -473,6 +473,24 @@ class GoogleSwitchTest {
     }
 
     @Test
+    fun aServerOutOfReachAfterTheOldSubscriptionWentLetsTheServiceCarryTheAccountAndThenFallsBack() {
+        google()
+        // Nothing subscribed works (the old one was destroyed, the new one could not be made).
+        backend.state = WebPushState.Off
+        backend.subscribeStates += CoreException.Temporary("offline")
+        runBlocking { switch.reregister() }
+        assertEquals(DeliveryMode.Google, settings.deliveryMode)
+        assertTrue("the service looks again and carries the account", backend.log.contains("service"))
+        backend.subscribeStates += CoreException.Temporary("offline")
+        runBlocking { switch.reregister() }
+        assertEquals(DeliveryMode.Google, settings.deliveryMode)
+        backend.subscribeStates += CoreException.Temporary("offline")
+        runBlocking { switch.reregister() }
+        assertEquals("the third time with no road it gives Google up", DeliveryMode.Connection, settings.deliveryMode)
+        assertEquals(FallbackReason.Unreachable, settings.pushFallback?.reason)
+    }
+
+    @Test
     fun registeringAgainWithAnUnreachableServerStaysInGoogleModeAndTriesLater() {
         google()
         backend.prepareError = CoreException.Temporary("offline")

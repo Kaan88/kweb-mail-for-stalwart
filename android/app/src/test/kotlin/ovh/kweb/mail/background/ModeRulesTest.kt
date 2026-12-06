@@ -43,6 +43,24 @@ class ModeRulesTest {
         )
         assertEquals(listOf("a"), ModeRules.serviceItems(items).map { it.record.id })
         assertTrue(ModeRules.serviceItems(items.drop(1)).isEmpty())
+        // A Google-mode account whose push does not stand is carried by the service, and so in its entry.
+        assertEquals(listOf("a", "b"), ModeRules.serviceItems(items, setOf("b")).map { it.record.id })
+    }
+
+    @Test
+    fun aGoogleModeAccountWithNoRoadIsCarriedByTheConnection() {
+        val now = 1_000_000_000L
+        assertNull(ModeRules.googleRegistered(C, WebPushState.Off, now))
+        assertNull("not known: nothing is assumed broken", ModeRules.googleRegistered(G, null, now))
+        assertEquals(false, ModeRules.googleRegistered(G, WebPushState.Off, now))
+        assertEquals(false, ModeRules.googleRegistered(G, WebPushState.Gone, now))
+        assertEquals(false, ModeRules.googleRegistered(G, WebPushState.KeyChanged, now))
+        assertEquals(true, ModeRules.googleRegistered(G, WebPushState.Registered(5, null), now))
+        assertEquals(true, ModeRules.googleRegistered(G, WebPushState.Verifying(now / 1000 - 10), now))
+        assertEquals(false, ModeRules.googleRegistered(G, WebPushState.Verifying(now / 1000 - 600), now))
+        val gone = ModeRules.Delivery("Work", G, ModeRules.googleRegistered(G, WebPushState.Gone, now))
+        assertTrue(ModeRules.mustRunService(listOf(gone)))
+        assertEquals(listOf(ModeRules.ServiceReason.GoogleNotRegistered("Work")), ModeRules.serviceReasons(listOf(gone)))
     }
 
     @Test
@@ -145,7 +163,9 @@ class ModeRulesTest {
     @Test
     fun registeringAgainFallsBackOnADeadRoadAndOnTheThirdSilenceOfPlayServices() {
         val f = ModeRules::fallsBack
-        assertFalse(f(FallbackReason.Unreachable, false, false, 9))
+        assertFalse("the old road still stands", f(FallbackReason.Unreachable, false, true, 9))
+        assertFalse(f(FallbackReason.Unreachable, false, false, 2))
+        assertTrue("out of reach with no road, the third time", f(FallbackReason.Unreachable, false, false, 3))
         assertTrue(f(FallbackReason.NotVerified, false, true, 0))
         assertTrue(f(FallbackReason.NoServerKey, false, true, 0))
         assertTrue("Play services is not there", f(FallbackReason.NoPlayServices, true, true, 1))

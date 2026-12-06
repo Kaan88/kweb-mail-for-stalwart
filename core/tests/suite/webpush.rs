@@ -516,6 +516,51 @@ fn a_changed_server_key_is_found_by_subscribe_and_renew_and_fixed_by_prepare() {
     assert!(matches!(rig.core.web_push_state(), WebPushState::Registered { .. }));
 }
 
+#[test]
+fn lost_keys_make_the_subscription_gone_and_the_next_setup_replaces_it() {
+    let rig = Rig::registered();
+    let old_id = rig.record()["subscription_id"].as_str().unwrap().to_string();
+    // The secret store lost the keys: nothing the subscription carries can be read any more.
+    rig.secrets.delete("web_push_private_key".into()).unwrap();
+    rig.secrets.delete("web_push_auth".into()).unwrap();
+    // Found without the server and remembered.
+    let gets = rig.calls("PushSubscription/get");
+    assert_eq!(rig.core.web_push_renew().unwrap(), WebPushState::Gone);
+    assert_eq!(rig.calls("PushSubscription/get"), gets);
+    assert_eq!(rig.core.web_push_state(), WebPushState::Gone);
+
+    // Prepare makes new keys and forgets the old subscription, so the same token is not only extended.
+    rig.core.web_push_prepare().unwrap().unwrap();
+    assert!(rig.record()["subscription_id"].is_null());
+    assert!(rig.record()["token"].is_null());
+    rig.age_the_create();
+    rig.server.webpush(|p| p.set_verify_gap(Duration::ZERO));
+    assert!(matches!(rig.core.web_push_subscribe(TOKEN.into()).unwrap(), WebPushState::Verifying { .. }));
+    assert_eq!(rig.server.webpush_subscriptions().len(), 1, "the old one ({old_id}) was destroyed, not kept");
+    // The new subscription's messages decrypt with the new keys.
+    assert_eq!(rig.feed(rig.server.webpush_take_deliveries()), [WebPushMessage::Verified]);
+    assert!(matches!(rig.core.web_push_state(), WebPushState::Registered { .. }));
+}
+
+#[test]
+fn a_subscription_made_with_older_types_gets_the_current_ones_at_the_next_look() {
+    let rig = Rig::registered();
+    rig.server.webpush(|p| p.set_types("s0", &["Email", "Mailbox", "CalendarAlert"]));
+    // Its time is far from running out; the daily look still finds the old types and sets them.
+    rig.edit_record(|r| r["last_look"] = json!(now() - 25 * 3600));
+    assert!(matches!(rig.core.web_push_renew().unwrap(), WebPushState::Registered { .. }));
+    let mut types = rig.server.webpush_subscriptions()[0].types.clone();
+    types.sort();
+    let mut want: Vec<String> = TYPES.iter().map(|t| t.to_string()).collect();
+    want.sort();
+    assert_eq!(types, want);
+    // With the current types nothing more is changed.
+    let sets = rig.calls("PushSubscription/set");
+    rig.edit_record(|r| r["last_look"] = json!(now() - 25 * 3600));
+    rig.core.web_push_renew().unwrap();
+    assert_eq!(rig.calls("PushSubscription/set"), sets);
+}
+
 // ---- renew ----------------------------------------------------------------------------------
 
 #[test]

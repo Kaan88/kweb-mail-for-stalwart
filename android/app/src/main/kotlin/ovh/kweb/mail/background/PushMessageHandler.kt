@@ -59,7 +59,10 @@ class PushMessageHandler(
         is WebPushMessage.Checked -> { apply(message.plan); MessageOutcome.Applied }
         is WebPushMessage.Reminder -> { showReminder(message.reminder); MessageOutcome.ReminderShown }
         is WebPushMessage.Verified -> MessageOutcome.Verified
-        is WebPushMessage.Ignored, is WebPushMessage.Undecryptable -> MessageOutcome.Nothing
+        is WebPushMessage.Ignored -> MessageOutcome.Nothing
+        // A message for this account that its keys cannot open: news may be lost, so a check looks, and the 15-minute
+        // check's renewal finds keys that are gone (the core reports the subscription Gone then).
+        is WebPushMessage.Undecryptable -> handOver()
     }
 
     private fun handOver(): MessageOutcome {

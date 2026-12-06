@@ -152,28 +152,40 @@ class GoogleSwitch(private val settings: Settings, private val backend: PushBack
         settings.pushTries = 0
         val failure = establish()
         if (failure != null) {
-            if (ModeRules.fallsBack(failure.reason, failure.dead, stillWorks(), failuresAfter(failure))) {
+            val works = stillWorks()
+            if (ModeRules.fallsBack(failure.reason, failure.dead, works, failuresAfter(failure, works))) {
                 // The setup is over, so the fallback is a whole one: it starts the service and, once the connection
                 // is up, ends what is left of the registration. Left true, the clean-up would be skipped and the next
                 // app start would silently try to switch on again.
                 settings.pushSetup = false
                 settings.pushFailures = 0
                 fallBack(failure.reason, failure.detail)
+            } else if (!works) {
+                // Nothing arrives through Google meanwhile: the service looks again and carries the account
+                // ([ModeRules.googleRegistered]) until a later try works.
+                backend.modeChanged()
+                backend.startService()
             }
             return failure
         }
         settings.pushSetup = false
         settings.pushFailures = 0
         backend.modeChanged()
+        // The service looks again: a connection it held for this account meanwhile ends when nothing else needs it.
+        backend.startService()
         return SwitchOutcome.Done
     }
 
     private fun stillWorks(): Boolean = runCatching { backend.state() is WebPushState.Registered }.getOrDefault(false)
 
-    /** Counts a failure of Play services itself (not of the server or the network) and returns the count in a row. */
-    private fun failuresAfter(failure: SwitchOutcome.Failed): Int {
+    /**
+     * Counts a failure of Play services itself, or a server out of reach while nothing subscribed works ([works]
+     * false), and returns the count in a row. A server out of reach while the old road still stands counts nothing.
+     */
+    private fun failuresAfter(failure: SwitchOutcome.Failed, works: Boolean): Int {
         val playServices = failure.reason == FallbackReason.NoPlayServices || failure.reason == FallbackReason.RegistrationRefused
-        if (playServices) settings.pushFailures = settings.pushFailures + 1
+        val roadless = failure.reason == FallbackReason.Unreachable && !works
+        if (playServices || roadless) settings.pushFailures = settings.pushFailures + 1
         return settings.pushFailures
     }
 

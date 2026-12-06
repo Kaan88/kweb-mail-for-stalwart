@@ -21,6 +21,10 @@ import uniffi.kweb_core.Shade
 class PushMessageReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != GoogleRegistration.ACTION_RECEIVE) return
+        if (!GoogleRegistration.senderTrusted(context, this)) {
+            Log.w(Background.TAG, "dropped a push message from a sender that is not Play services")
+            return
+        }
         if (isOrderedBroadcast) resultCode = Activity.RESULT_OK
         val app = context.applicationContext
         val subtype = intent.getStringExtra(GoogleRegistration.EXTRA_SUBTYPE)

@@ -27,7 +27,10 @@ enum class FallbackReason(val key: String) {
     NotVerified("not_verified"),
     SubscriptionGone("subscription_gone"),
 
-    /** Only while switching on: the server could not be reached, so nothing was changed. */
+    /**
+     * While switching on: the server could not be reached, so nothing was changed. While registering again: the server
+     * stayed out of reach several times while nothing subscribed worked ([ModeRules.fallsBack]).
+     */
     Unreachable("unreachable"),
     ;
 
@@ -87,8 +90,25 @@ object ModeRules {
     /** The accounts that make the service run, for the Delivery check. */
     fun serviceReasons(accounts: List<Delivery>): List<ServiceReason> = accounts.mapNotNull(::serviceReason)
 
-    /** The accounts the service holds a connection for. */
-    fun serviceItems(items: List<AccountStatus>): List<AccountStatus> = items.filter { !it.google }
+    /**
+     * Whether a Google-mode account's push stands, for [Delivery.googleRegistered]: false when nothing can arrive
+     * through Google (nothing subscribed, the subscription gone, the server's key changed, or a verification that is
+     * overdue), so the connection carries the account until it is registered again; null outside Google mode or when
+     * the state is not known (the account's core is not open).
+     */
+    fun googleRegistered(mode: DeliveryMode, state: WebPushState?, nowMillis: Long): Boolean? = when {
+        mode != DeliveryMode.Google || state == null -> null
+        state is WebPushState.Off || state is WebPushState.Gone || state is WebPushState.KeyChanged -> false
+        state is WebPushState.Verifying && isStuck(state, nowMillis) -> false
+        else -> true
+    }
+
+    /**
+     * The accounts the service holds a connection for: those in connection mode and the Google-mode ones in
+     * [carried] (their registration is gone or failed, see [googleRegistered]).
+     */
+    fun serviceItems(items: List<AccountStatus>, carried: Set<String> = emptySet()): List<AccountStatus> =
+        items.filter { !it.google || it.record.id in carried }
 
     /** Which accounts a service begin starts. */
     fun <T> connectionOnly(items: List<T>, modeOf: (T) -> DeliveryMode): List<T> = items.filter { modeOf(it) == DeliveryMode.Connection }
@@ -122,9 +142,12 @@ object ModeRules {
      * (that says nothing about Google). Always when the road is dead: not verified, no key on the server, Play
      * services not there ([dead]), or nothing subscribed that still works ([stillWorks] false). Otherwise (Play
      * services silent or refusing while the old subscription still stands) only at the [failuresInARow]th time.
+     * A server out of reach while nothing subscribed works any more (the old subscription was destroyed and the new
+     * one could not be made) gives the road up at the [failuresInARow]th time too: no account stays in Google mode
+     * with no road.
      */
     fun fallsBack(reason: FallbackReason, dead: Boolean, stillWorks: Boolean, failuresInARow: Int): Boolean = when {
-        reason == FallbackReason.Unreachable -> false
+        reason == FallbackReason.Unreachable -> !stillWorks && failuresInARow >= REGISTER_FAILURES
         dead || reason == FallbackReason.NotVerified || reason == FallbackReason.NoServerKey -> true
         !stillWorks -> true
         else -> failuresInARow >= REGISTER_FAILURES
