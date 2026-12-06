@@ -31,11 +31,10 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import android.content.ClipData
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.ui.platform.ClipEntry
-import androidx.compose.ui.platform.LocalClipboard
-import kotlinx.coroutines.launch
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import ovh.kweb.mail.ui.assistant.rememberCopy
 import ovh.kweb.mail.ui.assistant.markdown.Markdown
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
@@ -102,16 +101,14 @@ internal fun TheirsText(item: ChatItem.Theirs) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (item.text.isNotEmpty()) {
             MarkdownText(item.text, color = colors.onSurface)
-            // Copy gives the words without the marks.
-            val clipboard = LocalClipboard.current
-            val scope = rememberCoroutineScope()
-            var copied by remember(item.text) { mutableStateOf(false) }
-            TextButton(onClick = {
-                scope.launch {
-                    clipboard.setClipEntry(ClipEntry(ClipData.newPlainText("", Markdown.plain(item.text))))
-                    copied = true
+            // Copy gives the words without the marks, once the answer is complete; they are made off the main thread.
+            if (!item.streaming) {
+                val plain by produceState("", item.text) { value = withContext(Dispatchers.Default) { Markdown.plain(item.text) } }
+                val copy = rememberCopy(plain)
+                TextButton(onClick = copy.action, enabled = plain.isNotEmpty()) {
+                    Text(stringResource(if (copy.done) R.string.assistant_copied else R.string.assistant_copy))
                 }
-            }) { Text(stringResource(if (copied) R.string.assistant_copied else R.string.assistant_copy)) }
+            }
         }
         if (item.stopped) {
             Text(stringResource(R.string.chat_stopped), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)

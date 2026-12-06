@@ -23,7 +23,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.conflate
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -61,29 +64,36 @@ fun MarkdownText(
     color: Color = MaterialTheme.colorScheme.onSurface,
     style: TextStyle = MaterialTheme.typography.bodyLarge,
 ) {
-    // Read off the main thread; while an answer arrives each new text replaces the one still being read, and the
-    // last finished reading stays on screen meanwhile.
-    val parsed by produceState<List<Block>?>(null, text) { value = withContext(Dispatchers.Default) { Markdown.parse(text) } }
-    var asked by remember { mutableStateOf<String?>(null) }
-    val colors = MaterialTheme.colorScheme
-    val onLink: (String) -> Unit = { asked = it }
-    val blocks = parsed
-    if (blocks == null) {
-        SelectionContainer { Text(text, modifier, style = style, color = color) }
-    } else {
-        SelectionContainer {
-            Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (block in blocks) Piece(block, style, color, onLink)
+    // A short text is read at once; a long one off the main thread. One collector keeps the newest text only.
+    var parsed by remember { mutableStateOf(if (text.length < SYNC_LIMIT) Parsed(text, Markdown.parse(text)) else null) }
+    val latest by rememberUpdatedState(text)
+    LaunchedEffect(Unit) {
+        snapshotFlow { latest }.conflate().collect { source ->
+            if (parsed?.source != source) {
+                val blocks = withContext(Dispatchers.Default) { Markdown.parse(source) }
+                parsed = Parsed(source, blocks)
             }
         }
     }
-    asked?.let { url ->
+    var asked by remember { mutableStateOf<String?>(null) }
+    val colors = MaterialTheme.colorScheme
+    val onLink: (String) -> Unit = { asked = it }
+    // While the newest reading is awaited, the last one stays when the new text only goes on from it; else the raw text.
+    val shown = parsed?.takeIf { text.startsWith(it.source) }
+    if (shown == null) {
+        SelectionContainer { Text(text, modifier.fillMaxWidth(), style = style, color = color) }
+    } else {
+        SelectionContainer {
+            Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (block in shown.blocks) Piece(block, style, color, onLink)
+            }
+        }
+    }
+    val facts = asked?.let { Markdown.facts(it) }
+    if (facts != null) {
         val handler = LocalUriHandler.current
         val context = LocalContext.current
-        val facts = remember(url) { Markdown.facts(url) }
-        if (facts == null) {
-            asked = null
-        } else {
+        run {
             AlertDialog(
                 onDismissRequest = { asked = null },
                 title = { Text(stringResource(R.string.md_link_title)) },
@@ -113,6 +123,10 @@ fun MarkdownText(
         }
     }
 }
+
+private const val SYNC_LIMIT = 4000
+
+private class Parsed(val source: String, val blocks: List<Block>)
 
 @Composable
 private fun Piece(block: Block, body: TextStyle, color: Color, onLink: (String) -> Unit) {

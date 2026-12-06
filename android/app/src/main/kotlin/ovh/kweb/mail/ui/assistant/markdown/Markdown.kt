@@ -70,26 +70,28 @@ object Markdown {
                 val authority = rest.substring(2, end)
                 if (authority.isEmpty() || '@' in authority) return null
                 val hostPart: String
+                var port = ""
                 if (authority.startsWith("[")) {
                     val close = authority.indexOf(']')
                     if (close < 0) return null
                     if (authority.length > close + 1 && !authority.substring(close + 1).matches(PORT)) return null
                     hostPart = authority.substring(0, close + 1)
+                    port = authority.substring(close + 1)
                 } else {
                     val colonAt = authority.lastIndexOf(':')
                     if (colonAt >= 0) {
                         if (!authority.substring(colonAt).matches(PORT)) return null
                         hostPart = authority.substring(0, colonAt)
+                        port = authority.substring(colonAt)
                     } else {
                         hostPart = authority
                     }
                 }
-                if (hostPart.isEmpty()) return null
+                // Letters that the two generations of the name rules treat differently (ss and sigma): not offered.
+                if (hostPart.isEmpty() || '\u00DF' in hostPart || '\u03C2' in hostPart) return null
                 val shown: String
                 if (hostPart.all { it.code < 128 }) {
                     if (!hostPart.matches(ASCII_HOST)) return null
-                    val parsed = runCatching { java.net.URI(address) }.getOrNull()
-                    if (parsed == null || parsed.host == null || parsed.userInfo != null) return null
                     shown = hostPart.lowercase()
                 } else {
                     // A host with letters of other scripts is shown as punycode, so a lookalike shows itself.
@@ -97,17 +99,39 @@ object Markdown {
                     if (!ascii.matches(ASCII_HOST)) return null
                     shown = ascii.lowercase()
                 }
-                return Facts(address, shown, null, emptyList())
+                // What is opened is built from the host that is shown, and must itself be a well-formed address.
+                val opened = "$scheme://$shown$port${rest.substring(end)}"
+                val parsed = runCatching { java.net.URI(opened) }.getOrNull()
+                if (parsed == null || parsed.host == null || parsed.userInfo != null) return null
+                return Facts(opened, shown, null, emptyList())
             }
             "mailto" -> {
                 val q = rest.indexOf('?')
                 val who = if (q < 0) rest else rest.substring(0, q)
                 if (who.isEmpty() || runCatching { java.net.URI(address) }.isFailure) return null
-                val fields = if (q < 0) emptyList() else rest.substring(q + 1).split('&').filter { it.isNotEmpty() }
-                return Facts(address, null, who, fields)
+                // Shown decoded, as it will arrive, and checked again as decoded text.
+                val shownWho = decoded(who) ?: return null
+                val fields = (if (q < 0) emptyList() else rest.substring(q + 1).split('&').filter { it.isNotEmpty() })
+                    .map { decoded(it) ?: return null }
+                return Facts(address, null, shownWho, fields)
             }
             else -> return null
         }
+    }
+
+    /** A part of a mailto address with its %-marks resolved, or null when it is broken or holds invisible characters. */
+    private fun decoded(part: String): String? {
+        val text = runCatching { java.net.URLDecoder.decode(part.replace("+", "%2B"), "UTF-8") }.getOrNull() ?: return null
+        var j = 0
+        while (j < text.length) {
+            val cp = text.codePointAt(j)
+            if (Character.isISOControl(cp)) return null
+            when (Character.getType(cp).toByte()) {
+                Character.FORMAT, Character.PRIVATE_USE, Character.UNASSIGNED, Character.SURROGATE -> return null
+            }
+            j += Character.charCount(cp)
+        }
+        return text
     }
 
     private val PORT = Regex(":[0-9]{0,5}")
@@ -407,13 +431,13 @@ object Markdown {
             return scan(from, to, c, len, false)
         }
 
-        /** An underscore closes only before a space, the end or a mark of punctuation: not in "__init__.py". */
-        private fun underscoreEnd(at: Int): Boolean {
-            if (at >= s.length) return true
+        /** An underscore closes at the end of its stretch or before anything but a letter or digit; a dot then a letter or digit goes on ("__init__.py"). */
+        private fun underscoreEnd(at: Int, to: Int): Boolean {
+            if (at >= to) return true
             val a = s[at]
-            if (a.isWhitespace() || a in ",;:!?)]}\"'-") return true
-            if (a == '.') return at + 1 >= s.length || s[at + 1].isWhitespace()
-            return false
+            if (word(a)) return false
+            if (a == '.') return at + 1 >= to || !word(s[at + 1])
+            return true
         }
 
         private fun scan(from: Int, to: Int, c: Char, len: Int, exact: Boolean): Int {
@@ -436,7 +460,7 @@ object Markdown {
                     val prev = if (j > 0) s[j - 1] else ' '
                     val after = if (j + n < s.length) s[j + n] else ' '
                     val fits = if (exact) n == len else n >= len
-                    if (fits && j > from && !prev.isWhitespace() && (c == '*' || underscoreEnd(j + n))) return j + n - len
+                    if (fits && j > from && !prev.isWhitespace() && (c == '*' || underscoreEnd(j + n, to))) return j + n - len
                     j += n
                 } else {
                     j++

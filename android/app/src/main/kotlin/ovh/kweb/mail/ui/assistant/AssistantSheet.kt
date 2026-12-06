@@ -306,7 +306,8 @@ private fun InsightRow(shape: Shape, title: String, detail: String?, enabled: Bo
 @Composable
 private fun AnswerText(text: String, streaming: Boolean, markdown: Boolean) {
     val scroll = rememberScrollState()
-    LaunchedEffect(text, streaming) {
+    // The box grows after the text is laid out: follow the end whenever it grows while the answer arrives.
+    LaunchedEffect(scroll.maxValue, streaming) {
         if (streaming) scroll.scrollTo(scroll.maxValue)
     }
     Column(Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(scroll)) {
@@ -347,11 +348,11 @@ private fun Buttons(
     }
 }
 
-private class CopyState(val done: Boolean, val action: () -> Unit)
+internal class CopyState(val done: Boolean, val action: () -> Unit)
 
 /** Puts [text] on the clipboard; [CopyState.done] turns true afterwards so the button can say so. */
 @Composable
-private fun rememberCopy(text: String): CopyState {
+internal fun rememberCopy(text: String): CopyState {
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     var done by remember(text) { mutableStateOf(false) }

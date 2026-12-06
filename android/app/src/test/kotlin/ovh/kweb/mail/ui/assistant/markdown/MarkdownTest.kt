@@ -137,6 +137,30 @@ class MarkdownTest {
         assertEquals("[::1]", Markdown.facts("http://[::1]/")!!.host)
     }
 
+    @Test fun theOpenedAddressIsTheOneShown() {
+        val f = Markdown.facts("https://\u0430pple.com:8443/login?x=1")!!
+        assertEquals("xn--pple-43d.com", f.host)
+        assertEquals("https://xn--pple-43d.com:8443/login?x=1", f.address)
+        assertEquals("http://example.org/A", Markdown.facts("HTTP://Example.ORG/A")!!.address)
+    }
+
+    @Test fun hostsWithSharpSAndFinalSigmaAreRefused() {
+        assertFalse(Markdown.openable("https://gro\u00dfbank.de/"))
+        assertFalse(Markdown.openable("https://\u03bf\u03b4\u03cc\u03c2.gr/"))
+    }
+
+    @Test fun mailtoIsShownDecodedAndCheckedAgain() {
+        val f = Markdown.facts("mailto:a%40b.org?subject=Hi%20there&body=a+b")!!
+        assertEquals("a@b.org", f.recipient)
+        assertEquals(listOf("subject=Hi there", "body=a+b"), f.fields)
+        assertFalse(Markdown.openable("mailto:a@b.org?subject=x%E2%80%AEfdp"))
+        assertFalse(Markdown.openable("mailto:a@b.org?subject=%0Abcc"))
+        assertFalse(Markdown.openable("mailto:a@b.org?subject=%zz"))
+    }
+
+    @Test fun anUnderscoreSpanInsideBoldCloses() =
+        assertEquals(listOf(Run("a", bold = true, italic = true)), runs("**_a_**"))
+
     @Test fun mailtoShowsRecipientAndFieldsApart() {
         val f = Markdown.facts("mailto:a@b.org?cc=c@d.org&subject=Hi")!!
         assertEquals("a@b.org", f.recipient)
