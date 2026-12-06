@@ -82,6 +82,7 @@ import ovh.kweb.mail.ui.calendar.GroupColumn
 import ovh.kweb.mail.ui.calendar.NoticeBar
 import ovh.kweb.mail.ui.list.Groups
 import uniffi.kweb_core.AiActionMode
+import uniffi.kweb_core.AiContextSize
 import uniffi.kweb_core.AiEffort
 import uniffi.kweb_core.AiModel
 import uniffi.kweb_core.AiService
@@ -296,8 +297,8 @@ private fun Form(
         var pickedOther by rememberSaveable(form.serviceId) { mutableStateOf(false) }
         val service = AssistantRules.shownService(form.baseUrl, pickedOther)
         val showAddress = service == AssistantRules.Service.OTHER
-        // Name, service, [address], model, [effort], key.
-        val count = 4 + (if (showAddress) 1 else 0) + (if (showEffort) 1 else 0)
+        // Name, service, [address], model, [effort], context size, key.
+        val count = 5 + (if (showAddress) 1 else 0) + (if (showEffort) 1 else 0)
         val ready = !state.switching && !state.removing
         GroupColumn {
             var at = 0
@@ -320,6 +321,7 @@ private fun Form(
             }
             ModelRow(Groups.shape(at++, count), form.model, ready, { v -> vm.edit { it.copy(model = v) } }, vm::chooseModel)
             if (showEffort) EffortRow(Groups.shape(at++, count), offeredEfforts, form, ready) { e -> vm.edit { it.copy(effort = e) } }
+            ContextSizeRow(Groups.shape(at++, count), form.contextSize, ready) { size -> vm.edit { it.copy(contextSize = size) } }
             KeyRow(Groups.shape(count - 1, count), state, form, vm, ready)
         }
 
@@ -619,6 +621,70 @@ private fun effortLabel(effort: AiEffort): String = stringResource(
         AiEffort.MAX -> R.string.assistant_effort_max
     },
 )
+
+@Composable
+private fun contextSizeLabel(size: AiContextSize): String = stringResource(
+    when (size) {
+        AiContextSize.SMALL -> R.string.assistant_context_small
+        AiContextSize.NORMAL -> R.string.assistant_context_normal
+        AiContextSize.LARGE -> R.string.assistant_context_large
+    },
+)
+
+/** How much mail one request may carry: a row that opens the three sizes, each with what it means. */
+@Composable
+private fun ContextSizeRow(shape: Shape, size: AiContextSize, enabled: Boolean, onPick: (AiContextSize) -> Unit) {
+    var open by rememberSaveable { mutableStateOf(false) }
+    RowFrame(shape, Modifier.clickable(enabled = enabled, role = Role.Button) { open = true }) {
+        Column(Modifier.weight(1f)) {
+            Text(stringResource(R.string.assistant_context), style = MaterialTheme.typography.bodyLarge)
+            Text(contextSizeLabel(size), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+    if (open) {
+        AlertDialog(
+            onDismissRequest = { open = false },
+            title = { Text(stringResource(R.string.assistant_context)) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text(
+                        stringResource(R.string.assistant_context_detail),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.padding(bottom = 8.dp),
+                    )
+                    AiContextSize.entries.forEach { level ->
+                        Row(
+                            Modifier.fillMaxWidth().selectable(selected = size == level, role = Role.RadioButton) {
+                                onPick(level)
+                                open = false
+                            }.heightIn(min = 48.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            RadioButton(selected = size == level, onClick = null)
+                            Column {
+                                Text(contextSizeLabel(level), style = MaterialTheme.typography.bodyLarge)
+                                Text(
+                                    stringResource(
+                                        when (level) {
+                                            AiContextSize.SMALL -> R.string.assistant_context_small_detail
+                                            AiContextSize.NORMAL -> R.string.assistant_context_normal_detail
+                                            AiContextSize.LARGE -> R.string.assistant_context_large_detail
+                                        },
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { open = false }) { Text(stringResource(R.string.assistant_close)) } },
+        )
+    }
+}
 
 /** The effort: a row that opens a choice of the levels the service listed for the model ([offered]). */
 @Composable

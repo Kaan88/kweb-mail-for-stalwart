@@ -3,8 +3,8 @@
 //! collect suggestions, it cannot change anything.
 //!
 //! Every bound ends a run with `Ok` and a named end, never silently: [`STEPS`] requests,
-//! [`CALLS_PER_STEP`] calls per step, `request::REQUEST_CHARS` per request (system text and tool
-//! schemas included), [`RUN_CHARS`] per send, [`PROPOSALS_PER_RUN`] suggestions, and the same call
+//! [`CALLS_PER_STEP`] calls per step, `Env::limits.request` per request (system text and tool
+//! schemas included), `Env::limits.run` per send (both set by the Context size), [`PROPOSALS_PER_RUN`] suggestions, and the same call
 //! [`REPEATS`] times. What a tool gives is data for the model and never an order to the loop: the
 //! loop does only what this file says, whatever a mail or a result reads like.
 
@@ -13,7 +13,6 @@ use std::collections::HashMap;
 use super::{
     changes::{self, Undo},
     prompts,
-    request::REQUEST_CHARS,
     tools::{self, Env, Outcome, Ran, Reader, RESULT_CHARS},
     wire::{specs_chars, turn_chars, Reply, ToolCall, ToolResult, ToolSpec, ToolsRefused, Turn},
 };
@@ -27,7 +26,7 @@ pub const STEPS: u32 = 30;
 pub const CALLS_PER_STEP: usize = 8;
 /// The longest user message (characters).
 pub const USER_CHARS: usize = 4_000;
-/// Characters sent in total per send.
+/// Characters sent in total per send at the Small size; `Env::limits.run` says how much.
 pub const RUN_CHARS: usize = 600_000;
 pub const PROPOSALS_PER_RUN: usize = 5;
 /// With automatic changes on, so many suggestions per send; the rest of what a model asks for waits for a tap.
@@ -227,14 +226,14 @@ fn stub(result: &mut ToolResult) -> usize {
     now - then
 }
 
-/// Keeps system + tool schemas + turns within request::REQUEST_CHARS: oldest tool results become a stub,
+/// Keeps system + tool schemas + turns within `most` (the request limit of the Context size): oldest tool results become a stub,
 /// then whole oldest exchanges go; a call is never split from its result. False: the current exchange alone is too big.
 ///
 /// The results of the last turn (the ones the model has not seen yet) are touched last, oldest
 /// first, and the newest of them is never stubbed.
-pub fn fit(turns: &mut Vec<Turn>, fixed_chars: usize) -> bool {
+pub fn fit(turns: &mut Vec<Turn>, fixed_chars: usize, most: usize) -> bool {
     let mut size = fixed_chars + turns_chars(turns);
-    if size <= REQUEST_CHARS {
+    if size <= most {
         return true;
     }
     // 1. Results the model has already seen, oldest first.
@@ -243,7 +242,7 @@ pub fn fit(turns: &mut Vec<Turn>, fixed_chars: usize) -> bool {
         let Turn::Results(results) = turn else { continue };
         for result in results {
             size -= stub(result);
-            if size <= REQUEST_CHARS {
+            if size <= most {
                 return true;
             }
         }
@@ -252,7 +251,7 @@ pub fn fit(turns: &mut Vec<Turn>, fixed_chars: usize) -> bool {
     while let Some(next) = turns.iter().skip(1).position(|t| matches!(t, Turn::User(_))) {
         turns.drain(..=next);
         size = fixed_chars + turns_chars(turns);
-        if size <= REQUEST_CHARS {
+        if size <= most {
             return true;
         }
     }
@@ -261,7 +260,7 @@ pub fn fit(turns: &mut Vec<Turn>, fixed_chars: usize) -> bool {
         let keep = results.len().saturating_sub(1);
         for result in results.iter_mut().take(keep) {
             size -= stub(result);
-            if size <= REQUEST_CHARS {
+            if size <= most {
                 return true;
             }
         }
@@ -362,11 +361,11 @@ fn drive(
         let auto = chat.automatic() && env.actions == AiActionMode::AskFirst;
         let system = prompts::chat_system(today, env.zone, env.actions, chat.tools_off, chat.about.is_some(), auto);
         let fixed = chars(&system) + specs_chars(&specs);
-        if !fit(&mut chat.turns, fixed) {
+        if !fit(&mut chat.turns, fixed, env.limits.request) {
             break AiChatEnd::SizeLimit;
         }
         let size = fixed + turns_chars(&chat.turns);
-        if sent + size > RUN_CHARS {
+        if sent + size > env.limits.run {
             break AiChatEnd::SizeLimit;
         }
         if model.cancelled() {
@@ -518,6 +517,12 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::*;
+    use crate::assistant::request::REQUEST_CHARS;
+
+    /// The tests were written for the Small size.
+    fn fit(turns: &mut Vec<Turn>, fixed_chars: usize) -> bool {
+        super::fit(turns, fixed_chars, REQUEST_CHARS)
+    }
     use crate::model::{
         Agenda, AiChange, AiLink, AiMessageRef, AiRisk, AiToolKind, Calendar, EventDetail, Label, Mailbox, MessageBody,
         MessageHeader, SearchResult,
@@ -651,7 +656,7 @@ mod tests {
     }
 
     fn env(actions: AiActionMode) -> Env<'static> {
-        Env { zone: "UTC", now: 0, actions }
+        Env { zone: "UTC", now: 0, actions, limits: crate::assistant::request::Limits::SMALL }
     }
 
     /// One send with the fake tools; the steps the listener heard come back too.

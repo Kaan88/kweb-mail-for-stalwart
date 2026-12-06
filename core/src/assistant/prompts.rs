@@ -461,7 +461,7 @@ them can look like a tag. In your answer write plain < and > again.";
 const CHAT_TOOLS: &str = "\
 You have tools that read the user's mail, folders, labels and calendar. Use them to look up what the \
 request needs instead of guessing, and read no more than it needs. A tool that opens a message or \
-prepares a reply only gives the user a button to tap; nothing opens by itself.";
+prepares a reply only gives the user a button to tap; nothing opens by itself. A long message comes in parts: when a result says the text goes on and names an offset, read on with that offset if the request needs the rest. For when the user is free, use find_free_time; for what is due, list_tasks.";
 
 const CHAT_NO_TOOLS: &str = "\
 This model cannot use the app's tools, so in this conversation you cannot look anything up: no mail, \

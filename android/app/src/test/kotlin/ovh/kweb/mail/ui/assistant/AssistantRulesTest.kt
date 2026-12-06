@@ -7,6 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import ovh.kweb.mail.ui.assistant.AssistantRules.Kind
 import uniffi.kweb_core.AiActionMode
+import uniffi.kweb_core.AiContextSize
 import uniffi.kweb_core.AiEffort
 import uniffi.kweb_core.AiService
 import uniffi.kweb_core.AiSettings
@@ -30,7 +31,7 @@ class AssistantRulesTest {
         actions: AiActionMode = AiActionMode.ASK_FIRST,
         toolsUnsupported: Boolean = false,
     ) = AiSettings(
-        enabled = enabled, serviceId = serviceId, serviceName = serviceName, baseUrl = baseUrl, model = model, effort = AiEffort.DEFAULT, hasKey = false, consented = consented,
+        enabled = enabled, serviceId = serviceId, serviceName = serviceName, baseUrl = baseUrl, model = model, effort = AiEffort.DEFAULT, contextSize = AiContextSize.NORMAL, hasKey = false, consented = consented,
         allowSummaries = summaries, allowDrafts = drafts, allowRewrites = rewrites, allowIdeas = ideas, allowExtract = extract, allowExplain = explain, allowChat = chat,
         chatConsented = chatConsented, actions = actions, toolsUnsupported = toolsUnsupported, instructions = "", services = emptyList(),
     )
@@ -324,6 +325,18 @@ class AssistantRulesTest {
         assertFalse(AssistantRules.isChanged(untouched, initial, keyTyped = false))
         val carried = AssistantRules.formOf(settings(summaries = false)).showing(other)
         assertTrue(AssistantRules.isChanged(carried, initial, keyTyped = false))
+    }
+
+    @Test fun theFormCarriesTheContextSizeAndKeepsTheConsent() {
+        val stored = settings(serviceId = "s2", consented = true)
+        assertEquals(AiContextSize.NORMAL, AssistantRules.formOf(stored).contextSize)
+        val form = AssistantRules.formOf(stored).copy(contextSize = AiContextSize.LARGE)
+        val sent = form.toSettings(stored)
+        assertEquals(AiContextSize.LARGE, sent.contextSize)
+        assertTrue("the size is no new service", sent.consented)
+        assertTrue(AssistantRules.isChanged(form, AssistantRules.formOf(stored), keyTyped = false))
+        val other = stored.copy(serviceId = "s3", contextSize = AiContextSize.SMALL)
+        assertEquals(AiContextSize.SMALL, form.showing(other).contextSize)
     }
 
     @Test fun theFormCarriesTheEffortToTheSettings() {

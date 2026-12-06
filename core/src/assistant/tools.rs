@@ -11,12 +11,13 @@
 
 use std::collections::HashMap;
 
-use chrono::{DateTime, NaiveDate, NaiveDateTime};
+use chrono::{DateTime, NaiveDate, NaiveDateTime, NaiveTime};
 use chrono_tz::Tz;
 use serde_json::{json, Value};
 
 use super::{
-    abilities, changes, prompts, request,
+    abilities, changes, prompts,
+    request::{self, Limits},
     wire::{ToolCall, ToolSpec},
 };
 use crate::{
@@ -57,15 +58,16 @@ pub trait Reader {
     }
 }
 
-/// What a run knows beside the mail: the phone's IANA zone, the time (Unix seconds) and whether
-/// changes may be suggested.
+/// What a run knows beside the mail: the phone's IANA zone, the time (Unix seconds), whether
+/// changes may be suggested and how much may be sent (the service's Context size).
 pub struct Env<'a> {
     pub zone: &'a str,
     pub now: i64,
     pub actions: AiActionMode,
+    pub limits: Limits,
 }
 
-/// The most one tool result holds (characters).
+/// The most one tool result holds at the Small size (characters); `Env::limits` says how much.
 pub const RESULT_CHARS: usize = 12_000;
 /// The most messages one change names.
 pub const MESSAGES_PER_CHANGE: usize = 50;
@@ -105,7 +107,7 @@ const SUGGESTED: &str = "Suggested to the user as a card; nothing was changed. I
 const LEFT_OUT: &str = "[Part of this message was left out to fit.]";
 
 /// The closed list: every tool there is, by the name the model uses.
-const TOOLS: [(&str, AiToolKind); 26] = [
+const TOOLS: [(&str, AiToolKind); 27] = [
     ("search_mail", AiToolKind::SearchMail),
     ("list_messages", AiToolKind::ListMessages),
     ("read_message", AiToolKind::ReadMessage),
@@ -122,6 +124,7 @@ const TOOLS: [(&str, AiToolKind); 26] = [
     ("tag_messages", AiToolKind::Tag),
     ("add_event", AiToolKind::AddEvent),
     ("list_tasks", AiToolKind::ListTasks),
+    ("find_free_time", AiToolKind::FindFreeTime),
     ("add_task", AiToolKind::AddTask),
     ("list_filters", AiToolKind::ListFilters),
     ("read_away_message", AiToolKind::ReadAway),
@@ -167,6 +170,7 @@ pub fn risk_of(kind: AiToolKind) -> AiRisk {
         | AiToolKind::ListLabels
         | AiToolKind::ListEvents
         | AiToolKind::ListTasks
+        | AiToolKind::FindFreeTime
         | AiToolKind::ReadEvent
         | AiToolKind::ListFilters
         | AiToolKind::ReadAway => AiRisk::Read,
@@ -194,18 +198,29 @@ fn description(kind: AiToolKind) -> &'static str {
              with the message id and the thread id."
         }
         AiToolKind::ListMessages => "Lists the newest messages of one folder, one line each.",
-        AiToolKind::ReadMessage => "Gives one message in full: sender, recipients, date, subject and text.",
+        AiToolKind::ReadMessage => {
+            "Gives one message: sender, recipients, date, subject and text. A long text comes in parts: the \
+             result then says which offset to ask for next. When older messages of the same conversation are \
+             on the phone, the older mail quoted at the end of this one is left out (read those messages \
+             instead, or ask with with_quotes true)."
+        }
         AiToolKind::ReadThread => "Lists the newest 20 messages of one conversation, oldest first, one line each.",
         AiToolKind::ListFolders => "Lists the user's mail folders with their ids, roles and counts.",
         AiToolKind::ListLabels => "Lists the labels the user can put on messages.",
         AiToolKind::ListEvents => {
             "Lists the user's calendar entries and tasks between two local dates (at most 62 days), and the \
-             user's calendars."
+             user's calendars. With query, only the entries whose title or place holds those words."
+        }
+        AiToolKind::FindFreeTime => {
+            "Finds when the user is free: the gaps between timed calendar entries on each day between two \
+             local dates (at most 62 days), within the working hours given (08:00 to 18:00 if left out), at \
+             least min_minutes long. All-day entries are listed but do not make a day busy. Read only."
         }
         AiToolKind::ListTasks => {
             "Lists the user's open tasks (not done) between two local dates, with their ids, titles and due \
              times, and says whether a due time has a time of day. At most 62 days; 30 days back and 30 ahead \
-             if the dates are left out. Own calendars only."
+             if the dates are left out. Own calendars only. With include_done true, done tasks too; with \
+             query, only tasks whose title holds those words."
         }
         AiToolKind::ReadEvent => "Gives one calendar entry or task in full.",
         AiToolKind::OpenMessage => {
@@ -309,7 +324,15 @@ fn schema(kind: AiToolKind) -> Value {
             }),
             &["folder_id"],
         ),
-        AiToolKind::ReadMessage | AiToolKind::OpenMessage => (json!({ "message_id": message }), &["message_id"]),
+        AiToolKind::ReadMessage => (
+            json!({
+                "message_id": message,
+                "offset": { "type": "integer", "minimum": 0, "description": "Where in the text to start, in characters; 0 if left out. A result that was cut says which offset comes next." },
+                "with_quotes": flag("true: keep the older mail quoted in it. Left out: it is left out when the older messages are on the phone."),
+            }),
+            &["message_id"],
+        ),
+        AiToolKind::OpenMessage => (json!({ "message_id": message }), &["message_id"]),
         AiToolKind::ReadThread => {
             (json!({ "thread_id": text("The thread id, as a search or a list gave it.") }), &["thread_id"])
         }
@@ -347,6 +370,17 @@ fn schema(kind: AiToolKind) -> Value {
             json!({
                 "from": text("The first day, a local date such as 2026-11-12."),
                 "to": text("The last day, a local date. The same day as 'from' if left out."),
+                "query": text("Only entries whose title or place holds these words. All if left out."),
+            }),
+            &["from"],
+        ),
+        AiToolKind::FindFreeTime => (
+            json!({
+                "from": text("The first day, a local date such as 2026-11-12."),
+                "to": text("The last day, a local date. The same day as 'from' if left out."),
+                "day_start": text("Start of the working day, local, such as 08:00. 08:00 if left out."),
+                "day_end": text("End of the working day, local, such as 18:00. 18:00 if left out."),
+                "min_minutes": { "type": "integer", "minimum": 5, "maximum": 1440, "description": "The shortest gap worth listing, 30 if left out." },
             }),
             &["from"],
         ),
@@ -354,6 +388,8 @@ fn schema(kind: AiToolKind) -> Value {
             json!({
                 "from": text("The first day, a local date such as 2026-11-12. 30 days back if left out."),
                 "to": text("The last day, a local date. 30 days ahead if left out."),
+                "include_done": flag("true: list done tasks too, marked done."),
+                "query": text("Only tasks whose title holds these words. All if left out."),
             }),
             &[],
         ),
@@ -508,7 +544,7 @@ fn detail_of(kind: AiToolKind, args: &Value) -> String {
         }
         AiToolKind::ToggleFilter => text("rule_id"),
         AiToolKind::SetAway => text("subject"),
-        AiToolKind::ListEvents => match (text("from"), text("to")) {
+        AiToolKind::ListEvents | AiToolKind::FindFreeTime => match (text("from"), text("to")) {
             (from, to) if to.is_empty() || to == from => from,
             (from, to) => format!("{from} to {to}"),
         },
@@ -549,12 +585,13 @@ fn act(look: &Look<'_>, env: &Env<'_>, kind: AiToolKind, args: &Value) -> Result
     let lines = match kind {
         AiToolKind::SearchMail => search_mail(look, zone, args)?,
         AiToolKind::ListMessages => list_messages(look, zone, args)?,
-        AiToolKind::ReadMessage => read_message(look, args)?,
+        AiToolKind::ReadMessage => read_message(look, env, args)?,
         AiToolKind::ReadThread => read_thread(look, zone, args)?,
         AiToolKind::ListFolders => list_folders(look)?,
         AiToolKind::ListLabels => list_labels(look)?,
         AiToolKind::ListEvents => list_events(look, env, args)?,
         AiToolKind::ListTasks => list_tasks(look, env, args)?,
+        AiToolKind::FindFreeTime => free_time(look, env, args)?,
         AiToolKind::ReadEvent => read_event(look, args)?,
         AiToolKind::ListFilters => list_filters(look)?,
         AiToolKind::ReadAway => read_away(look, zone)?,
@@ -593,7 +630,7 @@ fn act(look: &Look<'_>, env: &Env<'_>, kind: AiToolKind, args: &Value) -> Result
             return Ok(Outcome::Proposal(change, SUGGESTED.into()));
         }
     };
-    Ok(Outcome::Text(prompts::tool_frame(name_of(kind), &cap(lines.join("\n")))))
+    Ok(Outcome::Text(prompts::tool_frame(name_of(kind), &cap(lines.join("\n"), env.limits.result))))
 }
 
 // ---- the reader, with its words replaced ----
@@ -748,13 +785,13 @@ fn chars(text: &str) -> usize {
     text.chars().count()
 }
 
-/// The whole of a result within [`RESULT_CHARS`], with the marker when something was left out.
+/// The whole of a result within `most` characters, with the marker when something was left out.
 /// The text is escaped already, so a cut never leaves half of `&lt;` or `&gt;` behind.
-fn cap(text: String) -> String {
-    if chars(&text) <= RESULT_CHARS {
+fn cap(text: String, most: usize) -> String {
+    if chars(&text) <= most {
         return text;
     }
-    let keep = RESULT_CHARS - chars(prompts::CUT_MARKER);
+    let keep = most - chars(prompts::CUT_MARKER);
     let mut out: String = text.chars().take(keep).collect();
     if let Some(at) = out.rfind('&') {
         if ["&", "&l", "&g", "&lt", "&gt"].contains(&&out[at..]) {
@@ -850,8 +887,15 @@ fn list_messages(look: &Look<'_>, zone: Tz, args: &Value) -> Result<Vec<String>>
     Ok(lines)
 }
 
-fn read_message(look: &Look<'_>, args: &Value) -> Result<Vec<String>> {
+/// One message, or one part of a long one. Its text starts at `offset` (characters of the text
+/// as the app reads it); a part that does not reach the end says which offset comes next, so
+/// that nothing of a mail is out of reach. When an older message of its conversation is on the
+/// phone, the older mail quoted in it is left out (the model reads that message itself) unless
+/// `with_quotes` asks for it.
+fn read_message(look: &Look<'_>, env: &Env<'_>, args: &Value) -> Result<Vec<String>> {
     let id = id_arg(args, "message_id")?;
+    let offset = int_arg(args, "offset")?.unwrap_or(0) as usize;
+    let with_quotes = bool_arg(args, "with_quotes")?.unwrap_or(false);
     let header = look.header(&id)?.ok_or_else(|| Error::invalid(NO_MESSAGE))?;
     let body = look.body(&id)?;
     let mut lines = vec![format!(
@@ -866,26 +910,59 @@ fn read_message(look: &Look<'_>, args: &Value) -> Result<Vec<String>> {
         lines.push(format!("files: {}", files.join(", ")));
     }
     let mut mail = request::mail_input(&header, &body);
-    let (mut block, mut cut) = request::one_block(&mail);
-    // The rest of the result is fixed, so what does not fit is taken from the end of the text.
-    let fixed = lines.iter().map(|l| chars(l) + 1).sum::<usize>() + chars(LEFT_OUT) + 1;
-    let over = (chars(&block) + fixed).saturating_sub(RESULT_CHARS);
-    if over > 0 {
-        let now = width(&mail.text).min(request::BODY_CHARS);
-        mail.text = within(&mail.text, now.saturating_sub(over)).to_string();
-        mail.text_cut = true;
-        (block, cut) = request::one_block(&mail);
+    // The quoted history is the older messages; when one of them is here, it is not sent twice.
+    if !with_quotes && has_older(look, &header)? {
+        let (text, _) = request::strip_quoted(&mail.text);
+        if chars(&text) < chars(&mail.text) {
+            mail.text = text;
+            lines.push(
+                "The older mail quoted at the end was left out: those messages are in the conversation \
+                 (read_thread). Ask with with_quotes true for it."
+                    .into(),
+            );
+        }
     }
+    let total = chars(&mail.text);
+    if offset > 0 && offset >= total {
+        return Err(Error::invalid(format!("the offset is past the end; the text has {total} characters")));
+    }
+    let rest: String = mail.text.chars().skip(offset).collect();
+    if offset > 0 {
+        lines.push(format!("The text from character {offset} of {total}:"));
+    }
+    // Room for the text: the result's limit less the fixed lines, the frame and the notes.
+    let frame = {
+        let empty = request::MailInput { text: String::new(), text_cut: false, ..mail.clone() };
+        chars(&request::one_block(&empty, env.limits).0)
+    };
+    let notes = 300;
+    let fixed = lines.iter().map(|l| chars(l) + 1).sum::<usize>() + frame + notes;
+    let room = env.limits.result.saturating_sub(fixed).min(env.limits.body);
+    let part = within(&rest, room);
+    let read = offset + chars(part);
+    let goes_on = chars(part) < chars(&rest);
+    mail.text = part.to_string();
+    let fetched_cut = mail.text_cut;
+    mail.text_cut = false;
+    let (block, cut) = request::one_block(&mail, Limits { body: room.max(1), request: usize::MAX / 2, ..env.limits });
     lines.push(block.trim_end().to_string());
-    if cut {
+    if goes_on {
+        lines.push(format!(
+            "The text goes on ({total} characters in all): call read_message with offset={read} for the next part."
+        ));
+    } else if cut || fetched_cut {
         lines.push(LEFT_OUT.into());
     }
     Ok(lines)
 }
 
-/// How many characters `text` takes once it is escaped.
-fn width(text: &str) -> usize {
-    text.chars().map(|c| if c == '<' || c == '>' { 4 } else { 1 }).sum()
+/// An older message of the same conversation is on the phone.
+fn has_older(look: &Look<'_>, header: &MessageHeader) -> Result<bool> {
+    if header.thread_id.is_empty() {
+        return Ok(false);
+    }
+    let thread = look.thread(&header.thread_id)?;
+    Ok(thread.iter().any(|m| m.id != header.id && m.received_at < header.received_at))
 }
 
 /// The longest start of `text` that takes at most `max` characters once it is escaped.
@@ -1034,15 +1111,19 @@ fn list_events(look: &Look<'_>, env: &Env<'_>, args: &Value) -> Result<Vec<Strin
         });
         lines.push(line);
     }
-    lines.push(match agenda.entries.len() {
-        0 => format!("No entries from {first} to {last}."),
-        n => format!("{n} entries from {first} to {last}, local time:"),
+    let query = query_arg(args)?;
+    let entries: Vec<&Occurrence> =
+        agenda.entries.iter().filter(|o| matches(&query, &[&o.title, &o.location])).collect();
+    let words = if query.is_empty() { String::new() } else { " that match".to_string() };
+    lines.push(match entries.len() {
+        0 => format!("No entries{words} from {first} to {last}."),
+        n => format!("{n} entries{words} from {first} to {last}, local time:"),
     });
-    for o in agenda.entries.iter().take(EVENTS) {
+    for o in entries.iter().take(EVENTS) {
         lines.push(occurrence_line(o, &calendars, zone));
     }
-    if agenda.entries.len() > EVENTS {
-        lines.push(format!("The other {} were left out; ask for a shorter span.", agenda.entries.len() - EVENTS));
+    if entries.len() > EVENTS {
+        lines.push(format!("The other {} were left out; ask for a shorter span.", entries.len() - EVENTS));
     }
     Ok(lines)
 }
@@ -1070,7 +1151,14 @@ fn list_tasks(look: &Look<'_>, env: &Env<'_>, args: &Value) -> Result<Vec<String
     let midnight = |day: NaiveDate| unix(day.and_time(chrono::NaiveTime::MIN), zone);
     let agenda = look.agenda(midnight(first), midnight(after), env.zone)?;
     let calendars = look.calendars()?;
-    let tasks: Vec<&Occurrence> = agenda.entries.iter().filter(|o| o.is_task && !o.is_done).collect();
+    let with_done = bool_arg(args, "include_done")?.unwrap_or(false);
+    let query = query_arg(args)?;
+    let tasks: Vec<&Occurrence> = agenda
+        .entries
+        .iter()
+        .filter(|o| o.is_task && (with_done || !o.is_done) && matches(&query, &[&o.title]))
+        .collect();
+    let what = if with_done { "tasks" } else { "open tasks" };
 
     let mut lines = Vec::new();
     if agenda.from_cache {
@@ -1081,8 +1169,8 @@ fn list_tasks(look: &Look<'_>, env: &Env<'_>, args: &Value) -> Result<Vec<String
         );
     }
     lines.push(match tasks.len() {
-        0 => format!("No open tasks from {first} to {last}."),
-        n => format!("{n} open tasks from {first} to {last}, local time:"),
+        0 => format!("No {what} from {first} to {last}."),
+        n => format!("{n} {what} from {first} to {last}, local time:"),
     });
     for o in tasks.iter().take(EVENTS) {
         let start = wall(o.starts_at, zone);
@@ -1092,6 +1180,9 @@ fn list_tasks(look: &Look<'_>, env: &Env<'_>, args: &Value) -> Result<Vec<String
             format!("due {} (at a time of day)", minute(start))
         };
         let mut line = format!("id={} | {due} | {}", field(&o.event_id, ID_CHARS), field(&o.title, LINE_TEXT_CHARS));
+        if o.is_done {
+            line.push_str(" | done");
+        }
         if let Some(c) = calendars.iter().find(|c| c.id == o.calendar_id) {
             line.push_str(&format!(" | calendar {}", field(&c.name, 80)));
         }
@@ -1099,6 +1190,127 @@ fn list_tasks(look: &Look<'_>, env: &Env<'_>, args: &Value) -> Result<Vec<String
     }
     if tasks.len() > EVENTS {
         lines.push(format!("The other {} were left out; ask for a shorter span.", tasks.len() - EVENTS));
+    }
+    Ok(lines)
+}
+
+/// The words of a `query` argument, lower case; empty when it is left out.
+fn query_arg(args: &Value) -> Result<Vec<String>> {
+    let query = text_arg(args, "query")?.unwrap_or("").trim();
+    if chars(query) > QUERY_CHARS {
+        return Err(Error::invalid("the search text is too long; use at most 300 characters"));
+    }
+    Ok(query.split_whitespace().map(str::to_lowercase).collect())
+}
+
+/// Every word is in one of the fields (no words: everything matches).
+fn matches(words: &[String], fields: &[&str]) -> bool {
+    let all = fields.iter().map(|f| f.to_lowercase()).collect::<Vec<_>>().join("\n");
+    words.iter().all(|w| all.contains(w.as_str()))
+}
+
+/// A local time of day such as 08:00.
+fn time_arg(args: &Value, key: &str, default: NaiveTime) -> Result<NaiveTime> {
+    match text_arg(args, key)? {
+        Some(text) if !text.trim().is_empty() => NaiveTime::parse_from_str(text.trim(), "%H:%M")
+            .map_err(|_| Error::invalid(format!("the argument '{key}' must be a time such as 08:00"))),
+        _ => Ok(default),
+    }
+}
+
+/// The free gaps of each day between two local dates: within the working hours, between the
+/// timed entries that are not tasks, at least `min_minutes` long. All-day entries are named on
+/// their day and do not make it busy. Times are the phone's local time.
+fn free_time(look: &Look<'_>, env: &Env<'_>, args: &Value) -> Result<Vec<String>> {
+    let zone = zone_of(env.zone)?;
+    let first = match text_arg(args, "from")? {
+        Some(text) if !text.trim().is_empty() => date_arg(text, "from")?,
+        _ => return Err(Error::invalid("the argument 'from' is missing")),
+    };
+    let last = match text_arg(args, "to")? {
+        Some(text) if !text.trim().is_empty() => date_arg(text, "to")?,
+        _ => first,
+    };
+    if last < first {
+        return Err(Error::invalid("'to' must not be before 'from'"));
+    }
+    if (last - first).num_days() + 1 > SPAN_DAYS {
+        return Err(Error::invalid("the span is too long; ask for at most 62 days at a time"));
+    }
+    let day_start = time_arg(args, "day_start", NaiveTime::from_hms_opt(8, 0, 0).unwrap_or_default())?;
+    let day_end = time_arg(args, "day_end", NaiveTime::from_hms_opt(18, 0, 0).unwrap_or_default())?;
+    if day_end <= day_start {
+        return Err(Error::invalid("'day_end' must be after 'day_start'"));
+    }
+    let least = int_arg(args, "min_minutes")?.unwrap_or(30).clamp(5, 1440) as i64 * 60;
+    let after = last.succ_opt().ok_or_else(|| Error::invalid("the argument 'to' must be a date such as 2026-11-12"))?;
+    let midnight = |day: NaiveDate| unix(day.and_time(NaiveTime::MIN), zone);
+    let agenda = look.agenda(midnight(first), midnight(after), env.zone)?;
+
+    let mut lines = Vec::new();
+    if agenda.from_cache {
+        lines.push(
+            "The server could not be reached: this is what the phone has kept of the calendar; it may be \
+             incomplete or out of date."
+                .into(),
+        );
+    }
+    lines.push(format!(
+        "Free time from {first} to {last}, between {} and {} local time, gaps of at least {} minutes:",
+        day_start.format("%H:%M"),
+        day_end.format("%H:%M"),
+        least / 60
+    ));
+    let mut day = first;
+    while day <= last {
+        let (open, close) = (unix(day.and_time(day_start), zone), unix(day.and_time(day_end), zone));
+        let mut busy: Vec<(i64, i64)> = agenda
+            .entries
+            .iter()
+            .filter(|o| !o.is_task && !o.all_day && o.starts_at < close && o.ends_at > open)
+            .map(|o| (o.starts_at.max(open), o.ends_at.min(close)))
+            .collect();
+        busy.sort();
+        let mut gaps = Vec::new();
+        let mut at = open;
+        for (start, end) in busy {
+            if start - at >= least {
+                gaps.push((at, start));
+            }
+            at = at.max(end);
+        }
+        if close - at >= least {
+            gaps.push((at, close));
+        }
+        let shown: Vec<String> = gaps
+            .iter()
+            .map(|(a, b)| format!("{} to {}", wall(*a, zone).format("%H:%M"), wall(*b, zone).format("%H:%M")))
+            .collect();
+        let mut line = format!(
+            "{day} ({}): {}",
+            day.format("%a"),
+            if shown.is_empty() { "no free time".to_string() } else { shown.join(", ") }
+        );
+        let all_day: Vec<String> = agenda
+            .entries
+            .iter()
+            .filter(|o| {
+                o.all_day && !o.is_task && wall(o.starts_at, zone).date() <= day && {
+                    let end = wall((o.ends_at - 1).max(o.starts_at), zone).date();
+                    end >= day
+                }
+            })
+            .take(5)
+            .map(|o| field(&o.title, 80))
+            .collect();
+        if !all_day.is_empty() {
+            line.push_str(&format!(" | all day: {}", all_day.join(", ")));
+        }
+        lines.push(line);
+        day = match day.succ_opt() {
+            Some(next) => next,
+            None => break,
+        };
     }
     Ok(lines)
 }
@@ -1612,7 +1824,7 @@ mod tests {
     const ZONE: &str = "Europe/Istanbul";
 
     fn env(actions: AiActionMode) -> Env<'static> {
-        Env { zone: ZONE, now: 1_794_000_000, actions }
+        Env { zone: ZONE, now: 1_794_000_000, actions, limits: crate::assistant::request::Limits::SMALL }
     }
 
     fn call(name: &str, args: Value) -> ToolCall {
@@ -1643,7 +1855,7 @@ mod tests {
         }
     }
 
-    const ALL: [AiToolKind; 26] = [
+    const ALL: [AiToolKind; 27] = [
         AiToolKind::SearchMail,
         AiToolKind::ListMessages,
         AiToolKind::ReadMessage,
@@ -1660,6 +1872,7 @@ mod tests {
         AiToolKind::Tag,
         AiToolKind::AddEvent,
         AiToolKind::ListTasks,
+        AiToolKind::FindFreeTime,
         AiToolKind::AddTask,
         AiToolKind::ListFilters,
         AiToolKind::ReadAway,
@@ -1676,7 +1889,7 @@ mod tests {
     fn the_registry_is_closed() {
         let offered = specs(AiActionMode::AskFirst);
         let kinds: Vec<AiToolKind> = offered.iter().map(|s| kind_of(s.name).expect("a tool")).collect();
-        assert_eq!(kinds, ALL, "the names are exactly the twenty-six kinds, once each");
+        assert_eq!(kinds, ALL, "the names are exactly the twenty-seven kinds, once each");
         for spec in &offered {
             let kind = kind_of(spec.name).unwrap();
             assert_ne!(risk_of(kind), AiRisk::Confirm, "{}", spec.name);
@@ -1699,7 +1912,7 @@ mod tests {
         // The model cannot choose recipients: no tool takes an address.
         for spec in &offered {
             for key in ["to", "cc", "bcc", "recipients", "recipient", "email", "address", "addresses"] {
-                let dates = (spec.name == "list_events" || spec.name == "list_tasks") && key == "to";
+                let dates = ["list_events", "list_tasks", "find_free_time"].contains(&spec.name) && key == "to";
                 assert!(dates || spec.schema["properties"].get(key).is_none(), "{} takes '{key}'", spec.name);
             }
         }
@@ -1708,7 +1921,7 @@ mod tests {
     #[test]
     fn off_offers_and_runs_no_change_tool() {
         let offered = specs(AiActionMode::Off);
-        assert_eq!(offered.len(), 13);
+        assert_eq!(offered.len(), 14);
         assert!(offered.iter().all(|s| matches!(risk_of(kind_of(s.name).unwrap()), AiRisk::Read | AiRisk::Ui)));
         let fake = Fake::with_mail(2);
         let calls = [
@@ -1864,15 +2077,132 @@ mod tests {
         // One field is cut on its own before that, without a marker inside the line.
         assert!(list.contains(&format!("| {} | {} |", "&lt;".repeat(50), "p".repeat(200))));
 
-        // A long message: the text gives way, the frame of the message stays whole.
+        // A long message: the text gives way, the frame of the message stays whole, and the result
+        // says where to read on.
         fake.texts.borrow_mut().insert("m1".into(), "word <b> ".repeat(4_000));
         let full = text(&fake, "read_message", json!({ "message_id": "m1" }));
         assert!(full.chars().count() <= RESULT_CHARS, "{}", full.chars().count());
-        assert!(full.chars().count() > RESULT_CHARS - 600, "{}", full.chars().count());
-        assert!(full.ends_with(&format!("</body>\n</message>\n{LEFT_OUT}")), "{}", &full[full.len() - 80..]);
+        assert!(full.chars().count() > RESULT_CHARS - 900, "{}", full.chars().count());
+        assert!(full.contains("</body>\n</message>\nThe text goes on (35999 characters in all)"), "{full}");
         // A short one says nothing of a cut.
         let short = text(&Fake::with_mail(1), "read_message", json!({ "message_id": "m1" }));
         assert!(!short.contains("left out"), "{short}");
+    }
+
+    /// The text between `<body>` and `</body>` of a read_message result, unescaped.
+    fn body_of(result: &str) -> String {
+        let start = result.find("<body>\n").unwrap() + "<body>\n".len();
+        let end = result.rfind("\n</body>").unwrap();
+        result[start..end].replace("&lt;", "<").replace("&gt;", ">")
+    }
+
+    #[test]
+    fn a_long_message_is_read_whole_in_parts() {
+        let fake = Fake::with_mail(1);
+        let whole: String = (0..4_000).map(|n| format!("line {n} <x>\n")).collect();
+        let whole = whole.trim_end().to_string();
+        fake.texts.borrow_mut().insert("m1".into(), whole.clone());
+        let (mut read, mut offset, mut parts) = (String::new(), 0u64, 0);
+        loop {
+            let part = text(&fake, "read_message", json!({ "message_id": "m1", "offset": offset }));
+            assert!(part.chars().count() <= RESULT_CHARS, "{}", part.chars().count());
+            read.push_str(&body_of(&part));
+            parts += 1;
+            assert!(parts < 50);
+            match part.split("offset=").nth(1) {
+                Some(rest) => offset = rest.split_whitespace().next().unwrap().parse().unwrap(),
+                None => break,
+            }
+        }
+        assert!(parts > 3, "{parts}");
+        assert_eq!(read, whole, "every character, once, in order");
+        assert_eq!(
+            error(&fake, "read_message", json!({ "message_id": "m1", "offset": 10_000_000 })),
+            format!("the offset is past the end; the text has {} characters", whole.chars().count())
+        );
+        // A larger Context size reads it in one go.
+        let normal = Env { limits: Limits::NORMAL, ..env(AiActionMode::AskFirst) };
+        let Outcome::Text(one) =
+            run(&fake, &normal, &call("read_message", json!({ "message_id": "m1" }))).unwrap().outcome
+        else {
+            panic!("no text")
+        };
+        assert!(!one.contains("offset="), "fits whole at Normal");
+        assert_eq!(body_of(&one), whole);
+    }
+
+    #[test]
+    fn quoted_history_is_sent_once_in_a_conversation() {
+        let fake = Fake::with_mail(2);
+        fake.edit("m1", |m| m.received_at -= 3_600);
+        fake.edit("m2", |m| m.thread_id = "t-m1".into());
+        fake.texts.borrow_mut().insert("m2".into(), "Sounds good.\n\nOn Mon, Ann wrote:\n> the first mail".into());
+        let read = text(&fake, "read_message", json!({ "message_id": "m2" }));
+        assert!(read.contains("Sounds good.") && !read.contains("the first mail"), "{read}");
+        assert!(read.contains("with_quotes"), "{read}");
+        let with = text(&fake, "read_message", json!({ "message_id": "m2", "with_quotes": true }));
+        assert!(with.contains("the first mail"), "{with}");
+        // The oldest of the conversation, and a message alone in one, keep their quotes.
+        fake.texts.borrow_mut().insert("m1".into(), "Yes.\n> what was asked".into());
+        assert!(text(&fake, "read_message", json!({ "message_id": "m1" })).contains("what was asked"));
+    }
+
+    #[test]
+    fn free_time_is_the_gaps_between_timed_entries() {
+        let fake = Fake::new();
+        let at = |h: u32, m: u32| {
+            unix(NaiveDate::from_ymd_opt(2026, 11, 20).unwrap().and_hms_opt(h, m, 0).unwrap(), zone_of(ZONE).unwrap())
+        };
+        let entry = |title: &str, start: i64, end: i64, all_day: bool, is_task: bool| Occurrence {
+            event_id: title.into(),
+            recurrence_id: None,
+            calendar_id: "home".into(),
+            title: title.into(),
+            location: String::new(),
+            starts_at: start,
+            ends_at: end,
+            all_day,
+            is_task,
+            is_done: false,
+            is_recurring: false,
+            my_status: None,
+        };
+        *fake.entries.borrow_mut() = vec![
+            entry("Standup", at(9, 0), at(9, 30), false, false),
+            entry("Lunch", at(12, 0), at(13, 0), false, false),
+            entry("Overlap", at(12, 30), at(13, 15), false, false),
+            entry("Short gap", at(13, 30), at(17, 50), false, false),
+            entry("Holiday", at(0, 0), at(0, 0) + 86_400, true, false),
+            entry("A task", at(10, 0), at(10, 0), false, true),
+        ];
+        let free = text(&fake, "find_free_time", json!({ "from": "2026-11-20" }));
+        assert!(
+            free.contains("2026-11-20 (Fri): 08:00 to 09:00, 09:30 to 12:00 | all day: Holiday"),
+            "the 15-minute gap and the 10-minute end are too short, a task is not busy: {free}"
+        );
+        let later = text(
+            &fake,
+            "find_free_time",
+            json!({ "from": "2026-11-20", "to": "2026-11-21", "day_start": "13:00", "day_end": "20:00", "min_minutes": 10 }),
+        );
+        assert!(later.contains("2026-11-20 (Fri): 13:15 to 13:30, 17:50 to 20:00"), "{later}");
+        assert!(later.contains("2026-11-21 (Sat): 13:00 to 20:00"), "{later}");
+        assert_eq!(
+            error(&fake, "find_free_time", json!({ "from": "2026-11-20", "day_start": "18:00", "day_end": "08:00" })),
+            "'day_end' must be after 'day_start'"
+        );
+        assert_eq!(
+            error(&fake, "find_free_time", json!({ "from": "2026-11-20", "day_start": "8am" })),
+            "the argument 'day_start' must be a time such as 08:00"
+        );
+        assert_eq!(error(&fake, "find_free_time", json!({})), "the argument 'from' is missing");
+        // A search over the calendar and the tasks.
+        let found = text(&fake, "list_events", json!({ "from": "2026-11-20", "query": "LUNCH" }));
+        assert!(found.contains("1 entries that match") && found.contains("Lunch"), "{found}");
+        fake.entries.borrow_mut()[5].is_done = true;
+        assert!(text(&fake, "list_tasks", json!({ "from": "2026-11-20" })).contains("No open tasks"));
+        let done = text(&fake, "list_tasks", json!({ "from": "2026-11-20", "include_done": true, "query": "task" }));
+        assert!(done.contains("1 tasks") && done.contains("A task | done"), "{done}");
     }
 
     #[test]
@@ -2110,7 +2440,12 @@ mod tests {
         assert_eq!(out.matches("\nid=e").count(), 50);
         assert!(out.ends_with("The other 10 were left out; ask for a shorter span."));
         // A zone the phone cannot have: nothing is asked.
-        let odd = Env { zone: "Mars/Base", now: 0, actions: AiActionMode::AskFirst };
+        let odd = Env {
+            zone: "Mars/Base",
+            now: 0,
+            actions: AiActionMode::AskFirst,
+            limits: crate::assistant::request::Limits::SMALL,
+        };
         let said = run(&fake, &odd, &call("list_events", json!({ "from": "2026-11-16" }))).unwrap().outcome;
         assert!(matches!(said, Outcome::Error(e) if e == NO_ZONE));
     }

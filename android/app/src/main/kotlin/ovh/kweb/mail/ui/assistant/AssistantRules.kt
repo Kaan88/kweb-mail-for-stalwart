@@ -1,6 +1,7 @@
 package ovh.kweb.mail.ui.assistant
 
 import uniffi.kweb_core.AiActionMode
+import uniffi.kweb_core.AiContextSize
 import uniffi.kweb_core.AiEffort
 import uniffi.kweb_core.AiService
 import uniffi.kweb_core.AiSettings
@@ -228,6 +229,8 @@ object AssistantRules {
         val baseUrl: String,
         val model: String,
         val effort: AiEffort = AiEffort.DEFAULT,
+        /** How much mail one request may carry; the service's own. */
+        val contextSize: AiContextSize = AiContextSize.NORMAL,
         val allowSummaries: Boolean,
         val allowDrafts: Boolean,
         val allowRewrites: Boolean,
@@ -258,6 +261,7 @@ object AssistantRules {
                 baseUrl = baseUrl.trim(),
                 model = model.trim(),
                 effort = effort,
+                contextSize = contextSize,
                 consented = stored.consented && sameService,
                 allowSummaries = allowSummaries,
                 allowDrafts = allowDrafts,
@@ -303,6 +307,7 @@ object AssistantRules {
         baseUrl = stored.baseUrl.ifBlank { OPENAI_ADDRESS },
         model = stored.model,
         effort = stored.effort,
+        contextSize = stored.contextSize,
         allowSummaries = stored.allowSummaries,
         allowDrafts = stored.allowDrafts,
         allowRewrites = stored.allowRewrites,

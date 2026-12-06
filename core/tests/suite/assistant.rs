@@ -16,7 +16,9 @@ use crate::support::*;
 use kweb_core::{
     assistant::provider::{self, Endpoint, Timeouts},
     ffi::{ai_parse_findings, ai_parse_ideas, AiListener, Core, Shade},
-    model::{AiActionMode, AiEffort, AiFinding, AiSettings, AiTask, DraftKind, ReplyPreset, RewriteStyle},
+    model::{
+        AiActionMode, AiContextSize, AiEffort, AiFinding, AiSettings, AiTask, DraftKind, ReplyPreset, RewriteStyle,
+    },
     secrets::{MemorySecrets, SecretStore, REFRESH_TOKEN},
     store::Store,
     Error,
@@ -106,6 +108,8 @@ impl Rig {
             base_url: self.ai.base_url(),
             model: "test-model".into(),
             effort: AiEffort::Default,
+            // The suite was written for the Small size; tests of the others set their own.
+            context_size: AiContextSize::Small,
             has_key: false,
             consented: true,
             allow_summaries: true,
@@ -205,6 +209,7 @@ fn core_settings() -> AiSettings {
         base_url: String::new(),
         model: String::new(),
         effort: AiEffort::Default,
+        context_size: AiContextSize::Small,
         has_key: false,
         consented: false,
         allow_summaries: true,
@@ -2266,4 +2271,27 @@ fn the_instructions_are_placed_after_the_prompt_by_the_pure_function_and_blank_o
     assert_eq!(with_instructions("SYS", " \n "), "SYS");
     let text = with_instructions("SYS", "Be brief.");
     assert!(text.starts_with("SYS\n\n") && text.contains("<user_instructions>\nBe brief.\n</user_instructions>"));
+}
+
+#[test]
+fn the_context_size_is_kept_per_service_and_decides_how_much_is_sent() {
+    let rig = Rig::new();
+    let small = rig.configure();
+    assert_eq!(small.context_size, AiContextSize::Small);
+    let text = format!("Start. {}\u{200B}\u{00A0}\u{00A0}end.", "word ".repeat(16_000));
+    let id = rig.mail("Long", &text);
+
+    let preview = rig.core.ai_preview(summary(&id)).unwrap();
+    assert!(preview.is_cut && (preview.characters as usize) < 13_000, "{}", preview.characters);
+
+    // Normal is kept with the service, needs no new consent, and sends the whole mail.
+    let normal = rig.core.set_ai_settings(AiSettings { context_size: AiContextSize::Normal, ..small }, None).unwrap();
+    assert!(normal.consented && normal.context_size == AiContextSize::Normal);
+    assert_eq!(rig.core.ai_settings().unwrap().context_size, AiContextSize::Normal);
+    let preview = rig.core.ai_preview(summary(&id)).unwrap();
+    assert!(!preview.is_cut && preview.characters > 80_000, "{}", preview.characters);
+    rig.run(summary(&id)).0.unwrap();
+    let user = rig.ai.last().user();
+    assert_eq!(preview.characters as usize, user.chars().count());
+    assert!(user.contains(" end.") && !user.contains('\u{200B}') && !user.contains("  end"), "the clutter is gone");
 }

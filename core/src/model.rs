@@ -602,6 +602,17 @@ pub enum AiEffort {
     Max,
 }
 
+/// How much mail and looked-up text the assistant may send to a service in one request. A
+/// small model, or one billed by the word, may want less; `Small` is what the app sent before
+/// 0.3.5. The numbers are in `assistant::request::Limits`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize, uniffi::Enum)]
+pub enum AiContextSize {
+    Small,
+    #[default]
+    Normal,
+    Large,
+}
+
 /// A model the service offers.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct AiModel {
@@ -641,6 +652,8 @@ pub struct AiSettings {
     pub model: String,
     /// See [`AiEffort`]. `Default` when nothing was chosen.
     pub effort: AiEffort,
+    /// How much mail one request may carry; see [`AiContextSize`]. Each service has its own.
+    pub context_size: AiContextSize,
     /// A key is stored for this service.
     pub has_key: bool,
     /// The user has agreed to send mail to exactly this service and model. Cleared by the core
@@ -841,6 +854,8 @@ pub enum AiToolKind {
     CreateLabel,
     /// Suggests a new folder.
     CreateFolder,
+    /// The free time between the user's calendar entries over some days, read only.
+    FindFreeTime,
 }
 
 /// A tool the model is using now. `detail` is plain text of at most 80 characters (the query, a subject,

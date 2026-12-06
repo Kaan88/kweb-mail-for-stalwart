@@ -613,7 +613,12 @@ mod tests {
     };
 
     const ZONE: &str = "Europe/Istanbul";
-    const ENV: Env<'static> = Env { zone: ZONE, now: 1_794_000_000, actions: AiActionMode::AskFirst };
+    const ENV: Env<'static> = Env {
+        zone: ZONE,
+        now: 1_794_000_000,
+        actions: AiActionMode::AskFirst,
+        limits: crate::assistant::request::Limits::SMALL,
+    };
 
     fn suggest(fake: &Fake, kind: AiToolKind, args: Value) -> AiChange {
         propose(fake, &ENV, kind, &args).expect("a suggestion")
@@ -739,7 +744,8 @@ mod tests {
         fake.folders.borrow_mut().retain(|f| f.id != "arch");
         assert_eq!(refused(&fake, AiToolKind::Archive, json!({ "message_ids": ["m1"] })), NO_ARCHIVE);
         // With actions off nothing is suggested at all.
-        let off = Env { zone: ZONE, now: 0, actions: AiActionMode::Off };
+        let off =
+            Env { zone: ZONE, now: 0, actions: AiActionMode::Off, limits: crate::assistant::request::Limits::SMALL };
         let said = propose(&fake, &off, AiToolKind::Mark, &json!({ "message_ids": ["m1"], "read": true }));
         assert!(matches!(said, Err(Error::Invalid { msg }) if msg == ACTIONS_OFF));
         assert!(submitted(&fake).is_empty());
@@ -1154,7 +1160,12 @@ mod tests {
         assert_eq!(with("calendar_id", json!("nope")), NO_CALENDAR);
         *fake.calendars.borrow_mut() = vec![calendar("hol", "Holidays", true, false)];
         assert_eq!(with("location", json!("here")), NO_WRITABLE);
-        let mars = Env { zone: "Mars/Base", now: 0, actions: AiActionMode::AskFirst };
+        let mars = Env {
+            zone: "Mars/Base",
+            now: 0,
+            actions: AiActionMode::AskFirst,
+            limits: crate::assistant::request::Limits::SMALL,
+        };
         let said = propose(&Fake::new(), &mars, AiToolKind::AddEvent, &json!({ "title": "x", "start": "2026-11-20" }));
         assert!(matches!(said, Err(Error::Invalid { msg }) if msg == "the time zone of the phone is not known"));
     }

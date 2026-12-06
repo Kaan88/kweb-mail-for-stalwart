@@ -8,15 +8,49 @@ use super::{
 };
 use crate::{
     compose::{self, rules},
-    model::{AiTask, MessageBody, MessageHeader, ReplyPreset},
+    model::{AiContextSize, AiTask, MessageBody, MessageHeader, ReplyPreset},
     Error, Result,
 };
 
-/// About this much of one mail body is sent (characters).
+/// How much may be sent, by the service's Context size. Every number is in characters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// The most of one mail body.
+    pub body: usize,
+    /// The user's side of one request: mail, wrapper and instruction; in the chat also the system
+    /// text, the tool schemas and the turns.
+    pub request: usize,
+    /// The most of a conversation a chat opened about it starts with.
+    pub about: usize,
+    /// The most one tool result holds.
+    pub result: usize,
+    /// The most one chat message may send in all its requests together.
+    pub run: usize,
+}
+
+impl Limits {
+    /// What the app sent before Context size existed.
+    pub const SMALL: Limits =
+        Limits { body: BODY_CHARS, request: REQUEST_CHARS, about: ABOUT_CHARS, result: 12_000, run: 600_000 };
+    pub const NORMAL: Limits =
+        Limits { body: 100_000, request: 400_000, about: 200_000, result: 100_000, run: 1_600_000 };
+    pub const LARGE: Limits =
+        Limits { body: 200_000, request: 800_000, about: 400_000, result: 200_000, run: 3_200_000 };
+
+    pub fn of(size: AiContextSize) -> Limits {
+        match size {
+            AiContextSize::Small => Limits::SMALL,
+            AiContextSize::Normal => Limits::NORMAL,
+            AiContextSize::Large => Limits::LARGE,
+        }
+    }
+}
+
+/// About this much of one mail body is sent at the Small size (characters).
 pub const BODY_CHARS: usize = 12_000;
 /// A thread summary takes the newest this many messages.
 pub const THREAD_MESSAGES: usize = 20;
-/// The user's side of one request (mail, wrapper and instruction) is at most this long.
+/// The user's side of one request (mail, wrapper and instruction) is at most this long at the Small size.
 pub const REQUEST_CHARS: usize = 60_000;
 /// The longest instruction for a reply that is sent.
 const INSTRUCTION_CHARS: usize = 2_000;
@@ -50,9 +84,47 @@ pub fn mail_input(header: &MessageHeader, body: &MessageBody) -> MailInput {
         to: to.join(", "),
         date: body.sent_at.unwrap_or(header.received_at),
         subject: header.subject.clone(),
-        text: compose::source_text(body),
+        text: tidy(&compose::source_text(body)),
         text_cut: body.is_truncated,
     }
+}
+
+/// A mail's text without what HTML mail leaves behind that says nothing: invisible characters
+/// (zero-width spaces and joiners, the soft hyphen, the "preheader" filler U+034F, the byte order
+/// mark), runs of spaces and tabs, spaces at the ends of lines and more than one empty line in a
+/// row. Words are never dropped.
+pub fn tidy(text: &str) -> String {
+    let invisible =
+        |c: char| matches!(c, '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}' | '\u{FEFF}' | '\u{034F}' | '\u{00AD}');
+    let mut out = String::with_capacity(text.len());
+    let mut blank = 0;
+    for line in text.lines() {
+        let mut kept = String::with_capacity(line.len());
+        let mut space = false;
+        for c in line.chars().filter(|c| !invisible(*c)) {
+            let c = if c == '\u{00A0}' || c == '\t' { ' ' } else { c };
+            if c == ' ' {
+                if !space {
+                    kept.push(' ');
+                }
+                space = true;
+            } else {
+                kept.push(c);
+                space = false;
+            }
+        }
+        let kept = kept.trim_end();
+        if kept.trim().is_empty() {
+            blank += 1;
+            continue;
+        }
+        if !out.is_empty() {
+            out.push_str(if blank > 0 { "\n\n" } else { "\n" });
+        }
+        blank = 0;
+        out.push_str(kept);
+    }
+    out
 }
 
 /// What is sent, and what the user is told about it.
@@ -71,17 +143,17 @@ pub struct Prepared {
 /// Builds the request for `task`. `mails` are the messages the task is about, oldest first
 /// (one for a message or a reply, the thread for a summary of it); `earlier` is how many
 /// messages of the thread (older ones, or ones whose text could not be had) the caller left out.
-pub fn build(task: &AiTask, mails: Vec<MailInput>, earlier: usize) -> Result<Prepared> {
+pub fn build(task: &AiTask, mails: Vec<MailInput>, earlier: usize, limits: Limits) -> Result<Prepared> {
     let system = prompts::system(task);
     match task {
         AiTask::Rewrite { text, .. } => {
             if text.trim().is_empty() {
                 return Err(Error::invalid("there is no text to change"));
             }
-            Ok(text_only(system, task, text))
+            Ok(text_only(system, task, text, limits))
         }
         // A text the user gave is explained by itself: no mail goes with it, whatever was passed.
-        AiTask::Explain { text, .. } if !text.trim().is_empty() => Ok(text_only(system, task, text)),
+        AiTask::Explain { text, .. } if !text.trim().is_empty() => Ok(text_only(system, task, text, limits)),
         AiTask::Explain { .. } if mails.is_empty() => Err(Error::invalid("there is nothing to explain")),
         AiTask::Extract { today, time_zone, .. } | AiTask::ExtractThread { today, time_zone, .. }
             if !day_is_usable(today, time_zone) =>
@@ -133,7 +205,7 @@ pub fn build(task: &AiTask, mails: Vec<MailInput>, earlier: usize) -> Result<Pre
             let mut mails = mails;
             let too_old = mails.len().saturating_sub(THREAD_MESSAGES);
             mails.drain(..too_old);
-            let packed = pack(&mails, thread, REQUEST_CHARS.saturating_sub(fixed));
+            let packed = pack(&mails, thread, limits.request.saturating_sub(fixed), limits.body);
             let is_cut = packed.is_cut || after_cut || earlier + too_old > 0;
             let user = format!("{head}{}{close}{after}", packed.blocks.concat());
             Ok(done(system, user, packed.blocks.len(), is_cut))
@@ -142,9 +214,9 @@ pub fn build(task: &AiTask, mails: Vec<MailInput>, earlier: usize) -> Result<Pre
 }
 
 /// A request that carries the user's own text and no mail (a rewrite, an explanation of a text).
-fn text_only(system: String, task: &AiTask, text: &str) -> Prepared {
+fn text_only(system: String, task: &AiTask, text: &str, limits: Limits) -> Prepared {
     let (head, tail) = prompts::text_frame(task);
-    let room = REQUEST_CHARS.saturating_sub(chars(&head) + chars(tail));
+    let room = limits.request.saturating_sub(chars(&head) + chars(tail));
     let (body, is_cut) = prompts::escape_cut(text, room);
     done(system, format!("{head}{body}{tail}"), 0, is_cut)
 }
@@ -156,13 +228,13 @@ fn day_is_usable(today: &str, time_zone: &str) -> bool {
 }
 
 /// One message as the stage 1 tasks render it (header lines flattened and capped, body capped at
-/// [`BODY_CHARS`], escaped). The flag says that something of it was left out.
-pub(crate) fn one_block(mail: &MailInput) -> (String, bool) {
-    let packed = pack(std::slice::from_ref(mail), false, REQUEST_CHARS);
+/// `limits.body`, escaped). The flag says that something of it was left out.
+pub(crate) fn one_block(mail: &MailInput, limits: Limits) -> (String, bool) {
+    let packed = pack(std::slice::from_ref(mail), false, limits.request, limits.body);
     (packed.blocks.concat(), packed.is_cut)
 }
 
-/// The most of a conversation that goes into a chat opened about it (characters).
+/// The most of a conversation that goes into a chat opened about it at the Small size (characters).
 pub const ABOUT_CHARS: usize = 30_000;
 /// The name the chat's system text gives the block ([`prompts::tool_frame`]).
 pub const ABOUT_NAME: &str = "open_conversation";
@@ -172,7 +244,7 @@ pub const ABOUT_NAME: &str = "open_conversation";
 /// a result block that the chat's system text declares to be data. `mails` oldest first; `earlier`
 /// is how many messages the caller left out. Returns the text, the messages in it and whether
 /// anything was left out.
-pub fn about_block(mails: Vec<MailInput>, earlier: usize) -> Result<(String, u32, bool)> {
+pub fn about_block(mails: Vec<MailInput>, earlier: usize, limits: Limits) -> Result<(String, u32, bool)> {
     if mails.is_empty() {
         return Err(Error::invalid("there is no mail in this conversation"));
     }
@@ -180,7 +252,7 @@ pub fn about_block(mails: Vec<MailInput>, earlier: usize) -> Result<(String, u32
     let too_old = mails.len().saturating_sub(THREAD_MESSAGES);
     mails.drain(..too_old);
     let head = "The conversation the user has open, its messages in order, the oldest first.\n<mail>\n";
-    let packed = pack(&mails, true, ABOUT_CHARS.saturating_sub(chars(head) + chars("</mail>")));
+    let packed = pack(&mails, true, limits.about.saturating_sub(chars(head) + chars("</mail>")), limits.body);
     let text = format!("{head}{}</mail>", packed.blocks.concat());
     let is_cut = packed.is_cut || earlier + too_old > 0;
     Ok((prompts::tool_frame(ABOUT_NAME, &text), packed.blocks.len() as u32, is_cut))
@@ -210,7 +282,7 @@ pub fn build_extract_mails(mails: Vec<MailInput>, today: &str, time_zone: &str) 
     }
     let head = format!("{}\n\n<mail>\n", prompts::extract_mails_line(today, time_zone));
     let close = "</mail>";
-    let packed = pack(&mails, true, REQUEST_CHARS.saturating_sub(chars(&head) + chars(close)));
+    let packed = pack(&mails, true, REQUEST_CHARS.saturating_sub(chars(&head) + chars(close)), BODY_CHARS);
     let user = format!("{head}{}{close}", packed.blocks.concat());
     Ok(done(prompts::extract_mails_system(), user, packed.blocks.len(), packed.is_cut))
 }
@@ -223,7 +295,8 @@ pub fn build_check(task_title: &str, mail: &MailInput) -> Result<Prepared> {
     }
     let head = format!("{}\n\n<task>\n{title}\n</task>\n\n<mail>\n", prompts::check_line());
     let close = "</mail>";
-    let packed = pack(std::slice::from_ref(mail), false, REQUEST_CHARS.saturating_sub(chars(&head) + chars(close)));
+    let packed =
+        pack(std::slice::from_ref(mail), false, REQUEST_CHARS.saturating_sub(chars(&head) + chars(close)), BODY_CHARS);
     let user = format!("{head}{}{close}", packed.blocks.concat());
     Ok(done(prompts::check_system(), user, packed.blocks.len(), packed.is_cut || title_cut))
 }
@@ -275,8 +348,8 @@ struct Packed {
 }
 
 /// Renders as many messages as fit in `budget` characters, the newest first in line for room,
-/// each body limited to [`BODY_CHARS`]. In a thread, quoted older mail is dropped first.
-fn pack(mails: &[MailInput], thread: bool, budget: usize) -> Packed {
+/// each body limited to `body_max`. In a thread, quoted older mail is dropped first.
+fn pack(mails: &[MailInput], thread: bool, budget: usize, body_max: usize) -> Packed {
     let mut blocks = Vec::new();
     let (mut left, mut is_cut) = (budget, false);
     for mail in mails.iter().rev() {
@@ -296,7 +369,7 @@ fn pack(mails: &[MailInput], thread: bool, budget: usize) -> Packed {
             break;
         }
         let (text, pasted) = if thread { strip_quoted(&mail.text) } else { (mail.text.clone(), false) };
-        let room = left.saturating_sub(frame_len).min(BODY_CHARS);
+        let room = left.saturating_sub(frame_len).min(body_max);
         let (body, body_cut) = prompts::escape_cut(&text, room);
         let block = frame(&body);
         left = left.saturating_sub(chars(&block));
@@ -384,6 +457,44 @@ fn starts_header_block(rest: &[&str]) -> bool {
 mod tests {
     use super::*;
     use crate::model::RewriteStyle;
+
+    /// The tests were written for the Small size.
+    fn build(task: &AiTask, mails: Vec<MailInput>, earlier: usize) -> Result<Prepared> {
+        super::build(task, mails, earlier, Limits::SMALL)
+    }
+
+    fn one_block(mail: &MailInput) -> (String, bool) {
+        super::one_block(mail, Limits::SMALL)
+    }
+
+    #[test]
+    fn tidy_drops_html_clutter_and_keeps_every_word() {
+        let messy =
+            "Hi\u{200B} there,\u{00A0}\u{00A0} friend \t\n\n\n\u{034F}\u{034F} \u{00AD}\n  Indented   line\nlast";
+        assert_eq!(tidy(messy), "Hi there, friend\n\n Indented line\nlast");
+        assert_eq!(tidy("\n\nstart\n"), "start");
+        assert_eq!(tidy("> quoted\n>\n> more"), "> quoted\n>\n> more");
+        assert_eq!(tidy(""), "");
+    }
+
+    #[test]
+    fn the_context_sizes_grow_and_small_is_what_was_sent_before() {
+        let (s, n, l) = (Limits::SMALL, Limits::NORMAL, Limits::LARGE);
+        assert_eq!((s.body, s.request, s.about, s.result, s.run), (12_000, 60_000, 30_000, 12_000, 600_000));
+        assert_eq!((n.body, n.request, n.about, n.result), (100_000, 400_000, 200_000, 100_000));
+        for (a, b) in [(s, n), (n, l)] {
+            assert!(a.body < b.body && a.request < b.request && a.about < b.about && a.result < b.result);
+            assert!(a.run < b.run);
+        }
+        for x in [s, n, l] {
+            assert!(x.body <= x.request && x.about <= x.request && x.result <= x.request && x.request < x.run);
+        }
+        assert_eq!(Limits::of(AiContextSize::default()), Limits::NORMAL);
+        let long = mail(1, &"word ".repeat(18_000));
+        let small = build(&summary(), vec![long.clone()], 0).unwrap();
+        let normal = super::build(&summary(), vec![long], 0, Limits::NORMAL).unwrap();
+        assert!(small.is_cut && !normal.is_cut, "a 90,000-character mail fits whole at Normal");
+    }
 
     fn mail(n: usize, text: &str) -> MailInput {
         MailInput {

@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use url::{Host, Url};
 
 use crate::{
-    model::{AiActionMode, AiEffort, AiModelList, AiService, AiSettings, AI_INSTRUCTIONS_MAX},
+    model::{AiActionMode, AiContextSize, AiEffort, AiModelList, AiService, AiSettings, AI_INSTRUCTIONS_MAX},
     Error, Result,
 };
 
@@ -57,6 +57,7 @@ pub struct Profile {
     pub base_url: String,
     pub model: String,
     pub effort: AiEffort,
+    pub context_size: AiContextSize,
     pub consented: bool,
     /// The second yes, for the chat: it sends what it looks up to this service and model. Never
     /// true without `consented`.
@@ -178,6 +179,7 @@ impl Stored {
             base_url: p.base_url.clone(),
             model: p.model.clone(),
             effort,
+            context_size: p.context_size,
             has_key: false,
             consented: p.consented,
             allow_summaries: self.allow_summaries,
@@ -775,6 +777,7 @@ mod tests {
                 base_url: "https://a.example/v1".into(),
                 model: "m".into(),
                 effort: AiEffort::Max,
+                context_size: AiContextSize::Large,
                 consented: true,
                 chat_consented: true,
                 tools_unsupported: false,
@@ -794,6 +797,9 @@ mod tests {
         let (stored, _) = parse(odd).unwrap();
         assert_eq!(stored.services.len(), 1);
         assert!(stored.active.is_empty());
+        // Settings stored before Context size existed give Normal.
+        assert_eq!(stored.services[0].context_size, AiContextSize::Normal);
+        assert_eq!(view.context_size, AiContextSize::Large);
     }
 
     #[test]

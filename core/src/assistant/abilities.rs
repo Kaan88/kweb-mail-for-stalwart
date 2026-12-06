@@ -739,7 +739,12 @@ mod tests {
     };
     use crate::model::{AiActionMode, AiProposal, AiRisk, AiToolKind as K, Label, MessageHeader};
 
-    const ENV: Env<'static> = Env { zone: "Europe/Istanbul", now: 1_794_000_000, actions: AiActionMode::AskFirst };
+    const ENV: Env<'static> = Env {
+        zone: "Europe/Istanbul",
+        now: 1_794_000_000,
+        actions: AiActionMode::AskFirst,
+        limits: crate::assistant::request::Limits::SMALL,
+    };
 
     fn suggest(fake: &Fake, kind: K, args: Value) -> AiChange {
         changes::propose(fake, &ENV, kind, &args).expect("a suggestion")

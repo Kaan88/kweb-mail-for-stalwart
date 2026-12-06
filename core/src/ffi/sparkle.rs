@@ -201,7 +201,12 @@ impl Core {
 
         let (answer, usage, steps) = match prep.kind {
             Kind::Look => {
-                let env = Env { zone: &prep.time_zone, now: now(), actions: AiActionMode::Off };
+                let env = Env {
+                    zone: &prep.time_zone,
+                    now: now(),
+                    actions: AiActionMode::Off,
+                    limits: request::Limits::SMALL,
+                };
                 let mut model = SparkleModel {
                     core: self,
                     endpoint: &endpoint,
@@ -253,7 +258,8 @@ impl Core {
         };
         // Cards are proposed with the "ask first" rules whatever the switch says: the switch is looked
         // at when a card is applied, and `changes_allowed` tells the host.
-        let env = Env { zone: &prep.time_zone, now: now(), actions: AiActionMode::AskFirst };
+        let env =
+            Env { zone: &prep.time_zone, now: now(), actions: AiActionMode::AskFirst, limits: request::Limits::SMALL };
         if matches!(prep.kind, Kind::Dates | Kind::Day(_)) {
             // The calendars a card is made for are known from a read of the agenda; the cache has them
             // only after one. Best effort: without them the cards are refused with their own reason.
