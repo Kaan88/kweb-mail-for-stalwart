@@ -342,7 +342,10 @@ pub enum Kdf {
 
 /// Reads the KDF-DO; a card without one (or one switched off) sends the PIN as it is.
 pub fn parse_kdf(data: &[u8]) -> Kdf {
-    let Some(alg) = find(data, 0x81) else { return Kdf::None };
+    let Some(alg) = find(data, 0x81) else {
+        // An empty DO is no KDF; one that says something this code cannot read is not guessed at.
+        return if data.iter().all(|b| *b == 0) { Kdf::None } else { Kdf::Unknown };
+    };
     match alg {
         [0x00] => Kdf::None,
         [0x03] => {
@@ -384,7 +387,10 @@ pub fn pin_bytes(kdf: &Kdf, pin: &str) -> Result<Zeroizing<Vec<u8>>, CardFail> {
                     h.update(&unit[..n]);
                     left -= n;
                 }
-                Zeroizing::new(h.finalize().to_vec())
+                let mut out = Zeroizing::new(vec![0u8; h.output_size()]);
+                // Into the wiped buffer directly: no copy of the derived PIN is left behind.
+                let _ = h.finalize_into_reset(&mut out);
+                out
             };
             Ok(if *sha512 { feed(Box::new(sha2::Sha512::new())) } else { feed(Box::new(sha2::Sha256::new())) })
         }
@@ -516,7 +522,8 @@ impl<'a> Session<'a> {
             }
             match self.info.pin_tries {
                 Some(0) => return Err(CardFail::Blocked),
-                Some(1) if !self.last_try_ok => return Err(CardFail::LastTry),
+                // One try left, or a card that does not say: the user agrees first.
+                Some(1) | None if !self.last_try_ok => return Err(CardFail::LastTry),
                 _ => {}
             }
             if let Err(e) = verify_pin(self.transport, slot, &self.pin, &self.info.kdf) {

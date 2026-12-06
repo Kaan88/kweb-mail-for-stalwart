@@ -873,6 +873,12 @@ impl Core {
     fn send_with(&self, draft: Draft, delay_secs: u32, typed: &crypto_send::Typed) -> Result<PendingSend> {
         let account_id = self.account_id()?;
         check_draft_id(&draft.id)?;
+        // Decrypted text never goes out unencrypted without the user's own yes (M9).
+        if draft.protection.quotes_decrypted && !draft.protection.encrypt && !draft.protection.plain_confirmed {
+            return Err(Error::invalid(
+                "This reply quotes a message that was encrypted. Encrypt it, or confirm that it may go out unencrypted.",
+            ));
+        }
         compose::rules::check_recipients(&draft)?;
         if !self.store.identities_list(&account_id)?.iter().any(|i| i.id == draft.identity_id) {
             return Err(Error::invalid("choose an address to send from"));
@@ -2656,6 +2662,12 @@ impl Core {
     fn schedule_with(&self, draft: Draft, send_at: i64, typed: &crypto_send::Typed) -> Result<ScheduledSend> {
         let account_id = self.account_id()?;
         check_draft_id(&draft.id)?;
+        // Decrypted text never goes out unencrypted without the user's own yes (M9).
+        if draft.protection.quotes_decrypted && !draft.protection.encrypt && !draft.protection.plain_confirmed {
+            return Err(Error::invalid(
+                "This reply quotes a message that was encrypted. Encrypt it, or confirm that it may go out unencrypted.",
+            ));
+        }
         compose::rules::check_recipients(&draft)?;
         if !self.store.identities_list(&account_id)?.iter().any(|i| i.id == draft.identity_id) {
             return Err(Error::invalid("choose an address to send from"));

@@ -84,7 +84,7 @@ impl Rig {
         draft.to = vec![Address { name: "Bob".into(), email: "bob@example.test".into() }];
         draft.subject = "Plans".into();
         draft.body = "Hello Bob, the plans are in the attachment".into();
-        draft.protection = Protection { sign, encrypt, quotes_decrypted: false };
+        draft.protection = Protection { sign, encrypt, quotes_decrypted: false, plain_confirmed: false };
         draft
     }
 }
@@ -442,4 +442,22 @@ fn a_key_from_autocrypt_encrypts_with_a_warning_until_the_user_marks_it_verified
     rig.core.crypto_set_verified(bob.id, true).unwrap();
     let check = rig.core.crypto_send_check(draft).unwrap();
     assert!(check.ready && check.warnings.is_empty(), "{check:?}");
+}
+
+#[test]
+fn text_quoted_from_encrypted_mail_goes_out_unencrypted_only_with_the_users_yes() {
+    let rig = Rig::alice();
+    let mut quoting = rig.note(false, false);
+    quoting.protection.quotes_decrypted = true;
+    // Plain send, signed send and a scheduled send are all refused without the confirmation.
+    assert!(is_invalid(&rig.core.send(quoting.clone(), 3600)));
+    let mut signed = quoting.clone();
+    signed.protection.sign = true;
+    assert!(is_invalid(&rig.core.send_protected(signed, 3600, None, false)));
+    assert!(is_invalid(&rig.core.schedule_send(quoting.clone(), now() + 3600)));
+    assert!(rig.server.held().is_empty(), "nothing reached the server");
+    // With the user's yes it goes.
+    quoting.protection.plain_confirmed = true;
+    rig.core.send(quoting, 3600).unwrap();
+    assert_eq!(rig.server.held().len(), 1);
 }

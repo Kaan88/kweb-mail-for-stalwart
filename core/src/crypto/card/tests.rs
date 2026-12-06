@@ -297,3 +297,27 @@ impl Transport for RecordedSign {
         self.inner.transmit(apdu)
     }
 }
+
+#[test]
+fn a_kdf_do_that_cannot_be_read_is_unknown_and_an_empty_one_is_none() {
+    assert_eq!(parse_kdf(&[]), Kdf::None);
+    assert_eq!(parse_kdf(&unhex("0000")), Kdf::None);
+    assert_eq!(parse_kdf(&unhex("820108")), Kdf::Unknown);
+}
+
+#[test]
+fn a_card_that_does_not_say_its_tries_needs_the_users_yes_too() {
+    // Application data without the PW status bytes (no C4).
+    let aid = "D276000124010304AFAF000000010000";
+    let c5 = format!("C53C{}", "11".repeat(20) + &"00".repeat(40));
+    let s73 = format!("73{:02X}{c5}", c5.len() / 2);
+    let body = format!("4F10{aid}{s73}");
+    let t = script_owned(vec![
+        ("00A4040006D27600012401".into(), "9000".into()),
+        ("00CA006E00".into(), format!("6E{:02X}{body}9000", body.len() / 2)),
+        ("00CA00F900".into(), "6A88".into()),
+    ]);
+    let s = Session::open(&t, Zeroizing::new("123456".into()), false).unwrap();
+    assert_eq!(s.info.pin_tries, None);
+    assert_eq!(s.sign(&[0; 32]).unwrap_err(), CardFail::LastTry);
+}

@@ -817,6 +817,11 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
         if (assemble() == null) return
         update { it.copy(sending = true, error = null, canLeaveAnyway = false, passphrasePrompt = null, confirmPlain = null) }
         val mine = epoch
+        // Decrypted text going out unencrypted is asked about first, on every path (the core refuses it otherwise).
+        if (state.protection.let { it.quotesDecrypted && !it.encrypt && !it.plainConfirmed } && !plainConfirmed) {
+            update { it.copy(sending = false, confirmPlain = action) }
+            return
+        }
         if (!state.protection.let { it.sign || it.encrypt }) {
             run(action, null, false, mine)
             return
@@ -867,7 +872,8 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
     /** "Send without encrypting" was confirmed. */
     fun confirmPlainSend() {
         val action = state.confirmPlain ?: return
-        update { it.copy(confirmPlain = null, sending = false) }
+        // The user's yes travels with the draft: the core refuses the send without it.
+        update { it.copy(confirmPlain = null, sending = false, protection = it.protection.copy(plainConfirmed = true)) }
         begin(action, plainConfirmed = true)
     }
 

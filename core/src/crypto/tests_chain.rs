@@ -276,3 +276,38 @@ async fn a_revocation_address_with_user_info_an_odd_scheme_or_a_private_host_is_
         assert!(revocation::fetch(url, None).await.is_err(), "{url}");
     }
 }
+
+#[test]
+fn reserved_and_translated_addresses_are_not_public() {
+    for url in [
+        "http://192.0.0.8/x",
+        "http://198.18.0.1/x",
+        "http://240.0.0.1/x",
+        "http://[64:ff9b::a00:1]/x",
+        "http://[2002:a00:1::1]/x",
+        "http://[fec0::1]/x",
+        "http://[::a00:1]/x",
+    ] {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        assert!(rt.block_on(revocation::fetch(url, None)).is_err(), "{url}");
+    }
+}
+
+#[test]
+fn a_revoked_answer_outlives_forgetting_and_a_good_one_does_not() {
+    let state = super::State::default();
+    let revoked = revocation::Revocation {
+        status: RevocationStatus::Revoked,
+        method: "OCSP".into(),
+        host: "h".into(),
+        revoked_at: None,
+        valid_until: None,
+        detail: None,
+    };
+    let good = revocation::Revocation { status: RevocationStatus::Good, ..revoked.clone() };
+    state.set_revocation("FP-REVOKED-TEST", revoked, NOW + 10);
+    state.set_revocation("FP-GOOD-TEST", good, NOW + 10);
+    state.forget();
+    assert_eq!(state.revocation("FP-REVOKED-TEST", NOW + 1_000_000).map(|r| r.status), Some(RevocationStatus::Revoked));
+    assert_eq!(state.revocation("FP-GOOD-TEST", NOW), None);
+}

@@ -31,6 +31,8 @@ jobs:
 
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      # The core alone, without the CLI's dev-card feature: what the app builds.
+      - run: cargo clippy -p kweb-core --all-targets -- -D warnings
       - run: cargo test --workspace
 
   android:

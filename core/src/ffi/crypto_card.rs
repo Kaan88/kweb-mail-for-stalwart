@@ -168,13 +168,15 @@ impl Core {
         if self.store.kv_get(&account_id, &card_kv(&key_id))?.is_none() {
             return Ok(());
         }
-        if let Some(mut key) = self.store.crypto_key(&account_id, &key_id)? {
-            key.entry.has_secret = false;
-            key.entry.needs_passphrase = false;
-            self.store.put_crypto_key(&account_id, &key)?;
+        // A private part imported on this phone stays: only the link goes. Without one the key is a public key again.
+        let has_own = self.secrets.get(super::crypto::secret_name(&key_id)).ok().flatten().is_some();
+        if !has_own {
+            if let Some(mut key) = self.store.crypto_key(&account_id, &key_id)? {
+                key.entry.has_secret = false;
+                key.entry.needs_passphrase = false;
+                self.store.put_crypto_key(&account_id, &key)?;
+            }
         }
-        // Nothing of a private part or a kept passphrase may stay behind for a key that is now somebody's public one.
-        self.wipe_secret(&key_id);
         self.store.kv_delete(&account_id, &card_kv(&key_id))
     }
 

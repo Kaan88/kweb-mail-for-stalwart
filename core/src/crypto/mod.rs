@@ -30,6 +30,10 @@ use analyze::HeldPart;
 /// How many messages' decrypted files are held at once.
 const HELD_MESSAGES: usize = 8;
 
+/// Certificates found revoked, by fingerprint, for the life of the process (only Good and Unknown answers expire).
+static REVOKED: std::sync::LazyLock<Mutex<HashMap<String, revocation::Revocation>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
 #[derive(Default)]
 pub struct State {
     kinds: Mutex<HashMap<String, types::CryptoKind>>,
@@ -90,11 +94,19 @@ impl State {
     }
 
     pub fn revocation(&self, fingerprint: &str, now: i64) -> Option<revocation::Revocation> {
+        // A revoked certificate stays revoked for the life of the process, whatever else is forgotten.
+        if let Some(r) = REVOKED.lock().unwrap_or_else(|e| e.into_inner()).get(fingerprint) {
+            return Some(r.clone());
+        }
         let map = self.revocations.lock().unwrap_or_else(|e| e.into_inner());
         map.get(fingerprint).filter(|(_, until)| *until > now).map(|(r, _)| r.clone())
     }
 
     pub fn set_revocation(&self, fingerprint: &str, r: revocation::Revocation, until: i64) {
+        if r.status == revocation::RevocationStatus::Revoked {
+            REVOKED.lock().unwrap_or_else(|e| e.into_inner()).insert(fingerprint.to_string(), r);
+            return;
+        }
         self.revocations.lock().unwrap_or_else(|e| e.into_inner()).insert(fingerprint.to_string(), (r, until));
     }
 

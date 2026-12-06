@@ -26,7 +26,7 @@ const ENABLED_KEY: &str = "crypto_enabled";
 /// The most a key file or pasted key may be.
 const MAX_KEY_BYTES: usize = 1 << 20;
 
-fn secret_name(id: &str) -> String {
+pub(super) fn secret_name(id: &str) -> String {
     format!("crypto.secret.{}", id.replace(':', "."))
 }
 

@@ -350,6 +350,17 @@ Not planned: depending on OpenKeychain (maintenance mode, GPL).
     - Revocation: an OCSP id hashed with SHA-256; CRLs limited by an issuing distribution point (user only, another URL, the same URL); a delta CRL and an unknown critical extension; refused revocation addresses.
     - Card: last try and blocked (no VERIFY sent), a wrong PIN sent once only, 63C0 and 6982 mapping, an oversized answer, TLV depth, the KDF derivation against rPGP, a card signature that does not verify.
     - The card transcripts were recorded again on SmartPGP; the RSA and P-256 round trips with GnuPG pass again.
+  - **Second review round (2026-12-06):**
+    - Text quoted from encrypted mail now goes out unencrypted only with the user's yes, carried as `Protection.plain_confirmed`. The core refuses `send`, `send_protected*` and the scheduled sends without it, and the compose screen asks on the plain path too.
+    - A Revoked answer is kept for the life of the process: `forget` does not clear it, and only Good and Unknown answers expire.
+    - An issuing distribution point must be a full name that contains the fetched URL.
+    - Unlinking keeps a private key imported on this phone and removes only the link.
+    - A KDF-DO that says something unreadable counts as unknown (the call stops before any PIN is sent). A card that does not report its PIN tries needs the last-try confirmation as well.
+    - The address guard also refuses 192.0.0.0/24, 198.18.0.0/15, 240.0.0.0/4, 64:ff9b::/96, 2002::/16, fec0::/10 and ::/96, and the request is pinned to all of the checked addresses.
+    - Signing-key validity counts only the key's own self-signatures.
+    - The derived PIN is written straight into a wiped buffer.
+    - A NIST ECDH answer given as the whole point (04 || X || Y) is reduced to X.
+    - CI also runs clippy on the core alone, without the `dev-card` feature.
 - **CLI (dev):** `kweb card info | import <secret.asc> | decrypt <msg> <public.asc> | sign <file> <public.asc>` against `KWEB_CARD` (default 127.0.0.1:35963), with `KWEB_CARD_RECORD=<file>` for transcripts. `KWEB_SMIME_ANCHORS=<pem file>` gives the CLI trust anchors, so `kweb crypto check` shows a chain-valid signature; revocation has no CLI command (it is the app's tap).
 
 ### M10: everyday features (owner, 2026-11-14)

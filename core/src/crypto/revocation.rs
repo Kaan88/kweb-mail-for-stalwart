@@ -344,10 +344,11 @@ fn crl_scope_ok(crl: &CertificateList, url: &str) -> Result<(), &'static str> {
                 {
                     return Err("the list covers only part of the certificates");
                 }
-                if let Some(DistributionPointName::FullName(names)) = &idp.distribution_point {
-                    if !names.iter().filter_map(uri_of).any(|u| u == url) {
-                        return Err("the list is for another place");
-                    }
+                // The point must be named, as a full name, and include the address the list was fetched from.
+                match &idp.distribution_point {
+                    Some(DistributionPointName::FullName(names))
+                        if names.iter().filter_map(uri_of).any(|u| u == url) => {}
+                    _ => return Err("the list is for another place"),
                 }
             }
             CRL_NUMBER | AKI => {}
@@ -427,14 +428,22 @@ fn public_address(ip: std::net::IpAddr) -> bool {
                 || v4.is_multicast()
                 || v4.is_documentation()
                 || v4.octets()[0] == 0
-                || (v4.octets()[0] == 100 && (64..128).contains(&v4.octets()[1])))
+                || v4.octets()[0] >= 240
+                || (v4.octets()[0] == 100 && (64..128).contains(&v4.octets()[1]))
+                || (v4.octets()[0] == 192 && v4.octets()[1] == 0 && v4.octets()[2] == 0)
+                || (v4.octets()[0] == 198 && (18..20).contains(&v4.octets()[1])))
         }
         IpAddr::V6(v6) => {
-            let seg = v6.segments()[0];
+            let s = v6.segments();
+            let seg = s[0];
             !(v6.is_unspecified()
                 || v6.is_multicast()
                 || (seg & 0xfe00) == 0xfc00
                 || (seg & 0xffc0) == 0xfe80
+                || (seg & 0xffc0) == 0xfec0
+                || seg == 0x2002
+                || (seg == 0x0064 && s[1] == 0xff9b && s[2..6] == [0, 0, 0, 0])
+                || s[..6] == [0, 0, 0, 0, 0, 0]
                 || v6.to_ipv4_mapped().is_some_and(|v4| !public_address(std::net::IpAddr::V4(v4))))
         }
     }
@@ -442,7 +451,7 @@ fn public_address(ip: std::net::IpAddr) -> bool {
 
 /// Checks the address the certificate names and resolves it once: http or https, no user info, the standard port
 /// (any port in debug builds), and only public addresses. The request then goes to exactly the address checked.
-async fn target(url: &str) -> Result<(url::Url, String, std::net::SocketAddr), String> {
+async fn target(url: &str) -> Result<(url::Url, String, Vec<std::net::SocketAddr>), String> {
     let parsed = url::Url::parse(url).map_err(|_| "the address could not be read".to_string())?;
     if !matches!(parsed.scheme(), "http" | "https") || !parsed.username().is_empty() || parsed.password().is_some() {
         return Err("the certificate names an address this app does not ask".into());
@@ -457,17 +466,20 @@ async fn target(url: &str) -> Result<(url::Url, String, std::net::SocketAddr), S
         .await
         .map_err(|_| "the server could not be found".to_string())?
         .collect();
-    let Some(first) = addrs.first().copied() else { return Err("the server could not be found".into()) };
+    if addrs.is_empty() {
+        return Err("the server could not be found".into());
+    }
     if !addrs.iter().all(|a| public_address(a.ip())) {
         return Err("the certificate names a private address".into());
     }
-    Ok((parsed, bare, first))
+    Ok((parsed, bare, addrs))
 }
 
 pub async fn fetch(url: &str, ocsp_body: Option<Vec<u8>>) -> Result<Vec<u8>, String> {
-    let (parsed, host, addr) = target(url).await?;
+    let (parsed, host, addrs) = target(url).await?;
+    // Every address checked, and only those, may be used.
     let client = reqwest::Client::builder()
-        .resolve(&host, addr)
+        .resolve_to_addrs(&host, &addrs)
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(20))

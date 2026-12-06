@@ -158,7 +158,17 @@ pub fn decrypt_pkesk(
                 _ => return Err(CardFail::Unsupported("this curve".into())),
             };
             // Some cards answer X25519 with the 0x40 prefix.
-            let shared: &[u8] = if answer.len() == 33 && answer[0] == 0x40 { &answer[1..] } else { &answer };
+            let shared: &[u8] = match params {
+                // Some cards answer X25519 with the 0x40 prefix.
+                EcdhPublicParams::Curve25519Legacy { .. } if answer.len() == 33 && answer[0] == 0x40 => &answer[1..],
+                // A NIST card may answer with the whole point 04 || X || Y: the shared secret is X.
+                EcdhPublicParams::P256 { .. } | EcdhPublicParams::P384 { .. } | EcdhPublicParams::P521 { .. }
+                    if answer.len() % 2 == 1 && answer.first() == Some(&0x04) =>
+                {
+                    &answer[1..1 + answer.len() / 2]
+                }
+                _ => &answer,
+            };
             let plain = pgp::crypto::ecdh::derive_session_key(
                 shared,
                 encrypted_session_key,
@@ -328,6 +338,13 @@ pub fn signing_component(key: &SignedPublicKey, fpr: &[u8; 20], now: i64) -> Opt
     if info.revoked || info.expires.is_some_and(|at| at < now) {
         return None;
     }
+    // Only the key's own signatures count (a third party's certification says nothing about its use).
+    let primary_id = key.primary_key.legacy_key_id();
+    let primary_fp = key.primary_key.fingerprint();
+    let own = |s: &&pgp::packet::Signature| {
+        s.issuer_key_id().iter().any(|id| **id == primary_id)
+            || s.issuer_fingerprint().iter().any(|f| **f == primary_fp)
+    };
     if key.primary_key.fingerprint().as_bytes() == fpr {
         let latest = key
             .details
@@ -335,6 +352,7 @@ pub fn signing_component(key: &SignedPublicKey, fpr: &[u8; 20], now: i64) -> Opt
             .iter()
             .flat_map(|u| u.signatures.iter())
             .chain(key.details.direct_signatures.iter())
+            .filter(own)
             .filter(|s| s.created().is_some())
             .max_by_key(|s| s.created().map(|t| t.as_secs()));
         let may = latest.is_none_or(|s| {
@@ -347,8 +365,12 @@ pub fn signing_component(key: &SignedPublicKey, fpr: &[u8; 20], now: i64) -> Opt
         if sub.key.fingerprint().as_bytes() != fpr {
             continue;
         }
-        let binding =
-            sub.signatures.iter().filter(|s| s.created().is_some()).max_by_key(|s| s.created().map(|t| t.as_secs()))?;
+        let binding = sub
+            .signatures
+            .iter()
+            .filter(own)
+            .filter(|s| s.created().is_some())
+            .max_by_key(|s| s.created().map(|t| t.as_secs()))?;
         if !binding.key_flags().sign() {
             return None;
         }

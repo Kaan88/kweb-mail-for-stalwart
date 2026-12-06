@@ -325,7 +325,12 @@ impl Core {
                     .any(|k| k.entry.has_secret && k.entry.emails.iter().any(|e| e.to_ascii_lowercase() == email))
             })
         });
-        Protection { sign: sign_by_default && has_key, encrypt: encrypted_source && has_key, quotes_decrypted: false }
+        Protection {
+            sign: sign_by_default && has_key,
+            encrypt: encrypted_source && has_key,
+            quotes_decrypted: false,
+            plain_confirmed: false,
+        }
     }
 
     /// The body of a message to answer, when it was encrypted: its decrypted text, so the quote is the text and not
