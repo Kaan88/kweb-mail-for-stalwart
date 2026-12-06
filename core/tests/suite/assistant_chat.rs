@@ -1407,17 +1407,75 @@ fn a_task_is_marked_moved_and_deleted_only_as_its_cards_say_and_each_is_undone()
 }
 
 #[test]
-fn with_automatic_changes_on_marking_a_task_is_done_and_deleting_still_waits() {
+fn with_automatic_changes_on_no_change_of_a_task_is_made_without_a_tap() {
     let rig = ready();
     let id = rig.server.add_event(a_task("Water plants"));
     rig.core.calendars().unwrap();
     auto_on(&rig);
-    let turn = one_tool(&rig, "mark_task", json!({"task_id": id, "done": true}));
-    assert_eq!(turn.automatic.len(), 1);
-    assert_eq!(rig.server.event(&id).unwrap()["progress"], "completed");
-    let turn = one_tool(&rig, "delete_task", json!({"task_id": id}));
-    assert!(turn.automatic.is_empty() && turn.proposals.len() == 1);
-    let turn = one_tool(&rig, "change_task_due", json!({"task_id": id, "due": "2026-11-30"}));
-    assert!(turn.automatic.is_empty() && turn.proposals.len() == 1);
-    assert!(rig.server.event(&id).is_some());
+    // The model looks the task up first, as it would, and then asks: each waits for a tap.
+    for (name, args) in [
+        ("mark_task", json!({"task_id": id, "done": true})),
+        ("change_task_due", json!({"task_id": id, "due": "2026-11-30"})),
+        ("delete_task", json!({"task_id": id})),
+    ] {
+        rig.ai.queue(vec![
+            asks(&[("c1", "list_tasks", json!({"from": "2026-11-10", "to": "2026-11-30"}))]),
+            asks(&[("c2", name, args)]),
+            answers("Suggested."),
+        ]);
+        let turn = say(&rig, "please").unwrap();
+        assert!(turn.automatic.is_empty() && turn.proposals.len() == 1, "{name}");
+    }
+    let now = rig.server.event(&id).unwrap();
+    assert!(now.get("progress").is_none() && now["due"] == "2026-11-18T17:00:00");
+}
+
+#[test]
+fn a_deleted_task_comes_back_whole_with_its_uid_and_a_task_with_participants_is_left_alone() {
+    let rig = ready();
+    let mut task = a_task("Pay rent");
+    task["uid"] = json!("rent-uid@example.test");
+    task["priority"] = json!(3);
+    task["keywords"] = json!({"home": true});
+    task["x-example:note"] = json!("kept");
+    let id = rig.server.add_event(task);
+    rig.core.calendars().unwrap();
+    let delete = one_tool(&rig, "delete_task", json!({"task_id": id})).proposals[0].clone();
+    rig.core.ai_apply(delete.id.clone()).unwrap();
+    assert!(rig.server.event(&id).is_none());
+    rig.core.ai_undo(delete.id).unwrap();
+    let again: Vec<Value> = rig.server.events().into_iter().filter(|e| e["title"] == "Pay rent").collect();
+    assert_eq!(again.len(), 1);
+    for key in ["uid", "priority", "keywords", "x-example:note", "due", "timeZone"] {
+        assert!(again[0].get(key).is_some(), "{key} survived");
+    }
+    assert_eq!(again[0]["uid"], "rent-uid@example.test");
+
+    // A task someone shares with participants is not the chat's to change.
+    let mut shared = a_task("Team task");
+    shared["participants"] = json!({"p": {"@type": "Participant", "name": "Bo", "roles": {"attendee": true},
+        "sendTo": {"imip": "mailto:bo@example.test"}}});
+    let shared = rig.server.add_event(shared);
+    rig.ai.queue(vec![asks(&[("c9", "delete_task", json!({"task_id": shared}))]), answers("Done.")]);
+    let turn = say(&rig, "please").unwrap();
+    assert!(turn.proposals.is_empty());
+    let said = result_of(&rig, "c9");
+    assert!(said.contains("participants"), "{said}");
+}
+
+#[test]
+fn a_task_with_only_a_start_keeps_it_through_a_change_and_its_undo() {
+    let rig = ready();
+    let id = rig
+        .server
+        .add_event(json!({"@type": "Task", "title": "Start only", "start": "2026-11-18T09:00:00", "timeZone": ZONE}));
+    rig.core.calendars().unwrap();
+    let turn = one_tool(&rig, "change_task_due", json!({"task_id": id, "due": "2026-11-19T09:00:00"}));
+    let card = turn.proposals.first().expect("a card");
+    rig.core.ai_apply(card.id.clone()).unwrap();
+    let after = rig.server.event(&id).unwrap();
+    assert!(after.get("due").is_none() && after["start"] == "2026-11-19T09:00:00", "{after}");
+    rig.core.ai_undo(card.id.clone()).unwrap();
+    let back = rig.server.event(&id).unwrap();
+    assert!(back.get("due").is_none() && back["start"] == "2026-11-18T09:00:00", "{back}");
 }

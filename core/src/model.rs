@@ -952,16 +952,18 @@ pub enum AiChange {
         parent_name: String,
     },
     /// A task of the user's own calendar marked done (`done`) or not done. `due` is the task's
-    /// `EventInput::start` (empty: no due date) with `all_day`. May be automatic.
+    /// `EventInput::start` (empty: no due date) with `all_day`; `zone` is the task's own time zone
+    /// when it is not the phone's (None: the phone's, or a floating time). Never automatic.
     TaskDone {
         event_id: String,
         title: String,
         due: String,
         all_day: bool,
+        zone: Option<String>,
         done: bool,
     },
     /// A task's due time moved from `before` to `due` (each `EventInput::start` and its
-    /// `all_day`; empty: no due date). Only that is written. Never automatic.
+    /// `all_day`, in the task's own zone; empty: no due date). Only that is written. Never automatic.
     TaskDue {
         event_id: String,
         title: String,
@@ -969,14 +971,17 @@ pub enum AiChange {
         before_all_day: bool,
         due: String,
         all_day: bool,
+        zone: Option<String>,
     },
     /// A task deleted. Done only by its own tap: never automatic, never in a batch. Its Undo makes
-    /// it again (with a new id).
+    /// it again from the server's own copy (a new id, the same uid).
     DeleteTask {
         event_id: String,
         title: String,
         due: String,
         all_day: bool,
+        zone: Option<String>,
+        done: bool,
         calendar_name: String,
     },
 }

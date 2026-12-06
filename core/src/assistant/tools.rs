@@ -1498,6 +1498,7 @@ pub(crate) mod fake {
         RemoveFolder(String),
         TaskDone(String, bool),
         TaskDue(String, String, String),
+        Recreate(String),
     }
 
     /// How the reader fails, when it is to fail.
@@ -1816,14 +1817,60 @@ pub(crate) mod fake {
             self.entries.borrow_mut().iter_mut().filter(|o| o.event_id == id).for_each(|o| o.is_done = done);
             Ok(())
         }
-        fn change_task_due(&self, id: &str, from: (&str, bool), to: (&str, bool)) -> Result<()> {
+        fn change_task_due(
+            &self,
+            id: &str,
+            from: (&str, bool),
+            to: (&str, bool),
+            field: Option<&str>,
+        ) -> Result<String> {
             self.calls.borrow_mut().push(Call::TaskDue(id.to_string(), from.0.to_string(), to.0.to_string()));
             let now = self.event(id, None)?.input;
             if (now.start.as_str(), now.all_day) != from {
                 return Err(Error::invalid("the task changed since it was suggested"));
             }
             self.dues.borrow_mut().insert(id.to_string(), (to.0.to_string(), to.1));
-            Ok(())
+            Ok(field.unwrap_or("due").to_string())
+        }
+        fn delete_task(&self, id: &str, check: &dyn Fn(&crate::jmap::TaskFacts) -> Result<()>) -> Result<String> {
+            let detail = self.event(id, None)?;
+            check(&crate::jmap::TaskFacts {
+                input: detail.input.clone(),
+                done: detail.is_done,
+                has_participants: !detail.participants.is_empty(),
+            })?;
+            self.calls.borrow_mut().push(Call::DeleteEvent(id.to_string()));
+            if self.fail_write.get() {
+                return Err(Error::temporary("offline"));
+            }
+            let mut entries = self.entries.borrow_mut();
+            let at = entries.iter().position(|o| o.event_id == id).ok_or_else(|| Error::invalid("gone"))?;
+            let gone = entries.remove(at);
+            Ok(json!({ "id": gone.event_id, "title": gone.title, "done": gone.is_done, "calendar": gone.calendar_id })
+                .to_string())
+        }
+        fn recreate(&self, raw: &str) -> Result<String> {
+            self.calls.borrow_mut().push(Call::Recreate(raw.to_string()));
+            if self.fail_write.get() {
+                return Err(Error::temporary("offline"));
+            }
+            let raw: Value = serde_json::from_str(raw).map_err(|_| Error::invalid("bad"))?;
+            let mut entries = self.entries.borrow_mut();
+            entries.push(Occurrence {
+                event_id: "ev-new".into(),
+                recurrence_id: None,
+                calendar_id: raw["calendar"].as_str().unwrap_or("").into(),
+                title: raw["title"].as_str().unwrap_or("").into(),
+                location: String::new(),
+                starts_at: 0,
+                ends_at: 0,
+                all_day: false,
+                is_task: true,
+                is_done: raw["done"].as_bool().unwrap_or(false),
+                is_recurring: false,
+                my_status: None,
+            });
+            Ok("ev-new".into())
         }
         fn edit_filters(
             &self,

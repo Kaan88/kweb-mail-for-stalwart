@@ -463,16 +463,16 @@ object ChatRules {
             }
             is AiChange.TaskDone -> {
                 add(DetailLine(DetailField.NAME, change.title))
-                add(DetailLine(DetailField.DUE, due(change.due, change.allDay, words, locale)))
+                add(DetailLine(DetailField.DUE, due(change.due, change.allDay, words, locale, change.zone)))
             }
             is AiChange.TaskDue -> {
                 add(DetailLine(DetailField.NAME, change.title))
-                add(DetailLine(DetailField.DUE, due(change.due, change.allDay, words, locale)))
-                add(DetailLine(DetailField.BEFORE, due(change.before, change.beforeAllDay, words, locale)))
+                add(DetailLine(DetailField.DUE, due(change.due, change.allDay, words, locale, change.zone)))
+                add(DetailLine(DetailField.BEFORE, due(change.before, change.beforeAllDay, words, locale, change.zone)))
             }
             is AiChange.DeleteTask -> {
                 add(DetailLine(DetailField.NAME, change.title))
-                add(DetailLine(DetailField.DUE, due(change.due, change.allDay, words, locale)))
+                add(DetailLine(DetailField.DUE, due(change.due, change.allDay, words, locale, change.zone)))
                 add(DetailLine(DetailField.IN, change.calendarName))
             }
             else -> {}
@@ -491,8 +491,11 @@ object ChatRules {
         if (rule.periodOn) add(DetailLine(DetailField.PERIOD, listOf(rule.from, rule.until).filter { it.isNotBlank() }.joinToString(" – ")))
     }
 
-    /** A task's due time as the core gives it (local, `2026-11-18T17:00:00`), a date only when [allDay]; none: "No due date". */
-    fun due(start: String, allDay: Boolean, words: ChatWords, locale: Locale): String {
+    /**
+     * A task's due time as the core gives it (local, `2026-11-18T17:00:00`), a date only when [allDay]; none: "No due
+     * date". [zone] is the task's own time zone when it is not the phone's: it is named after a time of day.
+     */
+    fun due(start: String, allDay: Boolean, words: ChatWords, locale: Locale, zone: String? = null): String {
         if (start.isBlank()) return words.noDue()
         val at = try {
             java.time.LocalDateTime.parse(start)
@@ -502,7 +505,8 @@ object ChatRules {
         return if (allDay) {
             DateTimeFormatter.ofLocalizedDate(FormatStyle.FULL).withLocale(locale).format(at.toLocalDate())
         } else {
-            DateTimeFormatter.ofLocalizedDateTime(FormatStyle.FULL, FormatStyle.SHORT).withLocale(locale).format(at)
+            val time = DateTimeFormatter.ofLocalizedDateTime(FormatStyle.FULL, FormatStyle.SHORT).withLocale(locale).format(at)
+            if (zone.isNullOrBlank()) time else words.inZone(time, zone)
         }
     }
 

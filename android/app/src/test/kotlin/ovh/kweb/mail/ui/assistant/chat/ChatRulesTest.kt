@@ -420,7 +420,7 @@ class ChatRulesTest {
 
     @Test fun taskCardsShowTheTaskItsDueTimeAndADeleteWarning() {
         val zone = java.time.ZoneId.of("UTC")
-        val due = AiChange.TaskDue("t1", "Pay rent", "2026-11-18T17:00:00", false, "2026-11-25T00:00:00", true)
+        val due = AiChange.TaskDue("t1", "Pay rent", "2026-11-18T17:00:00", false, "2026-11-25T00:00:00", true, "Asia/Tokyo")
         assertEquals(ChangeKind.TASK_DUE, ChatRules.kind(due))
         assertTrue(ChatRules.isSetting(due))
         val lines = ChatRules.detailLines(due, Words, Locale.UK, zone)
@@ -428,11 +428,11 @@ class ChatRulesTest {
         assertEquals(DetailField.DUE, lines[1].field)
         assertTrue(lines[1].value.contains("25") && !lines[1].value.contains(":"))
         assertEquals(DetailField.BEFORE, lines[2].field)
-        assertTrue(lines[2].value.contains("17:00"))
-        val none = AiChange.TaskDone("t1", "Pay rent", "", false, true)
+        assertTrue(lines[2].value.contains("17:00") && lines[2].value.contains("Asia/Tokyo"))
+        val none = AiChange.TaskDone("t1", "Pay rent", "", false, null, true)
         assertEquals(ChangeKind.TASK_DONE, ChatRules.kind(none))
         assertEquals("No due date", ChatRules.detailLines(none, Words, Locale.UK, zone)[1].value)
-        val delete = AiChange.DeleteTask("t1", "Pay rent", "", false, "Personal")
+        val delete = AiChange.DeleteTask("t1", "Pay rent", "", false, null, false, "Personal")
         assertEquals(DetailLine(DetailField.IN, "Personal"), ChatRules.detailLines(delete, Words, Locale.UK, zone)[2])
         assertEquals("Deletes the task", ChatRules.warning(AiProposal("p", AiRisk.CONFIRM, delete), Words))
         assertNull(ChatRules.warning(AiProposal("p", AiRisk.CHANGE, none), Words))

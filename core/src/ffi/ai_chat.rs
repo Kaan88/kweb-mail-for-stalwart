@@ -23,7 +23,7 @@ use crate::{
     assistant::{
         self,
         abilities::{self, FilterRules, FiltersDone},
-        changes::{self, Undo, Writer},
+        changes::{self, Writer},
         chat::{self, Chat, Model, Origin, State},
         prompts,
         provider::{self, Endpoint},
@@ -309,12 +309,55 @@ impl Writer for CoreWriter<'_> {
         self.core.store.agenda_forget_event(self.check()?, id)
     }
 
-    fn change_task_due(&self, id: &str, from: (&str, bool), to: (&str, bool)) -> Result<()> {
+    fn change_task_due(&self, id: &str, from: (&str, bool), to: (&str, bool), field: Option<&str>) -> Result<String> {
         self.check()?;
-        self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move {
-            conn.change_task_due(id, from, to).await
+        let used = self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move {
+            conn.change_task_due(id, from, to, field).await
         })?;
-        self.core.store.agenda_forget_event(self.check()?, id)
+        self.core.store.agenda_forget_event(self.check()?, id)?;
+        Ok(used)
+    }
+
+    fn delete_task(&self, id: &str, check: &dyn Fn(&crate::jmap::TaskFacts) -> Result<()>) -> Result<String> {
+        self.check()?;
+        // Read and checked first; the destroy names the state of that read, so nothing that
+        // changed in between is deleted.
+        let (raw, state) =
+            self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move { conn.task_raw(id).await })?;
+        let facts = crate::jmap::task_facts(&raw).ok_or_else(|| Error::invalid("that entry is not a task"))?;
+        check(&facts)?;
+        let state = state.as_deref();
+        let destroyed = self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move {
+            conn.destroy_if_unchanged(id, state).await
+        });
+        match destroyed {
+            Ok(()) => {}
+            Err(e @ (Error::Invalid { .. } | Error::SignInNeeded { .. })) => return Err(e),
+            // The answer was lost: the server may have done it. Gone is deleted.
+            Err(e) => {
+                let gone = matches!(
+                    self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move { conn.task_raw(id).await }),
+                    Err(Error::Invalid { .. })
+                );
+                if !gone {
+                    return Err(e);
+                }
+            }
+        }
+        self.core.store.agenda_forget_event(self.check()?, id)?;
+        Ok(raw.to_string())
+    }
+
+    fn recreate(&self, raw: &str) -> Result<String> {
+        self.check()?;
+        let raw: serde_json::Value =
+            serde_json::from_str(raw).map_err(|_| Error::invalid("there is nothing to make again"))?;
+        let raw = &raw;
+        let id = self
+            .core
+            .with_connection_within(Some(TOOL_BUDGET), |conn| async move { conn.recreate_event(raw).await })?;
+        self.core.store.agenda_forget_event(self.check()?, &id)?;
+        Ok(id)
     }
 
     fn remove_new_folder(&self, id: &str) -> Result<()> {
@@ -786,7 +829,7 @@ impl Core {
             Err(e) => {
                 // An event that could not be deleted is still there and nothing else was done, so
                 // that one can be tried again. Mail that was partly moved back cannot.
-                if let Undo::Event { .. } = undo {
+                if changes::may_retry(&undo) {
                     let mut chat = self.book_lock(&proposal_id);
                     let entry = chat.as_mut().and_then(|c| c.entries.iter_mut().find(|e| e.proposal.id == proposal_id));
                     if let Some(State::Applied(record) | State::Failed(record)) = entry.map(|e| &mut e.state) {

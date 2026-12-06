@@ -1,29 +1,38 @@
 //! Changes of the chat to tasks that are already there: done or not done, a new due date, and
-//! deleting one. Each is a card that shows exactly that change; only marking done or not done may
-//! be automatic (it is in `changes::automatic`), a new due date always asks, and deleting is done
-//! only by its own tap (never automatic, never in `ai_apply_all`), and its card says so.
+//! deleting one. Each is a card that shows exactly that change and is done only on the user's tap:
+//! none of them is automatic (task titles can come from invitations), and deleting is also never
+//! done in a batch (`ai_apply_all`), and its card says what is deleted.
 //!
-//! Only tasks of the signed-in account's own calendars that the user may change, and that do not
-//! repeat (a repeating task is a later stage). Each apply reads the task again and refuses when it
-//! is no longer what the card showed. No network code, no `Store` and no `Core` in this file.
+//! Only tasks of the signed-in account's own calendars that the user may change, that do not
+//! repeat (a repeating task is a later stage) and that have no participants. Each apply reads the
+//! task again and refuses when it is no longer what the card showed. No network code, no `Store`
+//! and no `Core` in this file.
 
+use chrono::{NaiveDateTime, TimeZone};
+use chrono_tz::Tz;
 use serde_json::Value;
 
 use super::{
     changes::{parse_start, Applied, Undo, Writer, LOCAL_FORMAT},
+    prompts,
     tools::{bool_arg, id_arg, text_arg, zone_of, Env, Look},
 };
 use crate::{
-    model::{AiApplied, AiChange, AiRisk, AiToolKind, EventDetail},
+    jmap::TaskFacts,
+    model::{AiApplied, AiChange, AiRisk, AiToolKind, EventDetail, EventInput},
     Error, Result,
 };
 
 const NOT_A_TASK: &str = "that entry is not a task; use an id from list_tasks";
 const REPEATS: &str = "the assistant cannot change a repeating task yet";
 const READ_ONLY: &str = "that task is in a calendar the user cannot change";
+const INVITED: &str = "that task has participants; the assistant does not change it";
 const CHANGED: &str = "the task changed since it was suggested";
 const BAD_DUE: &str = "the argument 'due' must be a local date or date and time such as 2026-11-12T10:00:00, \
      or empty for no due date";
+const BAD_ZONE: &str = "the task's time zone is not known, so its due time cannot be changed";
+/// The longest title a card shows (characters).
+const TITLE_CHARS: usize = 300;
 
 fn refuse<T>(sentence: &str) -> Result<T> {
     Err(Error::invalid(sentence))
@@ -47,14 +56,32 @@ pub fn one_at_a_time(change: &AiChange) -> bool {
     matches!(change, AiChange::DeleteTask { .. })
 }
 
-/// The task as it is now, if the assistant may change it.
+/// A title as a card shows it: one line, at most [`TITLE_CHARS`] characters. The checks compare
+/// the same form, so a card never stands for a task it does not show.
+fn shown(title: &str) -> String {
+    prompts::flatten(title).trim().chars().take(TITLE_CHARS).collect()
+}
+
+/// The task's own zone when it is not the phone's; None for the phone's zone or a floating time.
+fn other_zone(input: &EventInput, env: &Env<'_>) -> Option<String> {
+    input.time_zone.clone().filter(|z| z != env.zone)
+}
+
+/// The task as it is now, if the assistant may change it. Only a refusal of the server means "not
+/// a task"; offline and sign-in stay their own errors.
 fn task(look: &Look<'_>, id: &str) -> Result<EventDetail> {
-    let detail = look.event(id, None).map_err(|_| Error::invalid(NOT_A_TASK))?;
+    let detail = look.event(id, None).map_err(|e| match e {
+        Error::Invalid { .. } => Error::invalid(NOT_A_TASK),
+        other => other,
+    })?;
     if !detail.input.is_task {
         return refuse(NOT_A_TASK);
     }
     if detail.input.repeat.is_some() || detail.has_complex_repeat {
         return refuse(REPEATS);
+    }
+    if !detail.participants.is_empty() {
+        return refuse(INVITED);
     }
     let own = look.calendars()?.iter().any(|c| c.id == detail.input.calendar_id && c.may_write);
     if !detail.may_write || !own {
@@ -63,17 +90,27 @@ fn task(look: &Look<'_>, id: &str) -> Result<EventDetail> {
     Ok(detail)
 }
 
+/// A due time the model gave in the phone's zone, as the task's own zone has it (a floating task
+/// and a date without a time of day stay as they are).
+fn in_task_zone(at: NaiveDateTime, only_date: bool, task_zone: Option<&str>, env: &Env<'_>) -> Result<NaiveDateTime> {
+    let Some(task_zone) = task_zone.filter(|z| *z != env.zone && !only_date) else { return Ok(at) };
+    let (phone, task): (Tz, Tz) = (zone_of(env.zone)?, task_zone.parse().map_err(|_| Error::invalid(BAD_ZONE))?);
+    let moment = phone.from_local_datetime(&at).earliest().ok_or_else(|| Error::invalid(BAD_DUE))?;
+    Ok(moment.with_timezone(&task).naive_local())
+}
+
 pub(super) fn propose(look: &Look<'_>, env: &Env<'_>, kind: AiToolKind, args: &Value) -> Result<AiChange> {
     let id = id_arg(args, "task_id")?;
     let detail = task(look, &id)?;
-    let (title, due, all_day) = (detail.input.title.clone(), detail.input.start.clone(), detail.input.all_day);
+    let input = &detail.input;
+    let (title, due, all_day, zone) = (shown(&input.title), input.start.clone(), input.all_day, other_zone(input, env));
     match kind {
         AiToolKind::MarkTask => {
             let done = bool_arg(args, "done")?.ok_or_else(|| Error::invalid("the argument 'done' is missing"))?;
             if detail.is_done == done {
                 return refuse(if done { "that task is done already" } else { "that task is not done" });
             }
-            Ok(AiChange::TaskDone { event_id: id, title, due, all_day, done })
+            Ok(AiChange::TaskDone { event_id: id, title, due, all_day, zone, done })
         }
         AiToolKind::ChangeTaskDue => {
             zone_of(env.zone)?;
@@ -81,7 +118,10 @@ pub(super) fn propose(look: &Look<'_>, env: &Env<'_>, kind: AiToolKind, args: &V
                 None => return refuse("the argument 'due' is missing"),
                 Some("") => (String::new(), false),
                 Some(text) => match parse_start(text) {
-                    Some((at, only_date)) => (at.format(LOCAL_FORMAT).to_string(), only_date),
+                    Some((at, only_date)) => {
+                        let at = in_task_zone(at, only_date, input.time_zone.as_deref(), env)?;
+                        (at.format(LOCAL_FORMAT).to_string(), only_date)
+                    }
                     None => return refuse(BAD_DUE),
                 },
             };
@@ -95,16 +135,13 @@ pub(super) fn propose(look: &Look<'_>, env: &Env<'_>, kind: AiToolKind, args: &V
                 before_all_day: all_day,
                 due: new_due,
                 all_day: new_all_day,
+                zone,
             })
         }
         AiToolKind::DeleteTask => {
-            let calendar_name = look
-                .calendars()?
-                .into_iter()
-                .find(|c| c.id == detail.input.calendar_id)
-                .map(|c| c.name)
-                .unwrap_or_default();
-            Ok(AiChange::DeleteTask { event_id: id, title, due, all_day, calendar_name })
+            let calendar_name =
+                look.calendars()?.into_iter().find(|c| c.id == input.calendar_id).map(|c| c.name).unwrap_or_default();
+            Ok(AiChange::DeleteTask { event_id: id, title, due, all_day, zone, done: detail.is_done, calendar_name })
         }
         _ => refuse("that tool suggests no change"),
     }
@@ -124,7 +161,7 @@ fn act(look: &Look<'_>, writer: &dyn Writer, change: &AiChange) -> Result<Option
     match change {
         AiChange::TaskDone { event_id, title, done, .. } => {
             let now = task(look, event_id)?;
-            if &now.input.title != title {
+            if shown(&now.input.title) != *title {
                 return refuse(CHANGED);
             }
             if now.is_done == *done {
@@ -133,25 +170,36 @@ fn act(look: &Look<'_>, writer: &dyn Writer, change: &AiChange) -> Result<Option
             writer.set_task_done(event_id, *done)?;
             Ok(Some(Undo::TaskDone { id: event_id.clone(), done: !*done }))
         }
-        AiChange::TaskDue { event_id, title, before, before_all_day, due, all_day } => {
+        AiChange::TaskDue { event_id, title, before, before_all_day, due, all_day, .. } => {
             let now = task(look, event_id)?;
-            if &now.input.title != title {
+            if shown(&now.input.title) != *title {
                 return refuse(CHANGED);
             }
             let (from, to) = ((before.clone(), *before_all_day), (due.clone(), *all_day));
             if (now.input.start.as_str(), now.input.all_day) == (due.as_str(), *all_day) {
                 return Ok(None);
             }
-            writer.change_task_due(event_id, (&from.0, from.1), (&to.0, to.1))?;
-            Ok(Some(Undo::TaskDue { id: event_id.clone(), from: to, to: from }))
+            let field = writer.change_task_due(event_id, (&from.0, from.1), (&to.0, to.1), None)?;
+            Ok(Some(Undo::TaskDue { id: event_id.clone(), from: to, to: from, field }))
         }
-        AiChange::DeleteTask { event_id, title, due, all_day, .. } => {
+        AiChange::DeleteTask { event_id, title, due, all_day, done, .. } => {
             let now = task(look, event_id)?;
-            if &now.input.title != title || (now.input.start.as_str(), now.input.all_day) != (due.as_str(), *all_day) {
-                return refuse(CHANGED);
-            }
-            writer.delete_event(event_id)?;
-            Ok(Some(Undo::Recreate { input: now.input, done: now.is_done }))
+            let calendar_id = now.input.calendar_id.clone();
+            // Checked again on the very copy that is deleted, read in the same step.
+            let check = |facts: &TaskFacts| {
+                let same = facts.input.is_task
+                    && shown(&facts.input.title) == *title
+                    && (facts.input.start.as_str(), facts.input.all_day) == (due.as_str(), *all_day)
+                    && facts.input.calendar_id == calendar_id
+                    && facts.done == *done;
+                match (same, facts.has_participants) {
+                    (_, true) => refuse(INVITED),
+                    (false, _) => refuse(CHANGED),
+                    (true, false) => Ok(()),
+                }
+            };
+            let raw = writer.delete_task(event_id, &check)?;
+            Ok(Some(Undo::Recreate { raw }))
         }
         _ => refuse("that is no change of a task"),
     }
@@ -201,16 +249,18 @@ mod tests {
     }
 
     #[test]
-    fn done_and_undone_are_applied_taken_back_and_may_be_automatic() {
+    fn done_and_undone_ask_and_are_taken_back() {
         let fake = with_task("t1", "home", false, false);
         let change = suggest(&fake, AiToolKind::MarkTask, json!({ "task_id": "t1", "done": true })).unwrap();
-        assert!(matches!(&change, AiChange::TaskDone { done: true, title, .. } if title == "Pay rent"));
+        assert!(matches!(&change, AiChange::TaskDone { done: true, title, zone: None, .. } if title == "Pay rent"));
         assert_eq!(changes::risk(&change), AiRisk::Change);
-        assert!(automatic(&change, changes::risk(&change)), "marking a task is on the allow-list");
+        assert!(!automatic(&change, changes::risk(&change)), "a task's title can come from an invitation");
         let applied = changes::apply(&fake, &fake, &change);
         assert!(applied.result.unwrap().can_undo);
         assert!(fake.entries.borrow()[0].is_done);
-        changes::undo(&fake, &applied.undo.unwrap()).unwrap();
+        let undo = applied.undo.unwrap();
+        assert!(changes::may_retry(&undo));
+        changes::undo(&fake, &undo).unwrap();
         assert!(!fake.entries.borrow()[0].is_done);
         assert_eq!(
             suggest(&fake, AiToolKind::MarkTask, json!({ "task_id": "t1", "done": false })).unwrap_err().to_string(),
@@ -219,7 +269,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_due_date_patches_only_the_due_time_and_is_never_automatic() {
+    fn a_new_due_date_patches_only_the_due_time_and_never_on_its_own() {
         let fake = with_task("t1", "home", false, false);
         let change =
             suggest(&fake, AiToolKind::ChangeTaskDue, json!({ "task_id": "t1", "due": "2026-11-20" })).unwrap();
@@ -229,33 +279,72 @@ mod tests {
         let applied = changes::apply(&fake, &fake, &change);
         applied.result.unwrap();
         assert_eq!(fake.dues.borrow()["t1"], ("2026-11-20T00:00:00".to_string(), true));
-        changes::undo(&fake, &applied.undo.unwrap()).unwrap();
+        let undo = applied.undo.unwrap();
+        assert!(matches!(&undo, Undo::TaskDue { field, .. } if field == "due"), "the Undo writes the same property");
+        changes::undo(&fake, &undo).unwrap();
         assert_eq!(fake.dues.borrow()["t1"], ("2026-11-16T10:00:00".to_string(), false));
         // Changed elsewhere between the card and the tap: nothing is written.
         fake.dues.borrow_mut().insert("t1".into(), ("2026-12-01T09:00:00".into(), false));
-        let calls = fake.calls.borrow().len();
         assert_eq!(changes::apply(&fake, &fake, &change).result.unwrap_err().to_string(), CHANGED);
-        assert_eq!(fake.calls.borrow().len(), calls + 1, "the writer refused as of the state it read");
+        assert_eq!(fake.dues.borrow()["t1"].0, "2026-12-01T09:00:00");
         assert!(suggest(&fake, AiToolKind::ChangeTaskDue, json!({ "task_id": "t1", "due": "soon" })).is_err());
         let cleared = suggest(&fake, AiToolKind::ChangeTaskDue, json!({ "task_id": "t1", "due": "" })).unwrap();
         assert!(matches!(cleared, AiChange::TaskDue { ref due, .. } if due.is_empty()));
     }
 
     #[test]
-    fn deleting_asks_on_its_own_card_and_undo_makes_the_task_again() {
+    fn a_due_time_is_moved_into_the_tasks_own_zone() {
+        let phone = Env { zone: "Europe/London", ..ENV };
+        let fake = with_task("t1", "home", false, false);
+        let change = changes::propose(
+            &fake,
+            &phone,
+            AiToolKind::ChangeTaskDue,
+            &json!({ "task_id": "t1", "due": "2026-11-20T09:00:00" }),
+        )
+        .unwrap();
+        // The fake's task is in Istanbul (UTC+3): 09:00 in London is 12:00 there, and the card says the zone.
+        let AiChange::TaskDue { due, zone, .. } = &change else { panic!() };
+        assert_eq!((due.as_str(), zone.as_deref()), ("2026-11-20T12:00:00", Some("Europe/Istanbul")));
+        // A date without a time of day is not moved.
+        let day = changes::propose(
+            &fake,
+            &phone,
+            AiToolKind::ChangeTaskDue,
+            &json!({ "task_id": "t1", "due": "2026-11-21" }),
+        )
+        .unwrap();
+        assert!(matches!(day, AiChange::TaskDue { ref due, .. } if due == "2026-11-21T00:00:00"));
+    }
+
+    #[test]
+    fn deleting_asks_on_its_own_card_and_undo_makes_the_task_again_from_the_servers_copy() {
         let fake = with_task("t1", "home", true, false);
         let change = suggest(&fake, AiToolKind::DeleteTask, json!({ "task_id": "t1" })).unwrap();
-        assert!(matches!(&change, AiChange::DeleteTask { calendar_name, .. } if calendar_name == "Home"));
+        assert!(matches!(&change, AiChange::DeleteTask { calendar_name, done: true, .. } if calendar_name == "Home"));
         assert_eq!(changes::risk(&change), AiRisk::Confirm);
         assert!(one_at_a_time(&change) && !automatic(&change, changes::risk(&change)));
         let applied = changes::apply(&fake, &fake, &change);
         applied.result.unwrap();
-        assert!(matches!(fake.calls.borrow().last(), Some(Call::DeleteEvent(id)) if id == "t1"));
-        changes::undo(&fake, &applied.undo.unwrap()).unwrap();
-        let calls = fake.calls.borrow();
-        let n = calls.len();
-        assert!(matches!(&calls[n - 2], Call::SaveEvent(input) if input.title == "Pay rent" && input.is_task));
-        assert!(matches!(&calls[n - 1], Call::TaskDone(id, true) if id == "ev-new"), "done again, as it was");
+        assert!(fake.entries.borrow().is_empty());
+        let undo = applied.undo.unwrap();
+        // The Undo fails once (offline): it stays possible to try again.
+        fake.fail_write.set(true);
+        assert!(changes::undo(&fake, &undo).is_err() && changes::may_retry(&undo));
+        fake.fail_write.set(false);
+        changes::undo(&fake, &undo).unwrap();
+        let back = fake.entries.borrow();
+        assert!(back.len() == 1 && back[0].title == "Pay rent" && back[0].is_done, "made again, done as it was");
+        assert!(matches!(fake.calls.borrow().last(), Some(Call::Recreate(raw)) if raw.contains("Pay rent")));
+    }
+
+    #[test]
+    fn a_task_marked_done_after_the_card_is_not_deleted() {
+        let fake = with_task("t1", "home", false, false);
+        let change = suggest(&fake, AiToolKind::DeleteTask, json!({ "task_id": "t1" })).unwrap();
+        fake.entries.borrow_mut()[0].is_done = true;
+        assert_eq!(changes::apply(&fake, &fake, &change).result.unwrap_err().to_string(), CHANGED);
+        assert_eq!(fake.entries.borrow().len(), 1);
     }
 
     #[test]
@@ -275,5 +364,12 @@ mod tests {
         let off = Env { actions: AiActionMode::Off, ..ENV };
         let fake = with_task("t1", "home", false, false);
         assert!(changes::propose(&fake, &off, AiToolKind::DeleteTask, &json!({ "task_id": "t1" })).is_err());
+        // Offline stays offline, not "not a task".
+        fake.down.set(crate::assistant::tools::fake::Down::Offline);
+        assert!(matches!(
+            suggest(&fake, AiToolKind::DeleteTask, json!({ "task_id": "t1" })),
+            Err(Error::Temporary { .. })
+        ));
+        assert_eq!(shown(&format!("A\nB {}", "x".repeat(400))).chars().count(), TITLE_CHARS);
     }
 }

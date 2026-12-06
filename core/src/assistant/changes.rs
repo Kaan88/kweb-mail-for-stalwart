@@ -60,7 +60,15 @@ pub trait Writer {
     /// Marks a task of the user's own calendar done or not done.
     fn set_task_done(&self, id: &str, done: bool) -> Result<()>;
     /// Moves a task's due time from `from` to `to` (start, all day), only while it is still `from`.
-    fn change_task_due(&self, id: &str, from: (&str, bool), to: (&str, bool)) -> Result<()>;
+    /// `field` names the property to write (`due` or `start`); None lets the server's object
+    /// decide. Returns the property written.
+    fn change_task_due(&self, id: &str, from: (&str, bool), to: (&str, bool), field: Option<&str>) -> Result<String>;
+    /// Reads the task, lets `check` refuse it, and destroys it only while nothing changed since
+    /// that read. Returns the task as the server had it (JSON), to make it again with. When the
+    /// answer to the destroy is lost, the task is read again: gone counts as deleted.
+    fn delete_task(&self, id: &str, check: &dyn Fn(&crate::jmap::TaskFacts) -> Result<()>) -> Result<String>;
+    /// Makes an entry again from the server's JSON of it (its uid kept); returns the new id.
+    fn recreate(&self, raw: &str) -> Result<String>;
 }
 
 /// How an applied change is taken back.
@@ -99,11 +107,12 @@ pub enum Undo {
         id: String,
         from: (String, bool),
         to: (String, bool),
+        /// The property the change wrote, so that the Undo writes the same one.
+        field: String,
     },
-    /// A deleted task made again as it was (a new id), done again when it was done.
+    /// A deleted task made again from the server's JSON of it (a new id, the same uid).
     Recreate {
-        input: EventInput,
-        done: bool,
+        raw: String,
     },
 }
 
@@ -442,9 +451,10 @@ pub fn risk(change: &AiChange) -> AiRisk {
 /// A new calendar entry is named too (owner), a new task included (`add_task` makes the same
 /// `AddEvent` with `is_task`): it is made in the user's own calendar, has no
 /// participants (so saving mails no invitation: `EventInput` has no way to name any), does not
-/// repeat, and its Undo deletes it again. Changing or deleting an existing entry, an entry with
-/// guests and anything in a shared calendar are not changes of the chat at all, so they cannot be
-/// automatic; a new kind asks until it is named here.
+/// repeat, and its Undo deletes it again. Anything in a shared calendar is not a change of the
+/// chat at all. Marking a task, a new due time and deleting a task (`tasks`) are changes of the
+/// chat that always ask (owner, 2026-12-06: task titles can come from invitations); a new kind
+/// asks until it is named here.
 ///
 /// A filter rule, the away message, a new label and a new folder (`abilities`) are never named
 /// (owner, 2026-12-06): they change what happens to mail still to come, or what others receive.
@@ -458,7 +468,6 @@ pub fn automatic(change: &AiChange, risk: AiRisk) -> bool {
                 | AiChange::Archive { .. }
                 | AiChange::Move { .. }
                 | AiChange::AddEvent { .. }
-                | AiChange::TaskDone { .. }
         )
 }
 
@@ -630,15 +639,17 @@ pub fn undo(writer: &dyn Writer, undo: &Undo) -> Result<()> {
         Undo::NewLabel { id } => writer.remove_new_label(id),
         Undo::NewFolder { id } => writer.remove_new_folder(id),
         Undo::TaskDone { id, done } => writer.set_task_done(id, *done),
-        Undo::TaskDue { id, from, to } => writer.change_task_due(id, (&from.0, from.1), (&to.0, to.1)),
-        Undo::Recreate { input, done } => {
-            let id = writer.save_event(input)?;
-            if *done {
-                writer.set_task_done(&id, true)?;
-            }
-            Ok(())
+        Undo::TaskDue { id, from, to, field } => {
+            writer.change_task_due(id, (&from.0, from.1), (&to.0, to.1), Some(field)).map(|_| ())
         }
+        Undo::Recreate { raw } => writer.recreate(raw).map(|_| ()),
     }
+}
+
+/// Whether an Undo that failed may be tried again: one write that did not go through left
+/// nothing half done (a new entry still there, a task not yet set back or made again).
+pub fn may_retry(undo: &Undo) -> bool {
+    matches!(undo, Undo::Event { .. } | Undo::TaskDone { .. } | Undo::TaskDue { .. } | Undo::Recreate { .. })
 }
 
 #[cfg(test)]
