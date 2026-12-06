@@ -131,15 +131,21 @@ fun HomeScreen(
         }
     }
 
-    // What the runs of the sparkle buttons say; while the sheet is open it shows them itself.
-    val sparkle: ovh.kweb.mail.ui.attention.SparkleRunViewModel = viewModel()
-    if (sheet == null) {
-        ovh.kweb.mail.ui.attention.SparkleEvents(sparkle, attention, snackbar, onOpenDraft = nav.openCompose)
-    }
-
     // "Catch me up" as an action beside the status chips, while the assistant may summarize.
     val catchUp: ovh.kweb.mail.ui.catchup.CatchUpViewModel = viewModel()
     val catchUpOffered by catchUp.offered.collectAsStateWithLifecycle()
+    val catchUpState by catchUp.state.collectAsStateWithLifecycle()
+
+    // What the runs of the sparkle buttons say; while a sheet is open it shows them itself.
+    val sparkle: ovh.kweb.mail.ui.attention.SparkleRunViewModel = viewModel()
+    ovh.kweb.mail.ui.attention.SparkleEvents(
+        sparkle,
+        attention,
+        snackbar,
+        onOpenDraft = nav.openCompose,
+        active = sheet == null && catchUpState !is ovh.kweb.mail.ui.catchup.CatchUpState.Done,
+    )
+
     LifecycleResumeEffect(catchUp) {
         catchUp.refreshOffered()
         onPauseOrDispose { }

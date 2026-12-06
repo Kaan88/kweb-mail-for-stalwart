@@ -31,7 +31,14 @@ class KwebApp : Application() {
         try {
             // The weekly update check is on by default, so it is scheduled here and not only from About (KEEP leaves a running schedule alone).
             // Not in the F-Droid build: no updater, no request to GitHub.
-            if (BuildConfig.UPDATER) UpdateScheduler.apply(this, UiPrefs(this).updateWeekly)
+            if (BuildConfig.UPDATER) {
+                UpdateScheduler.apply(this, UiPrefs(this).updateWeekly)
+                // An update that was installed is no longer "newer".
+                ovh.kweb.mail.background.UpdateChecker.reconcile(this)
+            } else {
+                // A weekly check or download an earlier GitHub install left in WorkManager must not run here.
+                UpdateScheduler.cancelAll(this)
+            }
             // A downloaded update that is no longer newer than the installed version (it was installed) goes.
             ovh.kweb.mail.background.UpdateFiles.sweep(this)
             val accounts = Accounts.load(this)

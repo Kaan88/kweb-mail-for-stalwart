@@ -348,6 +348,7 @@ async fn fetch(
         .referer(false)
         .no_proxy()
         .connect_timeout(LIMIT)
+        .read_timeout(IDLE)
         .user_agent("kweb-mail")
         .build()
         .map_err(|_| Error::temporary("The update could not start."))?;
@@ -355,8 +356,12 @@ async fn fetch(
     let mut next = reqwest::Url::parse(url).map_err(|_| Error::invalid("The update address is not valid."))?;
     let mut response = None;
     for hop in 0..=MAX_REDIRECTS {
+        // A peer that takes the request and never answers must not hold the call for ever.
         let sent = tokio::select! {
-            sent = client.get(next.clone()).send() => sent.map_err(|_| offline())?,
+            sent = tokio::time::timeout(LIMIT, client.get(next.clone()).send()) => match sent {
+                Ok(sent) => sent.map_err(|_| offline())?,
+                Err(_) => return Err(Error::temporary("The update server did not answer. Try again later.")),
+            },
             () = cancel.cancelled() => return Ok(false),
         };
         let status = sent.status();

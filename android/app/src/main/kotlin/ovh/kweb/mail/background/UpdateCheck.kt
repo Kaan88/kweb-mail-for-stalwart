@@ -37,6 +37,27 @@ object UpdateRules {
 
     /** The release page is opened in the browser only when it is on the project's own GitHub page. */
     fun safePage(url: String): Boolean = url.startsWith("https://github.com/")
+
+    /** The automatic download is queued for a version only when the file of that version was not refused before. */
+    fun mayQueueDownload(latest: String, refused: String): Boolean = latest.isNotEmpty() && latest != refused
+
+    /** Whether [latest] is a higher version than [installed] (numbers by place; the same numbers with a suffix such as -rc1 are lower). */
+    fun isNewer(latest: String, installed: String): Boolean {
+        fun parse(v: String): Pair<List<Long>, Boolean>? {
+            val core = v.removePrefix("v").substringBefore('-')
+            val nums = core.split('.').map { it.toLongOrNull() ?: return null }
+            if (nums.isEmpty()) return null
+            return nums to !v.contains('-')
+        }
+        val (a, aRelease) = parse(latest) ?: return false
+        val (b, bRelease) = parse(installed) ?: return true
+        for (i in 0 until maxOf(a.size, b.size)) {
+            val x = a.getOrElse(i) { 0L }
+            val y = b.getOrElse(i) { 0L }
+            if (x != y) return x > y
+        }
+        return aRelease && !bRelease
+    }
 }
 
 /** Asks the core whether a newer release is published and remembers the answer. Blocks: run it off the main thread. */
@@ -57,6 +78,31 @@ object UpdateChecker {
             Log.w(Background.TAG, "the update check failed: ${e.javaClass.simpleName}")
             Result.failure(e)
         }
+    }
+
+    /** What the last check saw, taken again against the installed version: an installed update is no longer "newer". */
+    fun reconcile(context: Context) {
+        val prefs = UiPrefs(context)
+        if (prefs.updateNewer && !UpdateRules.isNewer(prefs.updateLatest, BuildConfig.VERSION_NAME)) {
+            prefs.updateNewer = false
+            UpdateNotices.clear(context)
+        }
+    }
+
+    /** The same notice from what the last check remembered: used when a background download could not deliver the file. */
+    fun announceRemembered(context: Context) {
+        val prefs = UiPrefs(context)
+        announce(context, UpdateInfo(
+                latest = prefs.updateLatest,
+                newer = prefs.updateNewer,
+                pageUrl = prefs.updatePageUrl,
+                apkName = "",
+                apkUrl = prefs.updateApkUrl,
+                apkSize = prefs.updateApkSize.toULong(),
+                apkSha256 = prefs.updateApkSha,
+                notes = prefs.updateNotes,
+            ),
+        )
     }
 
     /** One quiet notification for a version not announced before; a tap opens the release page in the browser. */
@@ -90,6 +136,8 @@ object UpdateChecker {
 /** The weekly check (on unless the user switched it off in About). */
 class UpdateWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
+        // The F-Droid build has no updater; a schedule left by an earlier GitHub install ends here.
+        if (!BuildConfig.UPDATER) return@withContext Result.success()
         Channels.ensure(applicationContext)
         UpdateChecker.run(applicationContext).fold(
             onSuccess = { info ->
@@ -97,6 +145,8 @@ class UpdateWorker(context: Context, params: WorkerParameters) : CoroutineWorker
                 if (info.newer && info.apkUrl.isNotEmpty() && UpdateInstallRules.safeVersion(info.latest)) {
                     when {
                         !prefs.updateAuto -> UpdateChecker.announce(applicationContext, info)
+                        // A file of this version that was refused once is not fetched again: the user is told on the release page instead.
+                        !UpdateRules.mayQueueDownload(info.latest, prefs.updateRefused) -> UpdateChecker.announce(applicationContext, info)
                         UpdateInstallRules.mayDownloadNow(true, isUnmetered(applicationContext)) -> {
                             // The download itself is queued on an unmetered network; the "ready" notice follows it.
                             UpdateDownloadWorker.enqueue(applicationContext, info.latest, anyNetwork = false)
@@ -120,6 +170,13 @@ class UpdateWorker(context: Context, params: WorkerParameters) : CoroutineWorker
 
 object UpdateScheduler {
     private const val WEEKLY = "kweb.update.weekly"
+
+    /** The F-Droid build: no updater, so nothing an earlier GitHub install scheduled may run. */
+    fun cancelAll(context: Context) {
+        val manager = WorkManager.getInstance(context)
+        manager.cancelUniqueWork(WEEKLY)
+        UpdateDownloadWorker.cancel(context)
+    }
 
     /** Starts or stops the weekly check. An existing schedule is kept. */
     fun apply(context: Context, enabled: Boolean) {

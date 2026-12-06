@@ -43,6 +43,10 @@ async fn serve(body: Vec<u8>, redirect: String) -> (String, Arc<Mutex<Vec<String
                         format!("HTTP/1.1 302 Found\r\nlocation: {redirect}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"),
                         false,
                     )
+                } else if path.ends_with("/mute") {
+                    // Takes the request and never answers.
+                    tokio::time::sleep(std::time::Duration::from_secs(120)).await;
+                    return;
                 } else if path.ends_with("/ok") {
                     (format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", body.len()), true)
                 } else if path.ends_with("/lie") {
@@ -183,6 +187,19 @@ fn an_address_outside_the_release_and_a_too_large_file_are_refused_before_any_re
     // The test entry points refuse a non-local origin.
     assert!(update::update_check_local("https://example.com".into(), "0.1.0".into()).is_err());
     assert!(seen.lock().unwrap().is_empty(), "a request was made");
+}
+
+#[test]
+fn a_server_that_never_answers_ends_the_download_with_a_plain_error() {
+    let rt = rt();
+    let (origin, _) = rt.block_on(serve(vec![0u8; 100], String::new()));
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("a.apk");
+    let started = std::time::Instant::now();
+    let r = run(&origin, "mute", &dest, 100, "", None);
+    assert!(matches!(r, Err(Error::Temporary { .. })), "{r:?}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(60));
+    assert!(!dest.exists() && !dir.path().join("a.apk.part").exists());
 }
 
 #[test]
