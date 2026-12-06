@@ -122,6 +122,8 @@ object DeviceCalendarController {
         var waiting = 0
         try {
             val client = context.contentResolver.acquireContentProviderClient(DeviceCalendarRules.AUTHORITY) ?: return null
+            // The run, once started, owns the client and closes it when it ends, even after the wait below gave up.
+            var handedOver = false
             try {
                 val provider = CalendarContractProvider(client, account)
                 // 0 stays 0 when the provider cannot be asked: the upload is tried and a failure of it blocks.
@@ -134,7 +136,14 @@ object DeviceCalendarController {
                 val session = Accounts.session(record.id) ?: return Disabled.Waiting(counted, DeviceRun(DeviceRun.Kind.Failed))
                 val zone = java.util.TimeZone.getDefault().id
                 // A minute at most: a run that takes longer goes on by itself, and nothing is removed under it.
-                val job = lastUploads.submit<uniffi.kweb_core.DeviceSyncReport> { session.core.deviceCalendarSync(provider, record.id, zone) }
+                val job = lastUploads.submit<uniffi.kweb_core.DeviceSyncReport> {
+                    try {
+                        session.core.deviceCalendarSync(provider, record.id, zone)
+                    } finally {
+                        client.close()
+                    }
+                }
+                handedOver = true
                 val report = try {
                     job.get(LAST_UPLOAD_SECONDS, TimeUnit.SECONDS)
                 } catch (e: TimeoutException) {
@@ -145,7 +154,7 @@ object DeviceCalendarController {
                 // A guard may have held deletions back; what matters here is whether every change of the phone's went up.
                 return if (DeviceCalendarRules.mayRemove(report.waiting.toInt())) null else Disabled.Waiting(report.waiting.toInt(), DeviceRun.of(report))
             } finally {
-                client.close()
+                if (!handedOver) client.close()
             }
         } catch (e: CoreException.SignInNeeded) {
             return Disabled.Waiting(waiting, DeviceRun(DeviceRun.Kind.SignIn))
@@ -234,7 +243,8 @@ object DeviceCalendarController {
             if (settings.deviceCalendar) return
             ContentResolver.setSyncAutomatically(account, DeviceCalendarRules.AUTHORITY, false)
             val stuck = if (hasPermission(context)) uploadBeforeRemoval(context, record, account) else null
-            if (stuck == null) {
+            // Switched on again meanwhile: the account stays.
+            if (stuck == null && !Settings.of(context, record).deviceCalendar) {
                 DeviceCalendarNotices.clear(context, record)
                 DeviceCalendarAccounts.remove(context, record.id)
             }

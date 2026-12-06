@@ -507,6 +507,14 @@ const REFUSED_FOR_GOOD: [&str; 12] = [
 ];
 
 /// A SetError object. The text is the server's own words, for the user to read.
+const REFUSED_PREFIX: &str = "the server refused it: ";
+
+/// Whether the error is the server refusing one object of a `/set` for good (a SetError of a kind in
+/// [`REFUSED_FOR_GOOD`]), and not a method-level error or one made on this side.
+pub(in crate::jmap) fn refused_for_good(e: &Error) -> bool {
+    matches!(e, Error::Invalid { msg } if msg.starts_with(REFUSED_PREFIX))
+}
+
 pub(super) fn set_error(e: &Value) -> Error {
     let kind = e["type"].as_str().unwrap_or("unknown");
     let detail = e["description"].as_str().filter(|d| !d.is_empty()).unwrap_or(kind);
@@ -515,7 +523,7 @@ pub(super) fn set_error(e: &Value) -> Error {
         return Error::invalid("the server holds a message for seven days at most: choose an earlier time");
     }
     if REFUSED_FOR_GOOD.contains(&kind) {
-        Error::invalid(format!("the server refused it: {detail}"))
+        Error::invalid(format!("{REFUSED_PREFIX}{detail}"))
     } else {
         Error::temporary(format!("the server could not do it now: {detail}"))
     }

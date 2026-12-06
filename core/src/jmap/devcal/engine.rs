@@ -22,7 +22,7 @@ use super::{
     CalendarProvider, DeviceCalendar, DeviceEvent, DeviceSyncOutcome, DeviceSyncReport, ProviderError,
 };
 use crate::{
-    jmap::{clock::zone, jscal, Connection},
+    jmap::{clock::zone, jscal, send, Connection},
     Error, Result,
 };
 
@@ -32,6 +32,8 @@ const GUARD_SHARE: usize = 5;
 /// A server that answers with no events while the phone holds more than this many is not believed.
 const EMPTY_GUARD: usize = 10;
 const PAGE: usize = 256;
+/// The sync id of a new event the server refused for good: `~refused/<uid>`. Like a pending one, it names no event.
+const REFUSED: &str = "~refused/";
 
 pub struct Options<'a> {
     /// The app account id: the prefix of every sync id.
@@ -74,6 +76,8 @@ struct Rows {
     groups: BTreeMap<String, Group>,
     pending: Vec<DeviceEvent>,
     fresh: Vec<DeviceEvent>,
+    /// New events the server refused, kept on the phone and not sent again.
+    refused: u32,
 }
 
 fn p<T>(r: std::result::Result<T, ProviderError>) -> Result<T> {
@@ -116,6 +120,8 @@ struct Run<'a> {
     report: DeviceSyncReport,
     /// A guard stopped the deletions of this run: nothing is removed from the phone, the phone's changes still go up.
     hold: bool,
+    /// The server said it has no events: nothing new goes up either, so that one upload cannot end the guard.
+    hold_new: bool,
 }
 
 pub async fn run(conn: &Connection, provider: &dyn CalendarProvider, opts: &Options<'_>) -> Result<DeviceSyncReport> {
@@ -139,7 +145,7 @@ pub async fn run(conn: &Connection, provider: &dyn CalendarProvider, opts: &Opti
         refused: 0,
         waiting: 0,
     };
-    let mut me = Run { conn, provider, owner: opts.owner, device, cals, wanted, report, hold: false };
+    let mut me = Run { conn, provider, owner: opts.owner, device, cals, wanted, report, hold: false, hold_new: false };
     if me.cals.is_empty() {
         // A server that says the account has no calendar at all is not believed while the phone holds any:
         // mirroring that would remove every calendar, and the phone's unsent changes with them.
@@ -192,6 +198,7 @@ pub async fn run(conn: &Connection, provider: &dyn CalendarProvider, opts: &Opti
         me.report.outcome = DeviceSyncOutcome::StoppedServerEmpty;
         me.report.held_back = u32::try_from(in_wanted).unwrap_or(u32::MAX);
         me.hold = true;
+        me.hold_new = true;
     } else if me.too_many(guarded.len(), rows.groups.len()) {
         me.report.outcome = DeviceSyncOutcome::StoppedTooManyDeletions;
         me.report.held_back = u32::try_from(guarded.len()).unwrap_or(u32::MAX);
@@ -199,8 +206,10 @@ pub async fn run(conn: &Connection, provider: &dyn CalendarProvider, opts: &Opti
     }
     for id in guarded.into_iter().chain(exempt) {
         let group = &rows.groups[id];
-        // Held back; or changed on the phone in a calendar no longer mirrored: the upload sends that first.
-        if me.hold || (group.touched() && !me.in_wanted(group)) {
+        // Held back (the guard covers the mirrored calendars only); or changed on the phone in a calendar no longer
+        // mirrored: the upload sends that first.
+        let in_wanted = me.in_wanted(group);
+        if (me.hold && in_wanted) || (group.touched() && !in_wanted) {
             continue;
         }
         for row in group.rows() {
@@ -227,11 +236,12 @@ pub async fn run(conn: &Connection, provider: &dyn CalendarProvider, opts: &Opti
 
     me.upload().await?;
     me.report.waiting = me.waiting()?;
+    // Calendars the user switched off go even while a guard holds the server's deletions back.
+    me.drop_unwanted_calendars()?;
     if me.report.outcome != DeviceSyncOutcome::Done {
         // The state stays where it was, so the deletions held back are looked at again next time.
         return Ok(me.report);
     }
-    me.drop_unwanted_calendars()?;
     let state = State {
         owner: opts.owner.to_string(),
         events: loaded.new_state,
@@ -345,10 +355,18 @@ impl Run<'_> {
     }
 
     fn rows(&self) -> Result<Rows> {
-        let mut out = Rows { groups: BTreeMap::new(), pending: Vec::new(), fresh: Vec::new() };
+        let mut out = Rows { groups: BTreeMap::new(), pending: Vec::new(), fresh: Vec::new(), refused: 0 };
         for row in p(self.provider.list_events())? {
             match row.sync_id.as_deref() {
                 Some(sync) if sync.starts_with(PENDING) => out.pending.push(row),
+                // Refused by the server: left alone until the user changes it again, then sent as new.
+                Some(sync) if sync.starts_with(REFUSED) => {
+                    if row.dirty || row.deleted {
+                        out.pending.push(row);
+                    } else {
+                        out.refused += 1;
+                    }
+                }
                 Some(sync) => {
                     let Some((id, key)) = map::parse_sync_id(self.owner, sync) else { continue };
                     let group = out.groups.entry(id.to_string()).or_default();
@@ -432,7 +450,16 @@ impl Run<'_> {
                     for unit in &kept {
                         map::copy_unit(&mut master, row, *unit);
                     }
-                    if row.calendar_sync_id != cal_sync && self.may_move(event, &row.calendar_sync_id).is_some() {
+                    // Only when the server did not move it meanwhile: a move on the server wins.
+                    let server_kept = row
+                        .shadow
+                        .as_deref()
+                        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                        .is_some_and(|old| jscal::calendar_ids(&old) == jscal::calendar_ids(event));
+                    if server_kept
+                        && row.calendar_sync_id != cal_sync
+                        && self.may_move(event, &row.calendar_sync_id).is_some()
+                    {
                         // Moved on the phone: it stays where the user put it and goes up as a move.
                         master.calendar_sync_id = row.calendar_sync_id.clone();
                         moved = true;
@@ -489,6 +516,7 @@ impl Run<'_> {
     /// What the phone changed: deletions, edits and new events go to the server; edits the server cannot take are put back.
     async fn upload(&mut self) -> Result<()> {
         let rows = self.rows()?;
+        self.report.refused += rows.refused;
         // Rows with no sync id that were deleted before they were ever sent: nothing to tell the server.
         for row in rows.fresh.iter().chain(rows.pending.iter()).filter(|r| r.deleted) {
             if let Some(id) = row.row_id {
@@ -543,7 +571,7 @@ impl Run<'_> {
             for (id, group, sheet) in destroys {
                 match self.conn.devcal_destroy(&id).await {
                     Ok(()) => {}
-                    Err(Error::Invalid { .. }) => {
+                    Err(e) if send::refused_for_good(&e) => {
                         // Refused for good (no right to delete it, say): it comes back, and the run goes on.
                         self.report.refused += 1;
                         self.revert(&group, sheet.as_ref())?;
@@ -572,21 +600,18 @@ impl Run<'_> {
     /// deleted rows return and the occurrences the phone made go. The caller counts it.
     fn revert(&mut self, group: &Group, sheet: Option<&Value>) -> Result<()> {
         let Some(master) = &group.master else { return Ok(()) };
-        let calendar = self.cal_id(&master.calendar_sync_id).map(str::to_string);
-        let present = calendar.as_ref().is_some_and(|c| self.cals.iter().any(|k| k.id == *c));
-        match (sheet, present) {
-            (Some(sheet), true) => {
+        // Back where the server has it (the phone may have moved it); in no mirrored calendar, the rows go.
+        match sheet.and_then(|s| self.target(s).map(|cal| (s, cal))) {
+            Some((sheet, cal)) => {
                 let clean = Group {
                     master: Some(DeviceEvent { dirty: false, deleted: false, ..master.clone() }),
                     exceptions: group.exceptions.clone(),
                 };
-                // Back where the server has it (the phone may have moved it).
-                let cal = self.target(sheet).unwrap_or_else(|| master.calendar_sync_id.clone());
                 let before = self.report.reverted;
                 self.write_event(sheet, &cal, Some(&clean), true)?;
                 self.report.reverted = before;
             }
-            _ => {
+            None => {
                 for row in group.rows() {
                     if let Some(id) = row.row_id {
                         p(self.provider.purge_event(id))?;
@@ -609,6 +634,7 @@ impl Run<'_> {
             sheet.clone().and_then(|s| map::map_event(&s, owner, &cal_sync, device)).map(|m| Proj::of(&m.rows[0]));
         let base = row.baseline.as_deref().and_then(Proj::parse);
         let (lost, sent) = (Cell::new(0u32), Cell::new(false));
+        let me = &*self;
         let found = self
             .conn
             .devcal_update(id, |fresh| {
@@ -645,11 +671,11 @@ impl Run<'_> {
                 }
                 lost.set(lost_now);
                 let mut patch = if changed { jscal::update_patch(fresh, &input)? } else { serde_json::json!({}) };
-                if let (Some(to), Some(fields)) = (&move_to, patch.as_object_mut()) {
+                // The move, judged again on the event as read now (the server may have moved it: then it wins).
+                let to = move_to.as_ref().and_then(|_| me.may_move(fresh, &cal_sync));
+                if let (Some(to), Some(fields)) = (&to, patch.as_object_mut()) {
                     // Only the calendar: nothing else of the event is touched by a move.
-                    if !jscal::calendar_ids(fresh).contains(&to.as_str()) {
-                        fields.insert("calendarIds".into(), serde_json::json!({ to.as_str(): true }));
-                    }
+                    fields.insert("calendarIds".into(), serde_json::json!({ to.as_str(): true }));
                 }
                 sent.set(patch.as_object().is_some_and(|f| !f.is_empty()));
                 Ok(patch)
@@ -657,7 +683,7 @@ impl Run<'_> {
             .await;
         let found = match found {
             Ok(found) => found,
-            Err(Error::Invalid { .. }) => {
+            Err(e) if send::refused_for_good(&e) => {
                 // Refused for good: the server's copy comes back, and the run goes on.
                 self.report.refused += 1;
                 return self.revert(&group, sheet.as_ref());
@@ -735,6 +761,9 @@ impl Run<'_> {
             self.report.reverted += 1;
             return Ok(());
         }
+        if self.hold_new {
+            return Ok(());
+        }
         let Some(input) = map::input_of_new(row, &calendar, self.device) else {
             self.report.not_sent += 1;
             return Ok(());
@@ -752,9 +781,13 @@ impl Run<'_> {
         object["uid"] = serde_json::json!(uid);
         let id = match self.conn.devcal_create(object).await {
             Ok(id) => id,
-            Err(Error::Invalid { .. }) => {
-                // Refused for good: the row stays on the phone, claimed, and is counted; the run goes on.
+            Err(e) if send::refused_for_good(&e) => {
+                // Refused for good: the row stays on the phone, marked so that it is not sent again until the user
+                // changes it, and counted on every run; the run goes on.
                 self.report.refused += 1;
+                if let Some(row_id) = claimed.row_id {
+                    p(self.provider.set_sync_data(row_id, Some(format!("{REFUSED}{uid}")), None, None, false))?;
+                }
                 return Ok(());
             }
             Err(e) => return Err(e),

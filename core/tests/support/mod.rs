@@ -521,6 +521,11 @@ impl MockServer {
         self.shared.calendar.lock().unwrap().refuse.insert(id_or_title.to_string());
     }
 
+    /// `CalendarEvent/set` fails as a whole, method-level `forbidden` (`false` ends it).
+    pub fn fail_calendar_sets(&self, fails: bool) {
+        self.shared.calendar.lock().unwrap().set_fails = fails;
+    }
+
     /// `Calendar/get` answers with an empty list (`false` puts the calendars back).
     pub fn hide_calendars(&self, hidden: bool) {
         self.shared.calendar.lock().unwrap().no_calendars = hidden;

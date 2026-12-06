@@ -279,7 +279,7 @@ private fun blockReason(run: DeviceRun): String = stringResource(
         DeviceRun.Kind.SignIn -> R.string.devcal_block_signin
         DeviceRun.Kind.Denied -> R.string.devcal_block_denied
         DeviceRun.Kind.StoppedDeletions, DeviceRun.Kind.StoppedEmpty -> R.string.devcal_block_stopped
-        DeviceRun.Kind.Ok -> R.string.devcal_block_refused
+        DeviceRun.Kind.Ok -> if (run.numbers.getOrElse(4) { 0 } > 0) R.string.devcal_block_not_sent else R.string.devcal_block_refused
         DeviceRun.Kind.Other -> R.string.devcal_block_other
     },
 )

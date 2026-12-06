@@ -50,6 +50,8 @@ pub struct Calendar {
     pub refuse: BTreeSet<String>,
     /// `Calendar/get` answers with no calendars at all.
     pub no_calendars: bool,
+    /// `CalendarEvent/set` fails as a method (`forbidden`), for every object.
+    pub set_fails: bool,
     /// The server's records of what others did: `CalendarEventNotification` (`event`) and
     /// `ShareNotification` (`share`), by id, as the server holds them until they are destroyed.
     pub event_notices: BTreeMap<String, Value>,
@@ -72,6 +74,7 @@ impl Default for Calendar {
             forget_history: false,
             refuse: BTreeSet::new(),
             no_calendars: false,
+            set_fails: false,
             event_notices: BTreeMap::new(),
             share_notices: BTreeMap::new(),
         };
@@ -359,6 +362,9 @@ impl Calendar {
     }
 
     fn set(&mut self, args: &Value) -> Result<Value, MethodError> {
+        if self.set_fails {
+            return Err(MethodError { kind: "forbidden", description: "not allowed".into() });
+        }
         if args["ifInState"].as_str().is_some_and(|state| state != self.state()) {
             return Err(MethodError { kind: "stateMismatch", description: "the state has changed".into() });
         }

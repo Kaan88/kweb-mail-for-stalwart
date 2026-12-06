@@ -561,9 +561,12 @@ fn a_server_that_answers_with_nothing_is_not_believed() {
         rig.server.remove_event(id);
     }
     rig.server.forget_calendar_history();
+    rig.fake.add("cal1", "Dentist", 1_795_165_200_000);
     let report = rig.sync();
     assert_eq!(report.outcome, DeviceSyncOutcome::StoppedServerEmpty);
-    assert_eq!(rig.fake.rows().len(), 12);
+    assert_eq!(rig.fake.rows().len(), 13);
+    assert!(rig.server.events().is_empty(), "nothing new goes up while the guard holds");
+    assert_eq!(report.waiting, 1);
 }
 
 // ---- review fixes (2026-12-06) -----------------------------------------------------------------------
@@ -653,13 +656,37 @@ fn a_change_the_server_refuses_for_good_does_not_stop_the_others() {
 
     let report = rig.sync();
     assert_eq!(report.outcome, DeviceSyncOutcome::Done);
-    assert_eq!((report.refused, report.uploaded, report.waiting), (3, 1, 1));
+    assert_eq!((report.refused, report.uploaded, report.waiting), (3, 1, 0));
     assert_eq!(rig.server.event(&fine).unwrap()["title"], "C2");
     let a = rig.fake.row(&sid(&refused_edit));
     assert_eq!((a.title.as_str(), a.dirty), ("A", false), "put back");
     let b = rig.fake.row(&sid(&refused_delete));
     assert!(!b.deleted && !b.dirty, "back");
     assert!(rig.fake.titles().contains(&"Not allowed".to_string()), "a new event is kept");
+    // It is not sent again, and still counted.
+    let events = rig.server.events().len();
+    let report = rig.sync();
+    assert_eq!((report.refused, report.created, report.waiting), (1, 0, 0));
+    assert_eq!(rig.server.events().len(), events);
+    assert!(rig.fake.titles().contains(&"Not allowed".to_string()));
+}
+
+#[test]
+fn a_method_level_refusal_ends_the_run_and_keeps_the_phones_changes() {
+    let rig = Rig::new();
+    let (edited, deleted) = (rig.server.add_event(plain("A")), rig.server.add_event(plain("B")));
+    rig.sync();
+    rig.fake.edit(&sid(&edited), |r| r.title = "A2".into());
+    rig.fake.delete(&sid(&deleted));
+    rig.server.fail_calendar_sets(true);
+    let provider: Arc<dyn CalendarProvider> = rig.fake.clone();
+    assert!(rig.core.device_calendar_sync(provider, OWNER.into(), ZONE.into()).is_err());
+    let a = rig.fake.row(&sid(&edited));
+    assert_eq!((a.title.as_str(), a.dirty), ("A2", true), "kept, not put back");
+    assert!(rig.fake.row(&sid(&deleted)).deleted);
+    rig.server.fail_calendar_sets(false);
+    let report = rig.sync();
+    assert_eq!((report.uploaded, report.destroyed, report.refused), (1, 1, 0));
 }
 
 #[test]
