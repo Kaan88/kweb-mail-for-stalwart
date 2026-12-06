@@ -218,11 +218,18 @@ class QuoteFoldingTest {
         assertTrue(QuoteFolding.foldHtml(html, label, foldAll = true).contains("<details"))
     }
 
+    @Test fun anOutlookReplyToAForwardIsStillFolded() {
+        val subject = "RE: FW: contract"
+        assertFalse(QuoteFolding.isForwardSubject(subject))
+        val out = QuoteFolding.foldHtml(outlookWeb, label, foldAll = true, forward = QuoteFolding.isForwardSubject(subject))
+        assertTrue(out.contains("<details"))
+    }
+
     @Test fun forwardSubjectsAreRecognised() {
-        for (s in listOf("FW: contract", "Fwd: contract", "fw:x", "WG: Vertrag", "Re: FW: x", "İLT: x", "ilt: x", "TR: x")) {
+        for (s in listOf("FW: contract", "Fwd: contract", "fw:x", "WG: Vertrag", "[EXT] FW: x", "İLT: x", "ilt: x", "TR: x", "I: x")) {
             assertTrue(s, QuoteFolding.isForwardSubject(s))
         }
-        for (s in listOf("Re: contract", "Forward plans", "Software: new", "Contract FW")) assertFalse(s, QuoteFolding.isForwardSubject(s))
+        for (s in listOf("", "Re: contract", "RE: FW: x", "RIF: x", "VS: x", "Forward plans", "Software: new", "Contract FW")) assertFalse(s, QuoteFolding.isForwardSubject(s))
     }
 
     @Test fun outlooksPlainTextForwardIsNotCutOut() {

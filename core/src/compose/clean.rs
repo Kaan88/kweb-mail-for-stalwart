@@ -211,13 +211,24 @@ fn without_trackers(html: &str) -> Cow<'_, str> {
             let attrs = attributes(tag);
             let style = attrs.iter().find(|(n, _)| n == "style").map(|(_, v)| v.as_str()).unwrap_or("");
             if attrs.iter().any(|(n, _)| n == "hidden") || hides(style) {
-                hidden.push(name);
+                // Only elements that need a closing tag are followed: `p`, `li`, `td` and the like are closed
+                // implicitly, and one that never sees its end tag would leave every later picture "hidden".
+                if matches!(
+                    name.as_str(),
+                    "div" | "span" | "table" | "a" | "font" | "center" | "blockquote" | "section" | "ul" | "ol"
+                ) {
+                    hidden.push(name);
+                }
                 if style.to_ascii_lowercase().contains("url(") {
                     let kept: Vec<&str> =
                         style.split(';').filter(|d| !d.to_ascii_lowercase().contains("url(")).collect();
-                    out.push_str(&html[copied..at]);
-                    out.push_str(&tag.replacen(style, &kept.join(";"), 1));
-                    copied = end;
+                    if let Some(from) = style_value_at(tag, style) {
+                        out.push_str(&html[copied..at]);
+                        out.push_str(&tag[..from]);
+                        out.push_str(&kept.join(";"));
+                        out.push_str(&tag[from + style.len()..]);
+                        copied = end;
+                    }
                 }
             }
         }
@@ -269,22 +280,57 @@ fn is_remote(tag: &str) -> bool {
 /// apostrophe in an unquoted value or a quote in a name is not one. A `<` outside a quote ends the
 /// tag where it stands: it was not a tag, or the tag was broken off.
 fn tag_end(bytes: &[u8], at: usize) -> Option<usize> {
+    #[derive(PartialEq)]
+    enum Value {
+        None,
+        Expected,
+        Bare,
+    }
     let mut quote: Option<u8> = None;
-    let mut after_equals = false;
+    let mut value = Value::None;
     for (i, &b) in bytes.iter().enumerate().skip(at + 1) {
-        match (quote, b) {
-            (Some(q), _) if b == q => quote = None,
-            (Some(_), _) => {}
-            (None, b'"' | b'\'') if after_equals => {
-                quote = Some(b);
-                after_equals = false;
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
             }
-            (None, b'>') => return Some(i + 1),
-            (None, b'<') => return Some(i),
-            (None, b'=') => after_equals = true,
-            (None, _) if b.is_ascii_whitespace() => {}
-            _ => after_equals = false,
+            continue;
         }
+        match b {
+            b'>' => return Some(i + 1),
+            b'<' => return Some(i),
+            _ if b.is_ascii_whitespace() => {
+                if value == Value::Bare {
+                    value = Value::None;
+                }
+            }
+            b'"' | b'\'' if value == Value::Expected => {
+                quote = Some(b);
+                value = Value::None;
+            }
+            // Inside an unquoted value nothing opens a quote or another value.
+            _ if value == Value::Bare => {}
+            b'=' => value = Value::Expected,
+            _ => value = if value == Value::Expected { Value::Bare } else { Value::None },
+        }
+    }
+    None
+}
+
+/// Where the value of the `style` attribute (`value`, as [`attributes`] read it) starts in `tag`.
+fn style_value_at(tag: &str, value: &str) -> Option<usize> {
+    let lower = tag.to_ascii_lowercase();
+    for (at, _) in lower.match_indices("style") {
+        let before = lower[..at].bytes().next_back()?;
+        if !(before.is_ascii_whitespace() || before == b'"' || before == b'\'' || before == b'/') {
+            continue;
+        }
+        let Some(after) = lower[at + 5..].trim_start().strip_prefix('=') else { continue };
+        let rest = after.trim_start();
+        let mut start = tag.len() - rest.len();
+        if rest.starts_with(['"', '\'']) {
+            start += 1;
+        }
+        return tag.get(start..start + value.len()).filter(|v| *v == value).map(|_| start);
     }
     None
 }
@@ -790,6 +836,33 @@ mod tests {
         // A quote right after `=` still holds a `>`.
         let cleaned = clean("<img src=\"https://t.example/o.gif\" alt='a>b' width=1><p>text after</p>", &[]);
         assert!(!cleaned.contains("t.example") && cleaned.contains("text after"), "{cleaned}");
+    }
+
+    #[test]
+    fn an_equals_sign_or_apostrophe_inside_an_unquoted_value_opens_nothing() {
+        let cleaned = clean("<img src=http://t.example/o.gif?u='x width=1><p>Don't worry</p>", &[]);
+        assert!(!cleaned.contains("t.example") && cleaned.contains("Don"), "{cleaned}");
+    }
+
+    #[test]
+    fn an_implicitly_closed_hidden_paragraph_does_not_hide_later_pictures() {
+        let cleaned = clean("<p style=\"display:none\">pre<p>Hello</p><img src=\"https://x.example/photo.jpg\">", &[]);
+        assert!(cleaned.contains("x.example") && cleaned.contains("Hello"), "{cleaned}");
+        let cleaned = clean(
+            "<table><tr><td style=\"display:none\">a<tr><td>b</td></tr></table><img src=\"https://x.example/p.jpg\">",
+            &[],
+        );
+        assert!(cleaned.contains("x.example"), "{cleaned}");
+    }
+
+    #[test]
+    fn the_style_rewrite_hits_the_style_attribute_only() {
+        let cleaned = clean(
+            "<div title=\"display:none;background:url(a)\" style=\"display:none;background:url(https://t.example/b.gif)\">x</div>",
+            &[],
+        );
+        assert!(!cleaned.contains("t.example"), "{cleaned}");
+        assert!(cleaned.contains("title=\"display:none;background:url(a)\""), "{cleaned}");
     }
 
     #[test]

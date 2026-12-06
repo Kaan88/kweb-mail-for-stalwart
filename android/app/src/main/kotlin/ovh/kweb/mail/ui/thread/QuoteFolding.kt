@@ -21,8 +21,8 @@ object QuoteFolding {
 
     fun foldAll(messageCount: Int): Boolean = messageCount >= LONG_CONVERSATION
 
-    // A subject that starts with a forward prefix (FW, Fwd, WG, ILT, and the same with "[...]" or repeated).
-    private val forwardSubject = Regex("^\\s*(?:(?:re|aw|sv)\\s*:\\s*)*(?:fwd?|wg|tr|rv|rif|enc|ilt|vs|vl|doorst)\\s*:", RegexOption.IGNORE_CASE)
+    // A subject that starts with a forward prefix (FW, Fwd, WG, ILT), after any "[EXT]" tags; only the first prefix counts, so "Re: FW: x" is a reply.
+    private val forwardSubject = Regex("^\\s*(?:\\[[^\\]]*\\]\\s*)*(?:fwd?|wg|tr|rv|i|enc|ilt|vl|doorst)\\s*:", RegexOption.IGNORE_CASE)
 
     /** True when [subject] says the message is a forward, so the history Outlook writes under it is what the mail is about. */
     fun isForwardSubject(subject: String): Boolean = forwardSubject.containsMatchIn(subject.replace('İ', 'i').replace('ı', 'i').replace("i̇", "i"))
