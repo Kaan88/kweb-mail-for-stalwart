@@ -11,6 +11,8 @@
 //! PIN change, no reset); a test-only key import lives in the tests.
 
 pub mod pgp;
+/// The simulator over TCP: only for the CLI's developer tools (feature `dev-card`) and the tests.
+#[cfg(any(test, feature = "dev-card"))]
 pub mod tcp;
 
 use zeroize::Zeroizing;
@@ -29,6 +31,8 @@ pub enum CardFail {
     WrongPin { left: Option<u8> },
     /// The PIN is blocked (no tries left).
     Blocked,
+    /// One try is left and the user has not confirmed using it: no VERIFY was sent.
+    LastTry,
     /// The card holds no key for this, or a different one than the keyring says.
     NotThisCard,
     /// A kind of key the app cannot use with a card.
@@ -52,6 +56,7 @@ impl CardFail {
             CardFail::Blocked => {
                 "The PIN of this security key is blocked. Unblock it with its admin PIN on a computer.".into()
             }
+            CardFail::LastTry => "Only one PIN try is left. If it is wrong, the security key locks.".into(),
             CardFail::NotThisCard => "This security key does not hold the key this message needs.".into(),
             CardFail::Unsupported(why) => format!("This security key cannot be used here: {why}."),
             CardFail::Status(sw) => format!("The security key refused (status {sw:04X})."),
@@ -136,8 +141,15 @@ pub fn exchange(t: &dyn Transport, cmd: &Command) -> Result<(Zeroizing<Vec<u8>>,
     }
     let mut data = Zeroizing::new(Vec::new());
     for _ in 0..64 {
+        // A short APDU's answer is at most 256 data bytes and the status word.
+        if resp.len() > MAX_PIECE {
+            return Err(CardFail::Bad);
+        }
         let (piece, sw) = split_sw(&resp)?;
         data.extend_from_slice(piece);
+        if data.len() > MAX_ANSWER {
+            return Err(CardFail::Bad);
+        }
         match sw >> 8 {
             0x61 => {
                 let le = (sw & 0xFF) as u8;
@@ -156,14 +168,27 @@ pub fn exchange(t: &dyn Transport, cmd: &Command) -> Result<(Zeroizing<Vec<u8>>,
     Err(CardFail::Bad)
 }
 
+/// The most one answer APDU may be (256 data bytes and the status word).
+const MAX_PIECE: usize = 258;
+/// The most a whole answer may be after GET RESPONSE.
+const MAX_ANSWER: usize = 8192;
+
 fn ok(t: &dyn Transport, cmd: &Command) -> Result<Zeroizing<Vec<u8>>, CardFail> {
     let (data, sw) = exchange(t, cmd)?;
     match sw {
         0x9000 => Ok(data),
-        0x6983 => Err(CardFail::Blocked),
+        0x6A88 | 0x6A82 => Err(CardFail::NotThisCard),
+        sw => Err(CardFail::Status(sw)),
+    }
+}
+
+/// What a VERIFY answer means. Only here do 63Cx and 6982 speak about the PIN.
+fn verify_status(sw: u16) -> Result<(), CardFail> {
+    match sw {
+        0x9000 => Ok(()),
+        0x63C0 | 0x6983 => Err(CardFail::Blocked),
         sw if sw & 0xFFF0 == 0x63C0 => Err(CardFail::WrongPin { left: Some((sw & 0x0F) as u8) }),
         0x6982 => Err(CardFail::WrongPin { left: None }),
-        0x6A88 | 0x6A82 => Err(CardFail::NotThisCard),
         sw => Err(CardFail::Status(sw)),
     }
 }
@@ -230,14 +255,21 @@ pub fn tlvs(mut data: &[u8]) -> Vec<Tlv<'_>> {
     out
 }
 
-/// The first TLV with `tag`, looked for at every depth.
+/// The first TLV with `tag`, looked for down to a depth of 8.
 pub fn find(data: &[u8], tag: u32) -> Option<&[u8]> {
+    find_at(data, tag, 0)
+}
+
+fn find_at(data: &[u8], tag: u32, depth: usize) -> Option<&[u8]> {
+    if depth > 8 {
+        return None;
+    }
     for tlv in tlvs(data) {
         if tlv.tag == tag {
             return Some(tlv.value);
         }
         if tlv.constructed() {
-            if let Some(v) = find(tlv.value, tag) {
+            if let Some(v) = find_at(tlv.value, tag, depth + 1) {
                 return Some(v);
             }
         }
@@ -291,6 +323,72 @@ pub struct CardInfo {
     /// Algorithm attributes of the two slots (C1, C2).
     pub sign_algo: Vec<u8>,
     pub decrypt_algo: Vec<u8>,
+    /// Tries left for PW1 (from the PW status bytes, DO C4), when the card says.
+    pub pin_tries: Option<u8>,
+    /// How the card wants the PIN derived (KDF-DO F9), if it does.
+    pub kdf: Kdf,
+}
+
+/// The card's KDF-DO (OpenPGP card 3.4, 4.3.2): the PIN is sent as a hash of itself.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Kdf {
+    /// The PIN is sent as it is.
+    None,
+    /// Iterated and salted S2K (RFC 4880 3.7.1.3) with this hash, byte count and PW1 salt.
+    Iterated { sha512: bool, count: u32, salt: Vec<u8> },
+    /// A KDF this app does not do: the PIN is not sent.
+    Unknown,
+}
+
+/// Reads the KDF-DO; a card without one (or one switched off) sends the PIN as it is.
+pub fn parse_kdf(data: &[u8]) -> Kdf {
+    let Some(alg) = find(data, 0x81) else { return Kdf::None };
+    match alg {
+        [0x00] => Kdf::None,
+        [0x03] => {
+            let sha512 = match find(data, 0x82) {
+                Some([0x08]) => false,
+                Some([0x0A]) => true,
+                _ => return Kdf::Unknown,
+            };
+            let count = match find(data, 0x83) {
+                Some(c) if c.len() == 4 => u32::from_be_bytes([c[0], c[1], c[2], c[3]]),
+                _ => return Kdf::Unknown,
+            };
+            match find(data, 0x84) {
+                Some(salt) if (1..=64).contains(&salt.len()) && count > 0 && count <= 1 << 26 => {
+                    Kdf::Iterated { sha512, count, salt: salt.to_vec() }
+                }
+                _ => Kdf::Unknown,
+            }
+        }
+        _ => Kdf::Unknown,
+    }
+}
+
+/// The bytes VERIFY carries for `pin` under `kdf`.
+pub fn pin_bytes(kdf: &Kdf, pin: &str) -> Result<Zeroizing<Vec<u8>>, CardFail> {
+    use sha2::Digest;
+    match kdf {
+        Kdf::None => Ok(Zeroizing::new(pin.as_bytes().to_vec())),
+        Kdf::Unknown => Err(CardFail::Unsupported("a PIN derivation this app does not know".into())),
+        Kdf::Iterated { sha512, count, salt } => {
+            let mut unit = Zeroizing::new(salt.clone());
+            unit.extend_from_slice(pin.as_bytes());
+            // At least one whole salt-and-PIN, as RFC 4880 says.
+            let total = (*count as usize).max(unit.len());
+            let feed = |mut h: Box<dyn sha2::digest::DynDigest>| {
+                let mut left = total;
+                while left > 0 {
+                    let n = left.min(unit.len());
+                    h.update(&unit[..n]);
+                    left -= n;
+                }
+                Zeroizing::new(h.finalize().to_vec())
+            };
+            Ok(if *sha512 { feed(Box::new(sha2::Sha512::new())) } else { feed(Box::new(sha2::Sha256::new())) })
+        }
+    }
 }
 
 fn fpr(bytes: Option<&[u8]>) -> Option<[u8; 20]> {
@@ -315,6 +413,12 @@ pub fn read_info(t: &dyn Transport) -> Result<CardInfo, CardFail> {
         return Err(CardFail::NotOpenPgp);
     }
     let fprs = find(&data, 0xC5).unwrap_or(&[]);
+    let pin_tries = find(&data, 0xC4).and_then(|c| c.get(4)).copied();
+    // The KDF-DO is read on its own; a card without it answers with an error.
+    let kdf = match exchange(t, &Command::new(0xCA, 0x00, 0xF9, &[], true))? {
+        (d, 0x9000) => parse_kdf(&d),
+        _ => Kdf::None,
+    };
     let ident = format!("{:02X}{:02X}:{:02X}{:02X}{:02X}{:02X}", aid[8], aid[9], aid[10], aid[11], aid[12], aid[13]);
     Ok(CardInfo {
         ident,
@@ -322,6 +426,8 @@ pub fn read_info(t: &dyn Transport) -> Result<CardInfo, CardFail> {
         decrypt_fpr: fpr(fprs.get(20..40)),
         sign_algo: find(&data, 0xC1).unwrap_or(&[]).to_vec(),
         decrypt_algo: find(&data, 0xC2).unwrap_or(&[]).to_vec(),
+        pin_tries,
+        kdf,
         aid,
     })
 }
@@ -346,7 +452,7 @@ pub fn public_key(t: &dyn Transport, slot: Slot) -> Result<CardPublic, CardFail>
 }
 
 /// VERIFY with PW1: `0x81` for signing, `0x82` for decrypting.
-pub fn verify_pin(t: &dyn Transport, slot: Slot, pin: &str) -> Result<(), CardFail> {
+pub fn verify_pin(t: &dyn Transport, slot: Slot, pin: &str, kdf: &Kdf) -> Result<(), CardFail> {
     let p2 = match slot {
         Slot::Sign => 0x81,
         Slot::Decrypt => 0x82,
@@ -354,7 +460,9 @@ pub fn verify_pin(t: &dyn Transport, slot: Slot, pin: &str) -> Result<(), CardFa
     if pin.len() < 6 || pin.len() > 127 {
         return Err(CardFail::WrongPin { left: None });
     }
-    ok(t, &Command::new(0x20, 0x00, p2, pin.as_bytes(), false)).map(|_| ())
+    let bytes = pin_bytes(kdf, pin)?;
+    let (_, sw) = exchange(t, &Command::new(0x20, 0x00, p2, &bytes, false))?;
+    verify_status(sw)
 }
 
 /// PSO:DECIPHER with the data the specification asks for (see `pgp.rs`).
@@ -372,20 +480,49 @@ pub struct Session<'a> {
     pub transport: &'a dyn Transport,
     pub pin: Zeroizing<String>,
     pub info: CardInfo,
+    /// The user agreed to use the last PIN try.
+    pub last_try_ok: bool,
     verified: std::cell::Cell<[bool; 2]>,
+    /// One wrong PIN ends the session: the same PIN is never sent twice.
+    spent: std::cell::Cell<bool>,
 }
 
 impl<'a> Session<'a> {
-    pub fn open(transport: &'a dyn Transport, pin: Zeroizing<String>) -> Result<Session<'a>, CardFail> {
+    pub fn open(
+        transport: &'a dyn Transport,
+        pin: Zeroizing<String>,
+        last_try_ok: bool,
+    ) -> Result<Session<'a>, CardFail> {
         let info = read_info(transport)?;
-        Ok(Session { transport, pin, info, verified: std::cell::Cell::new([false; 2]) })
+        if info.kdf == Kdf::Unknown {
+            return Err(CardFail::Unsupported("a PIN derivation this app does not know".into()));
+        }
+        Ok(Session {
+            transport,
+            pin,
+            info,
+            last_try_ok,
+            verified: std::cell::Cell::new([false; 2]),
+            spent: std::cell::Cell::new(false),
+        })
     }
 
     fn ensure_pin(&self, slot: Slot) -> Result<(), CardFail> {
         let i = usize::from(slot == Slot::Decrypt);
         let mut done = self.verified.get();
         if !done[i] {
-            verify_pin(self.transport, slot, &self.pin)?;
+            if self.spent.get() {
+                return Err(CardFail::WrongPin { left: None });
+            }
+            match self.info.pin_tries {
+                Some(0) => return Err(CardFail::Blocked),
+                Some(1) if !self.last_try_ok => return Err(CardFail::LastTry),
+                _ => {}
+            }
+            if let Err(e) = verify_pin(self.transport, slot, &self.pin, &self.info.kdf) {
+                self.spent.set(true);
+                return Err(e);
+            }
             done[i] = true;
             self.verified.set(done);
         }

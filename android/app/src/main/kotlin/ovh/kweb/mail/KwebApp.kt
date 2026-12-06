@@ -23,6 +23,22 @@ class KwebApp : Application() {
         AppVisibility.register(this)
         Tls.init(this)
         Channels.ensure(this)
+        // The S/MIME anchors follow the phone's certificate store when the user adds or removes an authority.
+        androidx.core.content.ContextCompat.registerReceiver(
+            this,
+            object : android.content.BroadcastReceiver() {
+                override fun onReceive(context: android.content.Context, intent: android.content.Intent) {
+                    thread(name = "kweb-anchors") {
+                        ovh.kweb.mail.card.TrustAnchors.apply(this@KwebApp, UiPrefs(this@KwebApp).smimeAnchors)
+                    }
+                }
+            },
+            android.content.IntentFilter().apply {
+                addAction(android.security.KeyChain.ACTION_TRUST_STORE_CHANGED)
+                addAction(android.security.KeyChain.ACTION_KEYCHAIN_CHANGED)
+            },
+            androidx.core.content.ContextCompat.RECEIVER_EXPORTED,
+        )
         // Opening the accounts takes a moment (the first start after an update also migrates), so the main thread does not wait.
         thread(name = "kweb-warm-up") { warmUp() }
     }

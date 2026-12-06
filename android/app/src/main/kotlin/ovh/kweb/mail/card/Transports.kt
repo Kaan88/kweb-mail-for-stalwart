@@ -23,7 +23,7 @@ class IsoDepTransport(private val tag: IsoDep) : CardTransport {
             tag.timeout = 5_000
         }
         tag.transceive(apdu)
-    } catch (e: Exception) {
+    } catch (e: Throwable) {
         throw CardTransportException.Lost("nfc")
     }
 
@@ -42,6 +42,7 @@ object Ccid {
     const val XFR_BLOCK: Byte = 0x6F
     const val DATA_BLOCK: Byte = 0x80.toByte()
     const val HEADER = 10
+    const val MAX_DATA = 4096
 
     fun message(type: Byte, seq: Int, data: ByteArray = ByteArray(0)): ByteArray {
         val out = ByteArray(HEADER + data.size)
@@ -83,6 +84,8 @@ object Ccid {
         repeat(200) {
             var got = read()
             if (got.size >= HEADER) {
+                // An answer is at most one short APDU's worth; a reader claiming more is not believed.
+                if (length(got) !in 0..MAX_DATA) throw CardTransportException.Lost("usb")
                 val total = HEADER + length(got)
                 while (got.size < total) {
                     val more = read()
@@ -122,12 +125,17 @@ class CcidTransport private constructor(
     }
 
     @Synchronized
-    override fun transmit(apdu: ByteArray): ByteArray {
+    override fun transmit(apdu: ByteArray): ByteArray = try {
         if (!powered) {
             Ccid.exchange(Ccid.POWER_ON, seq++ and 0xFF, ByteArray(0), ::out, ::read)
             powered = true
         }
-        return Ccid.exchange(Ccid.XFR_BLOCK, seq++ and 0xFF, apdu, ::out, ::read)
+        Ccid.exchange(Ccid.XFR_BLOCK, seq++ and 0xFF, apdu, ::out, ::read)
+    } catch (e: CardTransportException) {
+        throw e
+    } catch (e: Throwable) {
+        // Anything else the USB stack throws is a lost card, never a crash.
+        throw CardTransportException.Lost("usb")
     }
 
     fun close() {

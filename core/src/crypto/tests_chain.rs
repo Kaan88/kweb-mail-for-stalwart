@@ -13,6 +13,7 @@ use super::{
 
 /// 2027-01-01: the fixtures' certificates run from 2025 to 2125; the expired one ended in 2021.
 const NOW: i64 = 1_798_761_600;
+const CRL_URL: &str = "http://127.0.0.1:18766/inter.crl";
 
 fn fx(name: &str) -> Vec<u8> {
     let path = format!("{}/tests/fixtures/chain/{name}", env!("CARGO_MANIFEST_DIR"));
@@ -145,11 +146,11 @@ fn a_false_stale_or_misdirected_ocsp_answer_checks_nothing() {
 fn the_crl_is_checked_against_its_issuer() {
     let inter = cert("inter.pem");
     let crl = fx("inter.crl");
-    assert_eq!(revocation::read_crl(&crl, &cert("good.pem"), &inter, "h", NOW).status, RevocationStatus::Good);
-    let r = revocation::read_crl(&crl, &cert("revoked.pem"), &inter, "h", NOW);
+    assert_eq!(revocation::read_crl(&crl, CRL_URL, &cert("good.pem"), &inter, "h", NOW).status, RevocationStatus::Good);
+    let r = revocation::read_crl(&crl, CRL_URL, &cert("revoked.pem"), &inter, "h", NOW);
     assert_eq!(r.status, RevocationStatus::Revoked);
     // Read as if the root had issued it: another authority.
-    let r = revocation::read_crl(&crl, &cert("good.pem"), &cert("root.pem"), "h", NOW);
+    let r = revocation::read_crl(&crl, CRL_URL, &cert("good.pem"), &cert("root.pem"), "h", NOW);
     assert_eq!(r.status, RevocationStatus::NotChecked);
 }
 
@@ -196,4 +197,82 @@ async fn a_check_sends_one_ocsp_post_with_only_the_certificate_id() {
     assert!(text.contains("user-agent: kweb-mail"));
     assert!(!text.contains("cookie") && !text.contains("authorization"));
     assert!(got.ends_with(&fx("ocsp-good.req")));
+}
+
+fn via(leaf: &str, ca: &str) -> Result<chain::ValidPath, Invalid> {
+    chain::validate(&der(leaf), &[der(ca)], &[der("root.pem")], "dave@example.org", NOW)
+}
+
+#[test]
+fn a_ca_limited_to_web_servers_cannot_vouch_for_mail() {
+    assert_eq!(via("viatls.pem", "tlsca.pem"), Err(Invalid::NoPath));
+}
+
+#[test]
+fn a_ca_with_name_constraints_is_refused_until_they_are_checked() {
+    assert_eq!(via("vianc.pem", "ncca.pem"), Err(Invalid::NoPath));
+}
+
+#[test]
+fn leaves_in_the_pool_are_not_candidates_and_repeats_count_once() {
+    let mut pool: Vec<Vec<u8>> = (0..40).map(|i| if i % 2 == 0 { der("other.pem") } else { der("tls.pem") }).collect();
+    pool.extend((0..30).map(|_| der("tlsca.pem")));
+    pool.push(der("inter.pem"));
+    let ok = chain::validate(&der("good.pem"), &pool, &[der("root.pem")], "dave@example.org", NOW);
+    assert!(ok.is_ok(), "{ok:?}");
+}
+
+#[test]
+fn an_ocsp_answer_with_a_sha256_certificate_id_is_matched_with_sha256() {
+    let r = revocation::read_ocsp(&fx("ocsp-good-sha256.resp"), &cert("good.pem"), &cert("inter.pem"), "h", NOW);
+    assert_eq!(r.status, RevocationStatus::Good, "{:?}", r.detail);
+}
+
+#[test]
+fn a_crl_limited_in_scope_or_for_another_place_checks_nothing() {
+    let (good, inter) = (cert("good.pem"), cert("inter.pem"));
+    let r = revocation::read_crl(&fx("inter-idp-user.crl"), CRL_URL, &good, &inter, "h", NOW);
+    assert_eq!(r.status, RevocationStatus::NotChecked);
+    let r = revocation::read_crl(&fx("inter-idp-other.crl"), CRL_URL, &good, &inter, "h", NOW);
+    assert_eq!(r.status, RevocationStatus::NotChecked);
+    let r = revocation::read_crl(&fx("inter-idp-same.crl"), CRL_URL, &good, &inter, "h", NOW);
+    assert_eq!(r.status, RevocationStatus::Good, "{:?}", r.detail);
+}
+
+#[test]
+fn a_delta_crl_or_an_unknown_critical_extension_checks_nothing() {
+    use der::{asn1::OctetString, Encode};
+    use x509_cert::{crl::CertificateList, ext::Extension};
+    let crl = CertificateList::from_der(&fx("inter.crl")).unwrap();
+    for oid in ["2.5.29.27", "1.2.3.4.5"] {
+        let mut c = crl.clone();
+        let mut exts = c.tbs_cert_list.crl_extensions.clone().unwrap_or_default();
+        exts.push(Extension {
+            extn_id: der::asn1::ObjectIdentifier::new_unwrap(oid),
+            critical: true,
+            extn_value: OctetString::new(vec![0x02, 0x01, 0x01]).unwrap(),
+        });
+        c.tbs_cert_list.crl_extensions = Some(exts);
+        let bytes = c.to_der().unwrap();
+        // The signature no longer fits either; the scope is refused first and says why.
+        let r = revocation::read_crl(&bytes, CRL_URL, &cert("good.pem"), &cert("inter.pem"), "h", NOW);
+        assert_eq!(r.status, RevocationStatus::NotChecked);
+        assert_ne!(r.detail.as_deref(), Some("the list is not signed by the authority"), "{oid}");
+    }
+}
+
+#[tokio::test]
+async fn a_revocation_address_with_user_info_an_odd_scheme_or_a_private_host_is_not_asked() {
+    for url in [
+        "http://user:pw@127.0.0.1/x",
+        "ftp://127.0.0.1/x",
+        "http://10.0.0.1/x",
+        "http://192.168.1.1/x",
+        "http://[fd00::1]/x",
+        "http://[fe80::1]/x",
+        "http://169.254.1.1/x",
+        "http://100.64.0.1/x",
+    ] {
+        assert!(revocation::fetch(url, None).await.is_err(), "{url}");
+    }
 }

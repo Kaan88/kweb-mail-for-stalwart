@@ -398,6 +398,9 @@ fn inner_entity(out: &mut Outcome, plain: &[u8], ctx: &Context<'_>, from: &str, 
     if signed_inside {
         out.view.signature = inner.view.signature;
         out.view.signer = inner.view.signer;
+        // A chain-valid S/MIME signature inside keeps its issuer and the certificates for the revocation check.
+        out.view.issued_by = inner.view.issued_by;
+        out.chain = inner.chain;
         out.record_first_seen = out.record_first_seen.take().or(inner.record_first_seen);
         out.view.notes.push(CryptoNote::SignedInsideEncryption);
         for n in inner.view.notes {

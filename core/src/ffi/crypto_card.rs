@@ -25,6 +25,13 @@ pub enum CardTransportError {
     Lost { msg: String },
 }
 
+/// Anything the host throws that is not a `CardTransportError` is a lost card, never a crash of the core.
+impl From<uniffi::UnexpectedUniFFICallbackError> for CardTransportError {
+    fn from(_: uniffi::UnexpectedUniFFICallbackError) -> Self {
+        CardTransportError::Lost { msg: "the transport failed".into() }
+    }
+}
+
 /// Moves one command APDU to the card (NFC IsoDep, USB CCID, or the debug bridge) and returns the response.
 #[uniffi::export(with_foreign)]
 pub trait CardTransport: Send + Sync {
@@ -43,8 +50,20 @@ pub(super) fn host(t: Arc<dyn CardTransport>) -> impl Transport {
     Host(t)
 }
 
-fn card_error(e: CardFail) -> Error {
-    Error::invalid(e.text())
+/// A card failure as the typed error the host tells apart (wrong PIN with tries left, blocked, last try, lost).
+pub(super) fn card_error(e: CardFail) -> Error {
+    use crate::error::CardErrorKind as K;
+    let msg = e.text();
+    let (kind, tries_left) = match e {
+        CardFail::WrongPin { left } => (K::WrongPin, left),
+        CardFail::Blocked => (K::Blocked, Some(0)),
+        CardFail::LastTry => (K::LastTry, Some(1)),
+        CardFail::Transport(_) => (K::Lost, None),
+        CardFail::NotThisCard | CardFail::NotOpenPgp => (K::NotThisCard, None),
+        CardFail::Unsupported(_) => (K::Unsupported, None),
+        CardFail::Status(_) | CardFail::Bad => (K::Other, None),
+    };
+    Error::Card { kind, tries_left, msg }
 }
 
 /// Replaces the process's S/MIME trust anchors (DER certificates; on Android the system and user CAs).
@@ -126,8 +145,12 @@ impl Core {
             }
             key.entry.has_secret = true;
             key.entry.needs_passphrase = false;
-            self.store.put_crypto_key(&account_id, &key)?;
+            // The link first, then the key: if the second write fails, the link is taken back.
             self.store.kv_set(&account_id, &card_kv(&key.entry.id), &info.ident)?;
+            if let Err(e) = self.store.put_crypto_key(&account_id, &key) {
+                let _ = self.store.kv_delete(&account_id, &card_kv(&key.entry.id));
+                return Err(e);
+            }
             key.entry.on_card = Some(info.ident.clone());
             linked.push(key.entry);
         }
@@ -147,20 +170,30 @@ impl Core {
         }
         if let Some(mut key) = self.store.crypto_key(&account_id, &key_id)? {
             key.entry.has_secret = false;
+            key.entry.needs_passphrase = false;
             self.store.put_crypto_key(&account_id, &key)?;
         }
+        // Nothing of a private part or a kept passphrase may stay behind for a key that is now somebody's public one.
+        self.wipe_secret(&key_id);
         self.store.kv_delete(&account_id, &card_kv(&key_id))
     }
 
-    /// Opens an encrypted message whose key is on a security key. The PIN is used once and wiped.
+    /// Opens an encrypted message whose key is on a security key. The PIN is used once and wiped, and a wrong one is
+    /// never sent again in the same call. With one try left nothing is sent unless `confirm_last_try` is set.
     pub fn crypto_open_with_card(
         &self,
         message_id: String,
         pin: String,
+        confirm_last_try: bool,
         transport: Arc<dyn CardTransport>,
     ) -> Result<CryptoView> {
+        let account_id = self.account_id()?;
         let host = Host(transport);
-        let session = Session::open(&host, zeroize::Zeroizing::new(pin)).map_err(card_error)?;
+        let session = Session::open(&host, zeroize::Zeroizing::new(pin), confirm_last_try).map_err(card_error)?;
+        // Only a security key this account linked gets the PIN.
+        if !self.card_links(&account_id).iter().any(|(_, ident)| *ident == session.info.ident) {
+            return Err(card_error(CardFail::NotThisCard));
+        }
         let keys = SessionKeys { session: &session, failure: Default::default() };
         let outcome = self.analyse(&message_id, None, Some(&keys))?;
         if let Some(why) = card::CardKeys::failed(&keys) {

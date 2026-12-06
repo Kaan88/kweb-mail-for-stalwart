@@ -52,7 +52,9 @@ impl Transport for TcpCard {
     fn transmit(&self, apdu: &[u8]) -> Result<Vec<u8>, CardFail> {
         let answer = self.frame(apdu)?;
         if let Some(rec) = &self.record {
-            rec.lock().unwrap_or_else(|e| e.into_inner()).push((apdu.to_vec(), answer.clone()));
+            // A VERIFY carries the PIN: only its header is kept, the data is replaced by its length in stars.
+            let kept = if apdu.get(1) == Some(&0x20) && apdu.len() > 5 { apdu[..5].to_vec() } else { apdu.to_vec() };
+            rec.lock().unwrap_or_else(|e| e.into_inner()).push((kept, answer.clone()));
         }
         Ok(answer)
     }

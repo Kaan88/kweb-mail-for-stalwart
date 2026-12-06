@@ -126,12 +126,9 @@ class CryptoController(
             }
             if (mine != generation) return@launch
             revocationFlow.update { it + (messageId to result) }
-            // A revoked certificate is no longer good news: the chip says so too.
+            // A revoked certificate is no longer good news: the core says so when the message is checked again.
             if (result is RevocationUi.Done && result.result.status == uniffi.kweb_core.RevocationStatus.REVOKED) {
-                stateFlow.update { map ->
-                    val ready = map[messageId] as? CryptoUi.Ready ?: return@update map
-                    map + (messageId to CryptoUi.Ready(ready.view.copy(signature = uniffi.kweb_core.SignatureState.KEY_REVOKED)))
-                }
+                recheck(messageId)
             }
         }
     }
@@ -140,16 +137,16 @@ class CryptoController(
      * Opens an encrypted message with a security key the user presented and its PIN. [onDone] gets null when it
      * opened, else the core's plain words (a wrong PIN, the card taken away); the message's state stays as it was.
      */
-    fun openWithCard(messageId: String, transport: CardTransport, pin: String, onDone: (String?) -> Unit) {
+    fun openWithCard(messageId: String, transport: CardTransport, pin: String, confirmLastTry: Boolean, onDone: (CardProblem?) -> Unit) {
         val mine = generation
         scope.launch {
             val result = try {
-                withContext(io) { core().cryptoOpenWithCard(messageId, pin, transport) }
+                withContext(io) { core().cryptoOpenWithCard(messageId, pin, confirmLastTry, transport) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: CoreException) {
                 Log.w(Background.TAG, "opening with a security key failed: ${e.javaClass.simpleName}")
-                if (mine == generation) onDone((e as? CoreException.Invalid)?.msg ?: "")
+                if (mine == generation) onDone(cardProblemOf(e))
                 return@launch
             }
             if (mine != generation) return@launch

@@ -647,7 +647,7 @@ fun ComposeScreen(draftId: String, prefillTo: Address?, onLeave: () -> Unit, onS
             title = stringResource(R.string.card_sign_title),
             askPin = true,
             busy = prompt.busy,
-            error = prompt.error,
+            problem = prompt.problem,
             onCard = vm::submitCard,
             onDismiss = { if (!prompt.busy) vm.cancelQuestion() },
         )

@@ -61,6 +61,8 @@ pub struct Typed {
     pub keep: bool,
     /// A security key presented for this send and its PIN (for a signing key that lives on a card).
     pub card: Option<(std::sync::Arc<dyn super::crypto_card::CardTransport>, Zeroizing<String>)>,
+    /// The user agreed to use the card's last PIN try.
+    pub confirm_last_try: bool,
 }
 
 fn addr(a: &Address) -> Addr {
@@ -135,11 +137,19 @@ impl Core {
                     .and_then(|mut v| (!v.is_empty()).then(|| v.remove(0)))
                     .ok_or_else(|| Error::invalid("The key could not be read."))?;
                 card_host = super::crypto_card::host(transport.clone());
-                card_session = card::Session::open(&card_host, pin.clone()).map_err(|e| Error::invalid(e.text()))?;
-                let fpr =
-                    card_session.info.sign_fpr.ok_or_else(|| Error::invalid(card::CardFail::NotThisCard.text()))?;
-                let (_, comp) = card::pgp::component(std::slice::from_ref(&key), &fpr)
-                    .ok_or_else(|| Error::invalid(card::CardFail::NotThisCard.text()))?;
+                card_session = card::Session::open(&card_host, pin.clone(), typed.confirm_last_try)
+                    .map_err(super::crypto_card::card_error)?;
+                // Only the security key this key was linked to gets the PIN.
+                let linked = self.card_links(account_id).into_iter().find(|(k, _)| k == id).map(|(_, ident)| ident);
+                if linked.as_deref() != Some(card_session.info.ident.as_str()) {
+                    return Err(super::crypto_card::card_error(card::CardFail::NotThisCard));
+                }
+                let fpr = card_session
+                    .info
+                    .sign_fpr
+                    .ok_or_else(|| super::crypto_card::card_error(card::CardFail::NotThisCard))?;
+                let comp = card::pgp::signing_component(&key, &fpr, super::now())
+                    .ok_or_else(|| super::crypto_card::card_error(card::CardFail::NotThisCard))?;
                 card_ref = Some(card::pgp::SessionRef { session: &card_session, failure: Default::default() });
                 card_signer = card::pgp::CardSigner { comp, session: card_ref.as_ref().expect("just set") };
                 Some(Signer::PgpExternal { key: &card_signer })
@@ -280,7 +290,7 @@ impl Core {
             Err(e) => {
                 // A card's own failure (wrong PIN, taken away) says more than the build's.
                 if let Some(why) = card_ref.as_ref().and_then(|r| r.failure.borrow().clone()) {
-                    return Err(Error::invalid(why.text()));
+                    return Err(super::crypto_card::card_error(why));
                 }
                 return Err(to_error(e));
             }
@@ -429,7 +439,12 @@ impl Core {
         passphrase: Option<String>,
         keep_unlocked: bool,
     ) -> Result<crate::model::PendingSend> {
-        let typed = Typed { passphrase: passphrase.map(Zeroizing::new), keep: keep_unlocked, card: None };
+        let typed = Typed {
+            passphrase: passphrase.map(Zeroizing::new),
+            keep: keep_unlocked,
+            card: None,
+            confirm_last_try: false,
+        };
         self.send_with(draft, delay_secs, &typed)
     }
 
@@ -441,7 +456,12 @@ impl Core {
         passphrase: Option<String>,
         keep_unlocked: bool,
     ) -> Result<crate::model::ScheduledSend> {
-        let typed = Typed { passphrase: passphrase.map(Zeroizing::new), keep: keep_unlocked, card: None };
+        let typed = Typed {
+            passphrase: passphrase.map(Zeroizing::new),
+            keep: keep_unlocked,
+            card: None,
+            confirm_last_try: false,
+        };
         self.schedule_with(draft, send_at, &typed)
     }
 
@@ -452,9 +472,11 @@ impl Core {
         draft: Draft,
         delay_secs: u32,
         pin: String,
+        confirm_last_try: bool,
         transport: std::sync::Arc<dyn super::crypto_card::CardTransport>,
     ) -> Result<crate::model::PendingSend> {
-        let typed = Typed { passphrase: None, keep: false, card: Some((transport, Zeroizing::new(pin))) };
+        let typed =
+            Typed { passphrase: None, keep: false, card: Some((transport, Zeroizing::new(pin))), confirm_last_try };
         self.send_with(draft, delay_secs, &typed)
     }
 
@@ -464,9 +486,11 @@ impl Core {
         draft: Draft,
         send_at: i64,
         pin: String,
+        confirm_last_try: bool,
         transport: std::sync::Arc<dyn super::crypto_card::CardTransport>,
     ) -> Result<crate::model::ScheduledSend> {
-        let typed = Typed { passphrase: None, keep: false, card: Some((transport, Zeroizing::new(pin))) };
+        let typed =
+            Typed { passphrase: None, keep: false, card: Some((transport, Zeroizing::new(pin))), confirm_last_try };
         self.schedule_with(draft, send_at, &typed)
     }
 }

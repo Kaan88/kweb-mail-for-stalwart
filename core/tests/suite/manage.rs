@@ -739,6 +739,7 @@ fn kind_of(e: &Error) -> &'static str {
         Error::Store { .. } => "store",
         Error::Invalid { .. } => "invalid",
         Error::ToolsUnsupported => "tools unsupported",
+        Error::Card { .. } => "card",
     }
 }
 

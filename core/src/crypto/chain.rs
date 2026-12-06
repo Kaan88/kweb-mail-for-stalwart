@@ -26,6 +26,11 @@ const OID_BASIC_CONSTRAINTS: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.
 const OID_KEY_USAGE: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.15");
 const OID_EXT_KEY_USAGE: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.37");
 const OID_SAN: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.17");
+const OID_NAME_CONSTRAINTS: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.5.29.30");
+/// The most CA certificates from the message and the keyring a path is built from.
+const MAX_POOL: usize = 16;
+/// The most signature checks one validation may make.
+const MAX_CHECKS: usize = 50;
 /// Extensions that may be critical and are fine to ignore for this check.
 const HARMLESS_CRITICAL: &[&str] = &[
     "2.5.29.19", // basic constraints
@@ -133,18 +138,36 @@ fn is_ca(cert: &Certificate, below: usize) -> bool {
     if !bc.ca || bc.path_len_constraint.is_some_and(|n| (n as usize) < below) {
         return false;
     }
-    match ext(cert, OID_KEY_USAGE).and_then(|b| KeyUsage::from_der(b).ok()) {
-        Some(ku) => ku.0.contains(KeyUsages::KeyCertSign),
+    match ext(cert, OID_KEY_USAGE).map(KeyUsage::from_der) {
+        Some(Ok(ku)) => ku.0.contains(KeyUsages::KeyCertSign),
+        // A key usage that cannot be read is refused, not ignored.
+        Some(Err(_)) => false,
         None => true,
+    }
+}
+
+/// A CA on the path (the anchor too) that limits its extended uses must allow mail; one with name constraints is
+/// refused until rfc822 constraints are checked.
+fn ca_allows_mail(cert: &Certificate) -> bool {
+    if ext(cert, OID_NAME_CONSTRAINTS).is_some() {
+        return false;
+    }
+    match ext(cert, OID_EXT_KEY_USAGE) {
+        None => true,
+        Some(bytes) => ExtendedKeyUsage::from_der(bytes)
+            .is_ok_and(|eku| eku.0.iter().any(|o| *o == OID_EMAIL_PROTECTION || *o == OID_ANY_EKU)),
     }
 }
 
 /// The signer's certificate is for mail: it may sign, and its extended uses (if it names any) include mail.
 fn for_mail_signing(cert: &Certificate) -> bool {
-    if let Some(ku) = ext(cert, OID_KEY_USAGE).and_then(|b| KeyUsage::from_der(b).ok()) {
-        if !(ku.digital_signature() || ku.non_repudiation()) {
-            return false;
-        }
+    match ext(cert, OID_KEY_USAGE).map(KeyUsage::from_der) {
+        Some(Ok(ku)) if !(ku.digital_signature() || ku.non_repudiation()) => return false,
+        Some(Err(_)) => return false,
+        _ => {}
+    }
+    if ext(cert, OID_NAME_CONSTRAINTS).is_some() {
+        return false;
     }
     match ext(cert, OID_EXT_KEY_USAGE) {
         None => true,
@@ -220,6 +243,10 @@ pub fn signed_by(cert: &Certificate, issuer: &Certificate) -> bool {
     if cert.tbs_certificate.issuer != issuer.tbs_certificate.subject {
         return false;
     }
+    // The algorithm named inside the signed part must be the one the signature says it is.
+    if cert.tbs_certificate.signature != cert.signature_algorithm {
+        return false;
+    }
     let Ok(tbs) = cert.tbs_certificate.to_der() else { return false };
     let Some(sig) = cert.signature.as_bytes() else { return false };
     verify_signature(&issuer.tbs_certificate.subject_public_key_info, &cert.signature_algorithm.oid, &tbs, sig)
@@ -242,67 +269,116 @@ pub fn validate(leaf: &[u8], pool: &[Vec<u8>], anchors: &[Vec<u8>], from: &str, 
     if !within_dates(&leaf, at) {
         return Err(Invalid::OutOfDate);
     }
-    let pool: Vec<Certificate> = pool.iter().filter_map(|d| Certificate::from_der(d).ok()).collect();
+    let leaf_der = leaf.to_der().map_err(|_| Invalid::NoPath)?;
+    // Only CA certificates are candidates, each once, at most 16.
+    let mut candidates: Vec<Certificate> = Vec::new();
+    let mut seen_der: Vec<Vec<u8>> = Vec::new();
+    for der in pool {
+        if candidates.len() >= MAX_POOL || seen_der.contains(der) || *der == leaf_der {
+            continue;
+        }
+        let Ok(cert) = Certificate::from_der(der) else { continue };
+        if !is_ca(&cert, 0) {
+            continue;
+        }
+        seen_der.push(der.clone());
+        candidates.push(cert);
+    }
     let anchors: Vec<Certificate> = anchors.iter().filter_map(|d| Certificate::from_der(d).ok()).collect();
-    // Depth-first over the candidates; the path is short and the pool small.
-    let mut out_of_date = false;
-    let found = walk(&leaf, &pool, &anchors, at, 0, &mut Vec::new(), &mut out_of_date);
+    let mut walker = Walker {
+        pool: &candidates,
+        anchors: &anchors,
+        leaf_der: &leaf_der,
+        at,
+        checks: 0,
+        failed: Vec::new(),
+        out_of_date: false,
+    };
+    let found = walker.walk(&leaf, 0, &mut Vec::new());
     match found {
         Some((issuer, anchor)) => Ok(ValidPath {
             issued_by: name_text(&leaf.tbs_certificate.issuer),
             anchor: name_text(&anchor.tbs_certificate.subject),
             issuer_der: issuer.to_der().unwrap_or_default(),
         }),
-        None if out_of_date => Err(Invalid::OutOfDate),
+        None if walker.out_of_date => Err(Invalid::OutOfDate),
         None => Err(Invalid::NoPath),
     }
 }
 
-/// Returns the direct issuer of `cert` on a valid path and the anchor it ends in.
-fn walk(
-    cert: &Certificate,
-    pool: &[Certificate],
-    anchors: &[Certificate],
+/// A depth-first search for a path, with a budget of signature checks and a memory of pairs that failed.
+struct Walker<'a> {
+    pool: &'a [Certificate],
+    anchors: &'a [Certificate],
+    leaf_der: &'a [u8],
     at: i64,
-    depth: usize,
-    seen: &mut Vec<Vec<u8>>,
-    out_of_date: &mut bool,
-) -> Option<(Certificate, Certificate)> {
-    if depth + 1 >= MAX_DEPTH {
-        return None;
+    checks: usize,
+    /// `(child, issuer)` DER pairs whose signature did not check out.
+    failed: Vec<(Vec<u8>, Vec<u8>)>,
+    out_of_date: bool,
+}
+
+impl Walker<'_> {
+    fn signed(&mut self, cert: &Certificate, issuer: &Certificate) -> bool {
+        if cert.tbs_certificate.issuer != issuer.tbs_certificate.subject {
+            return false;
+        }
+        let (Ok(c), Ok(i)) = (cert.to_der(), issuer.to_der()) else { return false };
+        if self.failed.iter().any(|(a, b)| *a == c && *b == i) || self.checks >= MAX_CHECKS {
+            return false;
+        }
+        self.checks += 1;
+        let ok = signed_by(cert, issuer);
+        if !ok {
+            self.failed.push((c, i));
+        }
+        ok
     }
-    // An anchor that signed it ends the path. The anchor's own dates are checked too.
-    for anchor in anchors {
-        if signed_by(cert, anchor) {
-            if !within_dates(anchor, at) {
-                *out_of_date = true;
+
+    /// The direct issuer of `cert` on a valid path and the anchor it ends in.
+    fn walk(
+        &mut self,
+        cert: &Certificate,
+        depth: usize,
+        seen: &mut Vec<Vec<u8>>,
+    ) -> Option<(Certificate, Certificate)> {
+        if depth + 1 >= MAX_DEPTH {
+            return None;
+        }
+        let anchors = self.anchors;
+        for anchor in anchors {
+            // The signer itself is never its own anchor.
+            if anchor.to_der().is_ok_and(|d| d == self.leaf_der) || !self.signed(cert, anchor) {
                 continue;
             }
-            // A self-signed anchor that is not marked as a CA is still an anchor the platform trusts,
-            // but it must not be the signer itself.
-            if anchor.tbs_certificate.basic_constraints_ok_for(depth) {
+            if !within_dates(anchor, self.at) {
+                self.out_of_date = true;
+                continue;
+            }
+            if anchor.tbs_certificate.basic_constraints_ok_for(depth) && ca_allows_mail(anchor) {
                 return Some((anchor.clone(), anchor.clone()));
             }
         }
+        let pool = self.pool;
+        for candidate in pool {
+            let Ok(der) = candidate.to_der() else { continue };
+            if seen.contains(&der) || !self.signed(cert, candidate) {
+                continue;
+            }
+            if !within_dates(candidate, self.at) {
+                self.out_of_date = true;
+                continue;
+            }
+            if !is_ca(candidate, depth) || unknown_critical(candidate) || !ca_allows_mail(candidate) {
+                continue;
+            }
+            seen.push(der);
+            if let Some((_, anchor)) = self.walk(candidate, depth + 1, seen) {
+                return Some((candidate.clone(), anchor));
+            }
+        }
+        None
     }
-    for candidate in pool {
-        let Ok(der) = candidate.to_der() else { continue };
-        if seen.contains(&der) || !signed_by(cert, candidate) {
-            continue;
-        }
-        if !within_dates(candidate, at) {
-            *out_of_date = true;
-            continue;
-        }
-        if !is_ca(candidate, depth) || unknown_critical(candidate) {
-            continue;
-        }
-        seen.push(der);
-        if let Some((_, anchor)) = walk(candidate, pool, anchors, at, depth + 1, seen, out_of_date) {
-            return Some((candidate.clone(), anchor));
-        }
-    }
-    None
 }
 
 trait AnchorRules {

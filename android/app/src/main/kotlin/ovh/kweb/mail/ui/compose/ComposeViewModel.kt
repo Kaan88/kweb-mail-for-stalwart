@@ -135,7 +135,14 @@ sealed interface ComposeAction {
 /** The question for the passphrase of the signing key. [wrong]: the last one did not open it. */
 data class PassphrasePrompt(val action: ComposeAction, val keyName: String, val wrong: Boolean)
 
-data class CardSendPrompt(val action: ComposeAction, val busy: Boolean = false, val error: String? = null)
+/** A security key presented for one send, with its PIN and whether the last try may be used. */
+class CardUse(val transport: uniffi.kweb_core.CardTransport, val pin: String, val confirmLastTry: Boolean)
+
+data class CardSendPrompt(
+    val action: ComposeAction,
+    val busy: Boolean = false,
+    val problem: ovh.kweb.mail.ui.crypto.CardProblem? = null,
+)
 
 /** What the screen has to do once. */
 sealed interface ComposeEvent {
@@ -831,9 +838,10 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
             val key = check.needsPassphrase
             when {
                 !check.ready -> updateIn(mine) { it.copy(sending = false, error = check.problem ?: context.getString(R.string.crypto_send_check_failed)) }
+                // Decrypted text going out unencrypted is asked about first, before a card or a passphrase is used.
+                check.quotesDecryptedUnencrypted && !plainConfirmed -> updateIn(mine) { it.copy(confirmPlain = action) }
                 check.needsCard != null -> updateIn(mine) { it.copy(cardPrompt = CardSendPrompt(action)) }
                 key != null -> updateIn(mine) { it.copy(passphrasePrompt = PassphrasePrompt(action, key, wrong = false)) }
-                check.quotesDecryptedUnencrypted && !plainConfirmed -> updateIn(mine) { it.copy(confirmPlain = action) }
                 else -> run(action, null, false, mine)
             }
         }
@@ -847,10 +855,10 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
     }
 
     /** A security key was presented for signing, with its PIN. */
-    fun submitCard(transport: uniffi.kweb_core.CardTransport, pin: String) {
+    fun submitCard(transport: uniffi.kweb_core.CardTransport, pin: String, confirmLastTry: Boolean) {
         val prompt = state.cardPrompt ?: return
-        update { it.copy(cardPrompt = prompt.copy(busy = true, error = null)) }
-        run(prompt.action, null, false, epoch, card = transport to pin)
+        update { it.copy(cardPrompt = prompt.copy(busy = true, problem = null)) }
+        run(prompt.action, null, false, epoch, card = CardUse(transport, pin, confirmLastTry))
     }
 
     /** The passphrase question or the plain-reply question was dismissed: nothing was sent. */
@@ -868,7 +876,7 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
         passphrase: String?,
         keep: Boolean,
         mine: Int,
-        card: Pair<uniffi.kweb_core.CardTransport, String>? = null,
+        card: CardUse? = null,
     ) {
         val context = getApplication<Application>()
         val undoSeconds = ovh.kweb.mail.ui.UiPrefs(context).undoSeconds.toUInt()
@@ -881,7 +889,7 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
                             // Assembled once the save or upload in front of it has finished, so it carries what they changed.
                             lock.withLock {
                                 val draft = withBookkeeping(checkNotNull(assemble()))
-                                if (card != null) acct.core.sendProtectedWithCard(draft, undoSeconds, card.second, card.first)
+                                if (card != null) acct.core.sendProtectedWithCard(draft, undoSeconds, card.pin, card.confirmLastTry, card.transport)
                                 else if (protected) acct.core.sendProtected(draft, undoSeconds, passphrase, keep)
                                 else acct.core.send(draft, undoSeconds)
                             }
@@ -897,7 +905,7 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
                         withContext(Dispatchers.IO) {
                             lock.withLock {
                                 val draft = withBookkeeping(checkNotNull(assemble()))
-                                if (card != null) acct.core.scheduleSendProtectedWithCard(draft, action.sendAt, card.second, card.first)
+                                if (card != null) acct.core.scheduleSendProtectedWithCard(draft, action.sendAt, card.pin, card.confirmLastTry, card.transport)
                                 else if (protected) acct.core.scheduleSendProtected(draft, action.sendAt, passphrase, keep)
                                 else acct.core.scheduleSend(draft, action.sendAt)
                             }
@@ -912,10 +920,13 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
                 }
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: CoreException.Card) {
+                // A wrong PIN, one try left, a card taken away: the draft is untouched; the card question stays with
+                // the reason and waits for the user (nothing is tried again by itself).
+                updateIn(mine) { it.copy(cardPrompt = it.cardPrompt?.copy(busy = false, problem = ovh.kweb.mail.ui.crypto.cardProblemOf(e))) }
             } catch (e: CoreException.Invalid) {
                 if (card != null) {
-                    // A wrong PIN or a card taken away: the draft is untouched; the card question stays with the reason.
-                    updateIn(mine) { it.copy(cardPrompt = it.cardPrompt?.copy(busy = false, error = e.msg)) }
+                    updateIn(mine) { it.copy(cardPrompt = it.cardPrompt?.copy(busy = false, problem = ovh.kweb.mail.ui.crypto.cardProblemOf(e))) }
                     return@launch
                 }
                 wrongOrRefused(mine, e.msg, action, passphrase != null)

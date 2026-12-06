@@ -180,7 +180,7 @@ fun ThreadScreen(
     val revocations by vm.crypto.revocations.collectAsStateWithLifecycle()
     var cardId by remember { mutableStateOf<String?>(null) }
     var cardBusy by remember { mutableStateOf(false) }
-    var cardError by remember { mutableStateOf<String?>(null) }
+    var cardProblem by remember { mutableStateOf<ovh.kweb.mail.ui.crypto.CardProblem?>(null) }
     var skipped by remember { mutableStateOf(setOf<String>()) }
     LaunchedEffect(cryptos, active) {
         if (passphraseId == null) {
@@ -845,7 +845,7 @@ fun ThreadScreen(
                 onRetry = { vm.crypto.recheck(id) },
                 onTakeOffer = { offer -> vm.crypto.takeOffer(id, offer) { say(R.string.crypto_offer_failed) } },
                 onPassphrase = { cryptoId = null; skipped = skipped - id; passphraseId = id },
-                onCard = { cryptoId = null; cardError = null; cardId = id },
+                onCard = { cryptoId = null; cardProblem = null; cardId = id },
                 revocation = revocations[id],
                 onCheckRevocation = { vm.crypto.checkRevocation(id) },
             )
@@ -856,12 +856,13 @@ fun ThreadScreen(
             title = stringResource(R.string.card_open_title),
             askPin = true,
             busy = cardBusy,
-            error = cardError,
-            onCard = { transport, pin ->
+            problem = cardProblem,
+            onCard = { transport, pin, lastTry ->
                 cardBusy = true
-                vm.crypto.openWithCard(id, transport, pin) { failed ->
+                cardProblem = null
+                vm.crypto.openWithCard(id, transport, pin, lastTry) { failed ->
                     cardBusy = false
-                    if (failed == null) cardId = null else cardError = failed
+                    if (failed == null) cardId = null else cardProblem = failed
                 }
             },
             onDismiss = { if (!cardBusy) cardId = null },

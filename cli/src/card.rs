@@ -68,7 +68,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
         "decrypt" => {
             let card = connect()?;
             let key = public(arg(2)?)?;
-            let session = Session::open(&card, Zeroizing::new(env("KWEB_CARD_PIN", "123456"))).map_err(|e| e.text())?;
+            let session = Session::open(
+                &card,
+                Zeroizing::new(env("KWEB_CARD_PIN", "123456")),
+                std::env::var("KWEB_CARD_LAST_TRY").is_ok(),
+            )
+            .map_err(|e| e.text())?;
             let keys = SessionKeys { session: &session, failure: Default::default() };
             let data = read(arg(1)?)?;
             let rows = [KeyRow {
@@ -111,10 +116,19 @@ pub fn run(args: &[String]) -> Result<(), String> {
         "sign" => {
             let card = connect()?;
             let key = public(arg(2)?)?;
-            let session = Session::open(&card, Zeroizing::new(env("KWEB_CARD_PIN", "123456"))).map_err(|e| e.text())?;
+            let session = Session::open(
+                &card,
+                Zeroizing::new(env("KWEB_CARD_PIN", "123456")),
+                std::env::var("KWEB_CARD_LAST_TRY").is_ok(),
+            )
+            .map_err(|e| e.text())?;
             let fpr = session.info.sign_fpr.ok_or("the card has no signing key")?;
-            let (_, comp) =
-                card::pgp::component(std::slice::from_ref(&key), &fpr).ok_or("the card's key is not this one")?;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            let comp = card::pgp::signing_component(&key, &fpr, now)
+                .ok_or("the card's key is not this one, or may not sign")?;
             let r = card::pgp::SessionRef { session: &session, failure: Default::default() };
             let signer = CardSigner { comp, session: &r };
             let data = read(arg(1)?)?;

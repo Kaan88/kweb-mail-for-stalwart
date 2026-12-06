@@ -416,6 +416,19 @@ impl Core {
                 card,
             },
         );
+        let mut outcome = outcome;
+        // A revocation the user asked about this session overrules a valid chain (M9 stage 5).
+        if let Some((leaf, _)) = &outcome.chain {
+            let fp = smime::cert_info(leaf).map(|c| c.fingerprint).unwrap_or_default();
+            if self
+                .crypto
+                .revocation(&fp, now())
+                .is_some_and(|r| r.status == crate::crypto::revocation::RevocationStatus::Revoked)
+            {
+                outcome.view.signature = crate::crypto::types::SignatureState::KeyRevoked;
+                outcome.view.issued_by = None;
+            }
+        }
         if let Some((address, fingerprint)) = &outcome.record_first_seen {
             self.store.put_crypto_first_seen(&account_id, address, fingerprint, now())?;
         }
@@ -476,7 +489,7 @@ impl Core {
 
     /// Deletes the private part and the kept passphrase of one key. Failures are not an error: the entry
     /// goes from the keyring anyway, and a leftover private part is unreachable without it.
-    fn wipe_secret(&self, key_id: &str) {
+    pub(super) fn wipe_secret(&self, key_id: &str) {
         let _ = self.secrets.delete(secret_name(key_id));
         let _ = self.secrets.delete(pass_name(key_id));
     }

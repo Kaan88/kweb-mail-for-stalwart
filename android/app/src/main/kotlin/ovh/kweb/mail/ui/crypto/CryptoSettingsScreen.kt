@@ -141,7 +141,7 @@ class CryptoSettingsViewModel(app: Application, private val session: AccountSess
     fun unlinkCard(id: String) = act { session.core.cryptoCardUnlink(id) }
 
     /** Links the keys of a security key that was presented; [onDone] gets null or the core's words. */
-    fun linkCard(transport: uniffi.kweb_core.CardTransport, onDone: (String?) -> Unit) {
+    fun linkCard(transport: uniffi.kweb_core.CardTransport, onDone: (CardProblem?) -> Unit) {
         viewModelScope.launch {
             val failed = try {
                 val linked = withContext(Dispatchers.IO) { session.core.cryptoCardLink(transport) }
@@ -151,7 +151,7 @@ class CryptoSettingsViewModel(app: Application, private val session: AccountSess
                 throw e
             } catch (e: CoreException) {
                 Log.w(Background.TAG, "linking a security key failed: ${e.javaClass.simpleName}")
-                (e as? CoreException.Invalid)?.msg ?: ""
+                cardProblemOf(e)
             }
             onDone(failed)
             load()
@@ -293,7 +293,7 @@ fun CryptoSettingsScreen(onBack: () -> Unit, vm: CryptoSettingsViewModel = viewM
     var forgetting by remember { mutableStateOf(false) }
     var linking by remember { mutableStateOf(false) }
     var linkBusy by remember { mutableStateOf(false) }
-    var linkError by remember { mutableStateOf<String?>(null) }
+    var linkProblem by remember { mutableStateOf<CardProblem?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) vm.importFile(uri) }
     val privatePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> if (uri != null) vm.importPrivateFile(uri) }
 
@@ -384,7 +384,7 @@ fun CryptoSettingsScreen(onBack: () -> Unit, vm: CryptoSettingsViewModel = viewM
                     Groups.shape(1, 2),
                     stringResource(R.string.card_link),
                     stringResource(R.string.card_link_detail),
-                    onClick = { linkError = null; linking = true },
+                    onClick = { linkProblem = null; linking = true },
                 )
             }
 
@@ -445,12 +445,13 @@ fun CryptoSettingsScreen(onBack: () -> Unit, vm: CryptoSettingsViewModel = viewM
             title = stringResource(R.string.card_link_title),
             askPin = false,
             busy = linkBusy,
-            error = linkError,
-            onCard = { transport, _ ->
+            problem = linkProblem,
+            onCard = { transport, _, _ ->
                 linkBusy = true
+                linkProblem = null
                 vm.linkCard(transport) { failed ->
                     linkBusy = false
-                    if (failed == null) linking = false else linkError = failed
+                    if (failed == null) linking = false else linkProblem = failed
                 }
             },
             onDismiss = { if (!linkBusy) linking = false },

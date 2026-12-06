@@ -118,7 +118,13 @@ pub fn decipher_input(comp: &Component, values: &PkeskBytes) -> Result<Zeroizing
             let point = match params {
                 // The card takes the bare 32 bytes; OpenPGP prefixes them with 0x40.
                 EcdhPublicParams::Curve25519Legacy { .. } => point.strip_prefix(&[0x40]).ok_or(CardFail::Bad)?,
-                EcdhPublicParams::P256 { .. } | EcdhPublicParams::P384 { .. } | EcdhPublicParams::P521 { .. } => point,
+                // An uncompressed point of the curve's size: 04 || X || Y.
+                EcdhPublicParams::P256 { .. } if point.len() == 65 && point[0] == 0x04 => point,
+                EcdhPublicParams::P384 { .. } if point.len() == 97 && point[0] == 0x04 => point,
+                EcdhPublicParams::P521 { .. } if point.len() == 133 && point[0] == 0x04 => point,
+                EcdhPublicParams::P256 { .. } | EcdhPublicParams::P384 { .. } | EcdhPublicParams::P521 { .. } => {
+                    return Err(CardFail::Bad)
+                }
                 _ => return Err(CardFail::Unsupported("this curve".into())),
             };
             Ok(Zeroizing::new(tlv(&[0xA6], &tlv(&[0x7F, 0x49], &tlv(&[0x86], point)))))
@@ -170,17 +176,34 @@ pub fn decrypt_pkesk(
 }
 
 /// The first PKESK of `esk` made for `comp` (or for a hidden recipient), opened with the card.
+/// The most hidden-recipient packets (wildcard ids) one message may make the card try.
+const MAX_HIDDEN_TRIES: usize = 4;
+
 pub fn session_key_from(card: &dyn CardKeys, comp: &Component, esk: &[Esk]) -> Result<PlainSessionKey, CardFail> {
     let mut last = CardFail::NotThisCard;
+    let mut hidden = 0;
     for e in esk {
         let Esk::PublicKeyEncryptedSessionKey(p) = e else { continue };
         if !p.match_identity(comp) {
             continue;
         }
+        let wildcard = p.id().is_ok_and(|id| id.is_wildcard()) || p.fingerprint().is_ok_and(|f| f.is_none());
+        if wildcard {
+            hidden += 1;
+            if hidden > MAX_HIDDEN_TRIES {
+                break;
+            }
+        }
         match decrypt_pkesk(card, comp, p) {
             Ok(key) => return Ok(key),
             // A wrong PIN or a lost card ends it; a bad answer may just be a hidden PKESK for someone else.
-            Err(e @ (CardFail::WrongPin { .. } | CardFail::Blocked | CardFail::Transport(_))) => return Err(e),
+            Err(
+                e @ (CardFail::WrongPin { .. }
+                | CardFail::Blocked
+                | CardFail::LastTry
+                | CardFail::Transport(_)
+                | CardFail::Unsupported(_)),
+            ) => return Err(e),
             Err(e) => last = e,
         }
     }
@@ -271,16 +294,76 @@ impl CardSigner<'_> {
             }
             PublicParams::Ed25519(_) => {
                 let sig = self.session.session.sign(digest)?;
+                if sig.len() != 64 {
+                    return Err(CardFail::Bad);
+                }
                 Ok(SignatureBytes::Native(sig.to_vec().into()))
             }
             _ => Err(CardFail::Unsupported("this kind of key".into())),
         }
     }
+
+    /// Signs and checks the card's signature with the keyring's public key before it is used: a card that signed
+    /// with another key, or gave a broken answer, never puts a bad signature into a message.
+    fn checked_sign(&self, hash: HashAlgorithm, digest: &[u8]) -> Result<SignatureBytes, CardFail> {
+        use pgp::types::VerifyingKey;
+        let sig = self.card_sign(hash, digest)?;
+        let ok = match &self.comp {
+            Component::Primary(k) => k.verify(hash, digest, &sig).is_ok(),
+            Component::Sub(k) => k.verify(hash, digest, &sig).is_ok(),
+        };
+        if ok {
+            Ok(sig)
+        } else {
+            Err(CardFail::NotThisCard)
+        }
+    }
+}
+
+/// The component of `key` with the card's signing fingerprint, if it may sign at `now`: the primary key when the key
+/// is neither revoked nor expired and its latest self-signature allows signing (or says nothing), else a subkey whose
+/// latest binding allows signing and has not expired.
+pub fn signing_component(key: &SignedPublicKey, fpr: &[u8; 20], now: i64) -> Option<Component> {
+    let info = crate::crypto::openpgp::info(key);
+    if info.revoked || info.expires.is_some_and(|at| at < now) {
+        return None;
+    }
+    if key.primary_key.fingerprint().as_bytes() == fpr {
+        let latest = key
+            .details
+            .users
+            .iter()
+            .flat_map(|u| u.signatures.iter())
+            .chain(key.details.direct_signatures.iter())
+            .filter(|s| s.created().is_some())
+            .max_by_key(|s| s.created().map(|t| t.as_secs()));
+        let may = latest.is_none_or(|s| {
+            let f = s.key_flags();
+            f.sign() || !(f.certify() || f.encrypt_comms() || f.encrypt_storage())
+        });
+        return may.then(|| Component::Primary(key.primary_key.clone()));
+    }
+    for sub in &key.public_subkeys {
+        if sub.key.fingerprint().as_bytes() != fpr {
+            continue;
+        }
+        let binding =
+            sub.signatures.iter().filter(|s| s.created().is_some()).max_by_key(|s| s.created().map(|t| t.as_secs()))?;
+        if !binding.key_flags().sign() {
+            return None;
+        }
+        let created = i64::from(sub.key.created_at().as_secs());
+        if binding.key_expiration_time().is_some_and(|d| created + i64::from(d.as_secs()) < now) {
+            return None;
+        }
+        return Some(Component::Sub(sub.key.clone()));
+    }
+    None
 }
 
 impl SigningKey for CardSigner<'_> {
     fn sign(&self, _key_pw: &Password, hash: HashAlgorithm, data: &[u8]) -> pgp::errors::Result<SignatureBytes> {
-        self.card_sign(hash, data).map_err(|e| {
+        self.checked_sign(hash, data).map_err(|e| {
             *self.session.failure.borrow_mut() = Some(e);
             pgp::errors::Error::Message { message: "the security key did not sign".into(), backtrace: None }
         })
@@ -289,6 +372,7 @@ impl SigningKey for CardSigner<'_> {
     fn hash_alg(&self) -> HashAlgorithm {
         match self.comp.public_params() {
             PublicParams::ECDSA(pgp::types::EcdsaPublicParams::P384 { .. }) => HashAlgorithm::Sha384,
+            PublicParams::ECDSA(pgp::types::EcdsaPublicParams::P521 { .. }) => HashAlgorithm::Sha512,
             _ => HashAlgorithm::Sha256,
         }
     }

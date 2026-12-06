@@ -98,6 +98,10 @@ pub fn where_to_ask(cert: &Certificate) -> Where {
     for e in exts.filter(|e| e.extn_id == OID_CRL_DP) {
         if let Ok(dps) = CrlDistributionPoints::from_der(e.extn_value.as_bytes()) {
             for dp in dps.0 {
+                // A point limited to some reasons or served by another issuer is not the whole answer: skipped.
+                if dp.reasons.is_some() || dp.crl_issuer.is_some() {
+                    continue;
+                }
                 if let Some(DistributionPointName::FullName(names)) = &dp.distribution_point {
                     if let Some(url) = names.iter().find_map(uri_of) {
                         return Where::Crl(url);
@@ -225,6 +229,24 @@ fn responder_ok(responder: &Certificate, issuer: &Certificate, now: i64) -> bool
         .any(|e| ExtendedKeyUsage::from_der(e.extn_value.as_bytes()).is_ok_and(|eku| eku.0.contains(&OID_OCSP_SIGNING)))
 }
 
+/// The issuer's name and key hashed with the algorithm `alg` (SHA-1 or SHA-2), as a certificate id carries them.
+fn cert_id_with(issuer: &Certificate, alg: &ObjectIdentifier) -> Option<(Vec<u8>, Vec<u8>)> {
+    use sha2::{Sha256, Sha384, Sha512};
+    const SHA256: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.2.1");
+    const SHA384: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.2.2");
+    const SHA512: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.2.3");
+    let name = issuer.tbs_certificate.subject.to_der().ok()?;
+    let key = issuer.tbs_certificate.subject_public_key_info.subject_public_key.raw_bytes();
+    let h = |f: fn(&[u8]) -> Vec<u8>| (f(&name), f(key));
+    Some(match *alg {
+        OID_SHA1 => h(|d| Sha1::digest(d).to_vec()),
+        SHA256 => h(|d| Sha256::digest(d).to_vec()),
+        SHA384 => h(|d| Sha384::digest(d).to_vec()),
+        SHA512 => h(|d| Sha512::digest(d).to_vec()),
+        _ => return None,
+    })
+}
+
 /// Reads and checks an OCSP answer for `cert`.
 pub fn read_ocsp(answer: &[u8], cert: &Certificate, issuer: &Certificate, host: &str, now: i64) -> Revocation {
     let no = |why: &str| not_checked("OCSP", host, why);
@@ -258,11 +280,12 @@ pub fn read_ocsp(answer: &[u8], cert: &Certificate, issuer: &Certificate, host: 
     };
     let Ok(list_der) = list.to_der() else { return no("the answer could not be read") };
     let Ok(responses) = Vec::<SingleResponse>::from_der(&list_der) else { return no("the answer could not be read") };
+    // The id in the answer is compared with the same hash it names; an unknown hash matches nothing.
     let Some(single) = responses.into_iter().find(|r| {
         r.cert_id.serial_number == want.serial_number
-            && (r.cert_id.hash_algorithm.oid != OID_SHA1
-                || (r.cert_id.issuer_name_hash == want.issuer_name_hash
-                    && r.cert_id.issuer_key_hash == want.issuer_key_hash))
+            && cert_id_with(issuer, &r.cert_id.hash_algorithm.oid).is_some_and(|(n, k)| {
+                r.cert_id.issuer_name_hash.as_bytes() == n && r.cert_id.issuer_key_hash.as_bytes() == k
+            })
     }) else {
         return no("the answer is about another certificate");
     };
@@ -294,12 +317,71 @@ pub fn read_ocsp(answer: &[u8], cert: &Certificate, issuer: &Certificate, host: 
     Revocation { status, method: "OCSP".into(), host: host.into(), revoked_at, valid_until: next, detail: None }
 }
 
-/// Reads and checks a CRL for `cert`.
-pub fn read_crl(answer: &[u8], cert: &Certificate, issuer: &Certificate, host: &str, now: i64) -> Revocation {
+/// Whether a CRL speaks for every certificate of the point it was fetched from: not a delta, no extension this code
+/// does not know marked critical, and an issuing distribution point (if any) that names the URL and is not limited.
+fn crl_scope_ok(crl: &CertificateList, url: &str) -> Result<(), &'static str> {
+    const CRL_NUMBER: &str = "2.5.29.20";
+    const DELTA: &str = "2.5.29.27";
+    const IDP: &str = "2.5.29.28";
+    const AKI: &str = "2.5.29.35";
+    const REASON: &str = "2.5.29.21";
+    const INVALIDITY: &str = "2.5.29.24";
+    for e in crl.tbs_cert_list.crl_extensions.iter().flatten() {
+        let oid = e.extn_id.to_string();
+        match oid.as_str() {
+            DELTA => return Err("only a change list was offered"),
+            IDP => {
+                let Ok(idp) =
+                    x509_cert::ext::pkix::crl::dp::IssuingDistributionPoint::from_der(e.extn_value.as_bytes())
+                else {
+                    return Err("the list could not be read");
+                };
+                if idp.only_contains_user_certs
+                    || idp.only_contains_ca_certs
+                    || idp.only_contains_attribute_certs
+                    || idp.only_some_reasons.is_some()
+                    || idp.indirect_crl
+                {
+                    return Err("the list covers only part of the certificates");
+                }
+                if let Some(DistributionPointName::FullName(names)) = &idp.distribution_point {
+                    if !names.iter().filter_map(uri_of).any(|u| u == url) {
+                        return Err("the list is for another place");
+                    }
+                }
+            }
+            CRL_NUMBER | AKI => {}
+            _ if e.critical => return Err("the list has a part this app does not read"),
+            _ => {}
+        }
+    }
+    for r in crl.tbs_cert_list.revoked_certificates.iter().flatten() {
+        for e in r.crl_entry_extensions.iter().flatten() {
+            let oid = e.extn_id.to_string();
+            if e.critical && oid != REASON && oid != INVALIDITY {
+                return Err("the list has a part this app does not read");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Reads and checks a CRL for `cert`, fetched from `url`.
+pub fn read_crl(
+    answer: &[u8],
+    url: &str,
+    cert: &Certificate,
+    issuer: &Certificate,
+    host: &str,
+    now: i64,
+) -> Revocation {
     let no = |why: &str| not_checked("CRL", host, why);
     let Ok(crl) = CertificateList::from_der(answer) else { return no("the list could not be read") };
     if crl.tbs_cert_list.issuer != issuer.tbs_certificate.subject {
         return no("the list is from another authority");
+    }
+    if let Err(why) = crl_scope_ok(&crl, url) {
+        return no(why);
     }
     let Ok(tbs) = crl.tbs_cert_list.to_der() else { return no("the list could not be read") };
     let Some(sig) = crl.signature.as_bytes() else { return no("the list could not be read") };
@@ -330,13 +412,69 @@ pub fn read_crl(answer: &[u8], cert: &Certificate, issuer: &Certificate, host: &
 pub const MAX_ANSWER: usize = 10 << 20;
 
 /// One request: an OCSP POST or a CRL GET. No cookies, no credentials, a generic agent, redirects not followed.
+/// Whether an address may be asked: a public one only. Loopback is allowed in debug builds (tests, the emulator).
+fn public_address(ip: std::net::IpAddr) -> bool {
+    use std::net::IpAddr;
+    if ip.is_loopback() {
+        return cfg!(debug_assertions);
+    }
+    match ip {
+        IpAddr::V4(v4) => {
+            !(v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || v4.is_documentation()
+                || v4.octets()[0] == 0
+                || (v4.octets()[0] == 100 && (64..128).contains(&v4.octets()[1])))
+        }
+        IpAddr::V6(v6) => {
+            let seg = v6.segments()[0];
+            !(v6.is_unspecified()
+                || v6.is_multicast()
+                || (seg & 0xfe00) == 0xfc00
+                || (seg & 0xffc0) == 0xfe80
+                || v6.to_ipv4_mapped().is_some_and(|v4| !public_address(std::net::IpAddr::V4(v4))))
+        }
+    }
+}
+
+/// Checks the address the certificate names and resolves it once: http or https, no user info, the standard port
+/// (any port in debug builds), and only public addresses. The request then goes to exactly the address checked.
+async fn target(url: &str) -> Result<(url::Url, String, std::net::SocketAddr), String> {
+    let parsed = url::Url::parse(url).map_err(|_| "the address could not be read".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") || !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("the certificate names an address this app does not ask".into());
+    }
+    let port = parsed.port_or_known_default().ok_or("the address has no port")?;
+    if parsed.port().is_some() && !cfg!(debug_assertions) && port != 80 && port != 443 {
+        return Err("the certificate names an unusual port".into());
+    }
+    let host = parsed.host_str().ok_or("the address has no host")?.to_string();
+    let bare = host.trim_start_matches('[').trim_end_matches(']').to_string();
+    let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((bare.as_str(), port))
+        .await
+        .map_err(|_| "the server could not be found".to_string())?
+        .collect();
+    let Some(first) = addrs.first().copied() else { return Err("the server could not be found".into()) };
+    if !addrs.iter().all(|a| public_address(a.ip())) {
+        return Err("the certificate names a private address".into());
+    }
+    Ok((parsed, bare, first))
+}
+
 pub async fn fetch(url: &str, ocsp_body: Option<Vec<u8>>) -> Result<Vec<u8>, String> {
+    let (parsed, host, addr) = target(url).await?;
     let client = reqwest::Client::builder()
+        .resolve(&host, addr)
+        .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(std::time::Duration::from_secs(20))
         .user_agent("kweb-mail")
         .build()
         .map_err(|_| "no connection could be made".to_string())?;
+    let url = parsed.as_str();
     let request = match ocsp_body {
         Some(body) => client.post(url).header("Content-Type", "application/ocsp-request").body(body),
         None => client.get(url),
@@ -375,7 +513,7 @@ pub async fn check(cert_der: &[u8], issuer_der: &[u8], now: i64) -> Revocation {
         Where::Crl(url) => {
             let host = host_of(&url);
             match fetch(&url, None).await {
-                Ok(answer) => read_crl(&answer, &cert, &issuer, &host, now),
+                Ok(answer) => read_crl(&answer, &url, &cert, &issuer, &host, now),
                 Err(e) => not_checked("CRL", &host, &e),
             }
         }

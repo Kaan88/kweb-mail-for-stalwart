@@ -17,6 +17,8 @@ required-features = ["bindgen"]
 
 [features]
 bindgen = ["uniffi/cli"]
+# The TCP card transport of dev/cardsim, for the CLI developer tools only; never in the app.
+dev-card = []
 
 [dependencies]
 uniffi = "0.32"

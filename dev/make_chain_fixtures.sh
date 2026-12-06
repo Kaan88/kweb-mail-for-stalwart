@@ -39,6 +39,27 @@ basicConstraints = critical,CA:TRUE
 keyUsage = critical,keyCertSign,cRLSign
 subjectKeyIdentifier = hash
 authorityKeyIdentifier = keyid
+[ca_tls]
+basicConstraints = critical,CA:TRUE
+keyUsage = critical,keyCertSign,cRLSign
+extendedKeyUsage = serverAuth
+[ca_nc]
+basicConstraints = critical,CA:TRUE
+keyUsage = critical,keyCertSign,cRLSign
+nameConstraints = permitted;email:example.org
+[crl_idp_user]
+issuingDistributionPoint = critical,@idp_user
+[idp_user]
+fullname = URI:$CRL_URL
+onlyuser = TRUE
+[crl_idp_other]
+issuingDistributionPoint = critical,@idp_other
+[idp_other]
+fullname = URI:http://127.0.0.1:18766/other.crl
+[crl_idp_same]
+issuingDistributionPoint = critical,@idp_same
+[idp_same]
+fullname = URI:$CRL_URL
 [leaf]
 basicConstraints = CA:FALSE
 keyUsage = critical,digitalSignature,keyEncipherment
@@ -80,6 +101,14 @@ openssl ca -batch -config root/ca.cnf -extensions ca_ext -in inter.csr -out inte
   -startdate 20250101000000Z -enddate 21250101000000Z 2>/dev/null
 mkca inter
 
+# Two more intermediates under the root: one for web servers only, one with name constraints.
+for ca in tlsca:ca_tls ncca:ca_nc; do
+  name=${ca%%:*}; ext=${ca##*:}
+  openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout $name.key -out $name.csr     -subj "/CN=Kweb Test $name" 2>/dev/null
+  openssl ca -batch -config root/ca.cnf -extensions $ext -in $name.csr -out $name.pem -notext     -startdate 20250101000000Z -enddate 21250101000000Z 2>/dev/null
+  mkca $name
+done
+
 leaf() { # name ext san start end
   openssl req -new -newkey rsa:2048 -nodes -keyout "$1.key" -out "$1.csr" -subj "/CN=$1" 2>/dev/null
   SAN="$3" openssl ca -batch -config inter/ca.cnf -extensions "$2" -in "$1.csr" -out "$1.pem" -notext \
@@ -95,6 +124,16 @@ leaf crlonly leaf_crl_only dave@example.org 20250101000000Z 21250101000000Z
 leaf responder ocsp responder 20250101000000Z 21250101000000Z
 SAN=x openssl ca -batch -config inter/ca.cnf -revoke revoked.pem -crl_reason keyCompromise 2>/dev/null
 SAN=x openssl ca -batch -config inter/ca.cnf -gencrl -out inter.crl.pem 2>/dev/null
+for kind in user other same; do
+  SAN=x openssl ca -batch -config inter/ca.cnf -gencrl -crlexts crl_idp_$kind -out idp-$kind.pem 2>/dev/null
+  openssl crl -in idp-$kind.pem -outform DER -out inter-idp-$kind.crl
+done
+# Leaves under the two other intermediates.
+for pair in viatls:tlsca vianc:ncca; do
+  name=${pair%%:*}; ca=${pair##*:}
+  openssl req -new -newkey rsa:2048 -nodes -keyout $name.key -out $name.csr -subj "/CN=$name" 2>/dev/null
+  SAN=dave@example.org openssl ca -batch -config $ca/ca.cnf -extensions leaf -in $name.csr -out $name.pem -notext     -startdate 20250101000000Z -enddate 21250101000000Z 2>/dev/null
+done
 openssl crl -in inter.crl.pem -outform DER -out inter.crl
 
 # A stranger's key to sign a false answer.
@@ -106,6 +145,9 @@ ocsp() { # cert out signer key extra...
   openssl ocsp -index inter/index.txt -CA inter.pem -rsigner "$s" -rkey "$k" -reqin "$o.req" -respout "$o.resp" "$@" 2>/dev/null
 }
 ocsp good ocsp-good responder.pem responder.key -ndays 36500
+# The same with the certificate id hashed with SHA-256.
+openssl ocsp -issuer inter.pem -sha256 -cert good.pem -no_nonce -reqout sha256.req 2>/dev/null
+openssl ocsp -index inter/index.txt -CA inter.pem -rsigner responder.pem -rkey responder.key -reqin sha256.req   -respout ocsp-good-sha256.resp -ndays 36500 2>/dev/null
 ocsp revoked ocsp-revoked responder.pem responder.key -ndays 36500
 ocsp good ocsp-by-issuer inter.pem inter.key -ndays 36500
 ocsp good ocsp-stranger stranger.pem stranger.key -ndays 36500
@@ -118,16 +160,15 @@ openssl smime -sign -in body.txt -signer good.pem -inkey good.key -certfile inte
   -out signed.txt 2>/dev/null
 sed 's/\r*$/\r/' signed.txt > signed-crlf.txt
 cat head.txt signed-crlf.txt > "$OUT/smime-signed-chain.eml"
-openssl smime -sign -in body.txt -signer revoked.pem -inkey revoked.key -certfile inter.pem -md sha256   -out signed-r.txt 2>/dev/null
-sed 's/*$//' signed-r.txt > signed-r-crlf.txt
-printf 'From: Dave <dave@example.org>
-To: tester@localhost
-Subject: chain, revoked
-' > head-r.txt
+openssl smime -sign -in body.txt -signer revoked.pem -inkey revoked.key -certfile inter.pem -md sha256 \
+  -out signed-r.txt 2>/dev/null
+sed 's/\r*$/\r/' signed-r.txt > signed-r-crlf.txt
+printf 'From: Dave <dave@example.org>\r\nTo: tester@localhost\r\nSubject: chain, revoked\r\n' > head-r.txt
 cat head-r.txt signed-r-crlf.txt > "$OUT/smime-signed-revoked.eml"
 
-for f in root inter good expired tls other critical revoked crlonly responder stranger; do cp "$f.pem" "$OUT/"; done
+for f in root inter good expired tls other critical revoked crlonly responder stranger tlsca ncca viatls vianc; do cp "$f.pem" "$OUT/"; done
 cp good.key "$OUT/good.key"
+cp inter-idp-user.crl inter-idp-other.crl inter-idp-same.crl ocsp-good-sha256.resp "$OUT/"
 cp inter.crl ocsp-good.req ocsp-good.resp ocsp-revoked.resp ocsp-by-issuer.resp ocsp-stranger.resp ocsp-stale.resp "$OUT/"
 # For a live responder (dev/README, Stage 5 checks): index and responder key.
 cp inter/index.txt "$OUT/inter-index.txt"; cp responder.key inter.key "$OUT/"
