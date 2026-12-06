@@ -36,6 +36,7 @@ import uniffi.kweb_core.CryptoNote
 import uniffi.kweb_core.CryptoView
 import uniffi.kweb_core.EncryptionState
 import uniffi.kweb_core.KeyKind
+import uniffi.kweb_core.RevocationStatus
 import uniffi.kweb_core.SignatureState
 
 /** The words of the chip: one line. The signer's name is only said for a signature that is good news. */
@@ -52,6 +53,7 @@ internal fun chipText(v: CryptoView): String {
     val res = when (v.encryption) {
         EncryptionState.NEED_KEY -> R.string.crypto_chip_need_key
         EncryptionState.NEED_PASSPHRASE -> R.string.crypto_chip_need_passphrase
+        EncryptionState.NEED_CARD -> R.string.crypto_chip_need_card
         EncryptionState.WRONG_PASSPHRASE -> R.string.crypto_chip_wrong_passphrase
         EncryptionState.NO_INTEGRITY -> R.string.crypto_chip_no_integrity
         EncryptionState.UNSUPPORTED -> R.string.crypto_chip_enc_unsupported
@@ -64,6 +66,7 @@ internal fun chipText(v: CryptoView): String {
         SignatureState.KEY_CHANGED -> stringResource(R.string.crypto_chip_key_changed)
         SignatureState.FIRST_SEEN_KEY -> stringResource(R.string.crypto_chip_first_seen)
         SignatureState.CERTIFICATE_NOT_CHECKED -> stringResource(R.string.crypto_chip_cert_not_checked)
+        SignatureState.CERTIFICATE_VALID -> stringResource(R.string.crypto_chip_cert_valid, name)
         SignatureState.OTHER_ADDRESS -> stringResource(R.string.crypto_chip_other_address)
         SignatureState.NO_KEY -> stringResource(R.string.crypto_chip_no_key)
         SignatureState.INVALID -> stringResource(R.string.crypto_chip_invalid)
@@ -80,6 +83,7 @@ internal fun whyRes(v: CryptoView): Int = when (v.encryption) {
     EncryptionState.DECRYPTED -> signatureWhy(v) ?: R.string.crypto_why_decrypted
     EncryptionState.NEED_KEY -> R.string.crypto_why_need_key
     EncryptionState.NEED_PASSPHRASE -> R.string.crypto_why_need_passphrase
+    EncryptionState.NEED_CARD -> R.string.crypto_why_need_card
     EncryptionState.WRONG_PASSPHRASE -> R.string.crypto_why_wrong_passphrase
     EncryptionState.NO_INTEGRITY -> R.string.crypto_why_no_integrity
     EncryptionState.UNSUPPORTED -> R.string.crypto_why_enc_unsupported
@@ -94,6 +98,7 @@ private fun signatureWhy(v: CryptoView): Int? = when (v.signature) {
     SignatureState.KEY_CHANGED -> R.string.crypto_why_key_changed
     SignatureState.FIRST_SEEN_KEY -> R.string.crypto_why_first_seen
     SignatureState.CERTIFICATE_NOT_CHECKED -> R.string.crypto_why_cert_not_checked
+    SignatureState.CERTIFICATE_VALID -> R.string.crypto_why_cert_valid
     SignatureState.OTHER_ADDRESS -> R.string.crypto_why_other_address
     SignatureState.NO_KEY -> R.string.crypto_why_no_key
     SignatureState.INVALID -> R.string.crypto_why_invalid
@@ -161,6 +166,9 @@ fun CryptoDialog(
     onRetry: () -> Unit,
     onTakeOffer: (String) -> Unit,
     onPassphrase: (() -> Unit)? = null,
+    onCard: (() -> Unit)? = null,
+    revocation: RevocationUi? = null,
+    onCheckRevocation: (() -> Unit)? = null,
 ) {
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -170,6 +178,10 @@ fun CryptoDialog(
             ui == CryptoUi.Failed -> ({ TextButton(onClick = onRetry) { Text(stringResource(R.string.crypto_retry)) } })
             ui is CryptoUi.Ready && onPassphrase != null && CryptoRules.needsPassphrase(ui.view) ->
                 ({ TextButton(onClick = onPassphrase) { Text(stringResource(R.string.crypto_enter_passphrase)) } })
+            ui is CryptoUi.Ready && onCard != null && ui.view.encryption == EncryptionState.NEED_CARD ->
+                ({ TextButton(onClick = onCard) { Text(stringResource(R.string.card_use)) } })
+            ui is CryptoUi.Ready && onCheckRevocation != null && ui.view.signature == SignatureState.CERTIFICATE_VALID && revocation !is RevocationUi.Asking ->
+                ({ TextButton(onClick = onCheckRevocation) { Text(stringResource(R.string.crypto_check_revocation)) } })
             else -> null
         },
         text = {
@@ -177,7 +189,7 @@ fun CryptoDialog(
                 when (ui) {
                     CryptoUi.Checking -> Text(stringResource(R.string.crypto_chip_checking))
                     CryptoUi.Failed -> Text(stringResource(R.string.crypto_chip_failed))
-                    is CryptoUi.Ready -> ReadyBody(ui.view, onTakeOffer)
+                    is CryptoUi.Ready -> ReadyBody(ui.view, onTakeOffer, revocation)
                 }
             }
         },
@@ -185,9 +197,35 @@ fun CryptoDialog(
 }
 
 @Composable
-private fun ReadyBody(v: CryptoView, onTakeOffer: (String) -> Unit) {
-    val detail = v.detail ?: stringResource(R.string.crypto_why_no_detail)
+private fun RevocationLine(r: RevocationUi?) {
+    val text = when (r) {
+        null -> stringResource(R.string.crypto_revocation_explain)
+        RevocationUi.Asking -> stringResource(R.string.crypto_revocation_asking)
+        is RevocationUi.Failed -> stringResource(R.string.crypto_revocation_failed, r.reason.orEmpty())
+        is RevocationUi.Done -> {
+            val res = r.result
+            when (res.status) {
+                RevocationStatus.GOOD -> stringResource(R.string.crypto_revocation_good, res.method, res.host)
+                RevocationStatus.REVOKED -> stringResource(R.string.crypto_revocation_revoked, res.method, res.host)
+                RevocationStatus.UNKNOWN -> stringResource(R.string.crypto_revocation_unknown, res.method, res.host)
+                RevocationStatus.NOT_CHECKED -> stringResource(R.string.crypto_revocation_not_checked, res.detail.orEmpty())
+            }
+        }
+    }
+    val bad = (r as? RevocationUi.Done)?.result?.status == RevocationStatus.REVOKED
+    Text(text, style = MaterialTheme.typography.bodyMedium, color = if (bad) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = if (bad) FontWeight.Medium else null)
+}
+
+@Composable
+private fun ReadyBody(v: CryptoView, onTakeOffer: (String) -> Unit, revocation: RevocationUi? = null) {
+    val detail = if (v.signature == SignatureState.CERTIFICATE_VALID && v.encryption != EncryptionState.NEED_CARD) {
+        v.issuedBy.orEmpty()
+    } else {
+        v.detail ?: stringResource(R.string.crypto_why_no_detail)
+    }
     Text(stringResource(whyRes(v), detail), style = MaterialTheme.typography.bodyMedium)
+    // The answer of a revocation check goes right under the verdict it may overturn.
+    if (v.signature == SignatureState.CERTIFICATE_VALID || revocation is RevocationUi.Done) RevocationLine(revocation)
     if (v.from.isNotBlank()) {
         Text(stringResource(R.string.crypto_from_line, v.from), style = MaterialTheme.typography.bodyMedium)
     }

@@ -41,6 +41,7 @@ class KwebApp : Application() {
             }
             // A downloaded update that is no longer newer than the installed version (it was installed) goes.
             ovh.kweb.mail.background.UpdateFiles.sweep(this)
+            ovh.kweb.mail.card.TrustAnchors.apply(this, UiPrefs(this).smimeAnchors)
             val accounts = Accounts.load(this)
             if (accounts.isEmpty()) return
             // Files of an opened encrypted message are only kept while its screen is open; a crash or kill may have left some.

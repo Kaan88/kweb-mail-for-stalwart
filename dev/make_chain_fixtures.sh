@@ -118,6 +118,13 @@ openssl smime -sign -in body.txt -signer good.pem -inkey good.key -certfile inte
   -out signed.txt 2>/dev/null
 sed 's/\r*$/\r/' signed.txt > signed-crlf.txt
 cat head.txt signed-crlf.txt > "$OUT/smime-signed-chain.eml"
+openssl smime -sign -in body.txt -signer revoked.pem -inkey revoked.key -certfile inter.pem -md sha256   -out signed-r.txt 2>/dev/null
+sed 's/*$//' signed-r.txt > signed-r-crlf.txt
+printf 'From: Dave <dave@example.org>
+To: tester@localhost
+Subject: chain, revoked
+' > head-r.txt
+cat head-r.txt signed-r-crlf.txt > "$OUT/smime-signed-revoked.eml"
 
 for f in root inter good expired tls other critical revoked crlonly responder stranger; do cp "$f.pem" "$OUT/"; done
 cp good.key "$OUT/good.key"

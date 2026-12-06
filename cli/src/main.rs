@@ -77,6 +77,11 @@ fn watch_lock(dir: &Path) -> Result<File, String> {
 }
 
 fn open_core(dir: &Path) -> Result<Arc<Core>, String> {
+    // S/MIME trust anchors for the chain check (M9 stage 5): PEM certificates in the file KWEB_SMIME_ANCHORS.
+    if let Ok(path) = std::env::var("KWEB_SMIME_ANCHORS") {
+        let pem = std::fs::read(&path).map_err(|e| format!("{path}: {e}"))?;
+        kweb_core::crypto::chain::set_anchors(kweb_core::crypto::smime::parse_certificates(&pem));
+    }
     let db: PathBuf = dir.join("cache.db");
     let secrets = FileSecrets::new(dir.join("secrets.json"));
     Core::new(db.to_string_lossy().into_owned(), Arc::new(secrets)).map_err(|e| e.to_string())

@@ -10,7 +10,10 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ovh.kweb.mail.background.Background
+import uniffi.kweb_core.CardTransport
 import uniffi.kweb_core.Core
+import uniffi.kweb_core.Exception as CoreException
+import uniffi.kweb_core.Revocation
 import uniffi.kweb_core.CryptoKind
 import uniffi.kweb_core.CryptoView
 
@@ -104,6 +107,57 @@ class CryptoController(
         }
     }
 
+    /** What a revocation check on the user's tap said, per message (null while asking). */
+    private val revocationFlow = MutableStateFlow<Map<String, RevocationUi>>(emptyMap())
+    val revocations: StateFlow<Map<String, RevocationUi>> get() = revocationFlow
+
+    /** The user tapped "Check revocation": the authority is asked about this one certificate (network). */
+    fun checkRevocation(messageId: String) {
+        val mine = generation
+        revocationFlow.update { it + (messageId to RevocationUi.Asking) }
+        scope.launch {
+            val result = try {
+                withContext(io) { RevocationUi.Done(core().cryptoCheckRevocation(messageId)) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: CoreException) {
+                Log.w(Background.TAG, "revocation check failed: ${e.javaClass.simpleName}")
+                RevocationUi.Failed((e as? CoreException.Invalid)?.msg)
+            }
+            if (mine != generation) return@launch
+            revocationFlow.update { it + (messageId to result) }
+            // A revoked certificate is no longer good news: the chip says so too.
+            if (result is RevocationUi.Done && result.result.status == uniffi.kweb_core.RevocationStatus.REVOKED) {
+                stateFlow.update { map ->
+                    val ready = map[messageId] as? CryptoUi.Ready ?: return@update map
+                    map + (messageId to CryptoUi.Ready(ready.view.copy(signature = uniffi.kweb_core.SignatureState.KEY_REVOKED)))
+                }
+            }
+        }
+    }
+
+    /**
+     * Opens an encrypted message with a security key the user presented and its PIN. [onDone] gets null when it
+     * opened, else the core's plain words (a wrong PIN, the card taken away); the message's state stays as it was.
+     */
+    fun openWithCard(messageId: String, transport: CardTransport, pin: String, onDone: (String?) -> Unit) {
+        val mine = generation
+        scope.launch {
+            val result = try {
+                withContext(io) { core().cryptoOpenWithCard(messageId, pin, transport) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: CoreException) {
+                Log.w(Background.TAG, "opening with a security key failed: ${e.javaClass.simpleName}")
+                if (mine == generation) onDone((e as? CoreException.Invalid)?.msg ?: "")
+                return@launch
+            }
+            if (mine != generation) return@launch
+            stateFlow.update { it + (messageId to CryptoUi.Ready(result)) }
+            onDone(null)
+        }
+    }
+
     /** Adds a key the message carries, then checks the message again. */
     fun takeOffer(messageId: String, offerId: String, onFailed: () -> Unit) {
         val mine = generation
@@ -125,5 +179,14 @@ class CryptoController(
         generation++
         asked.clear()
         stateFlow.value = emptyMap()
+        revocationFlow.value = emptyMap()
     }
+}
+
+sealed interface RevocationUi {
+    data object Asking : RevocationUi
+
+    data class Done(val result: Revocation) : RevocationUi
+
+    data class Failed(val reason: String?) : RevocationUi
 }

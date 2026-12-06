@@ -107,7 +107,7 @@
     <string name="crypto_note_signature_expired">The signature itself had expired.</string>
     <string name="crypto_note_signed_inside">The message was signed inside the encryption.</string>
     <string name="crypto_note_not_searchable">Encrypted mail cannot be searched by its text on the server.</string>
-    <string name="crypto_note_smime_no_revocation">For S/MIME no chain of trust and no revocation list is checked.</string>
+    <string name="crypto_note_smime_no_revocation">For S/MIME, revocation is not checked unless you ask for it.</string>
 
     <string name="crypto_offer_title">A key came with this message</string>
     <string name="crypto_offer_add">Add to my keys</string>
@@ -153,4 +153,36 @@
     <string name="crypto_wkd_found">A key for %1$s was found and added.</string>
     <string name="crypto_wkd_failed">Nothing was found.</string>
     <string name="crypto_from_wkd">Found by a key directory lookup for %1$s</string>
+    <!-- M9 stage 5: certificate chains, revocation, security keys -->
+    <string name="crypto_chip_cert_valid">Signed by %1$s, certificate checked</string>
+    <string name="crypto_why_cert_valid">The signature is valid, nothing was changed after signing, and the certificate names the address the message is from. The certificate was issued by %1$s, which leads to an authority this phone trusts, and it is within its dates and meant for mail. Whether it was revoked is not checked unless you ask below.</string>
+    <string name="crypto_chip_need_card">Encrypted, security key needed</string>
+    <string name="crypto_why_need_card">The message is encrypted for a key of yours that is on a security key. Hold the key to the back of the phone or plug it in, and enter its PIN.</string>
+    <string name="crypto_check_revocation">Check revocation</string>
+    <string name="crypto_revocation_explain">Revocation was not checked. Checking asks the authority about this certificate, which tells it that you are reading a message signed with it.</string>
+    <string name="crypto_revocation_asking">Asking the authority…</string>
+    <string name="crypto_revocation_good">Not revoked (%1$s answer from %2$s).</string>
+    <string name="crypto_revocation_revoked">The certificate has been REVOKED (%1$s answer from %2$s). Do not trust this signature.</string>
+    <string name="crypto_revocation_unknown">The authority does not know this certificate (%1$s answer from %2$s).</string>
+    <string name="crypto_revocation_not_checked">Revocation could not be checked: %1$s.</string>
+    <string name="crypto_revocation_failed">Revocation could not be checked. %1$s</string>
+    <string name="crypto_anchors_title">Trust the phone\'s certificate authorities</string>
+    <string name="crypto_anchors_detail">Check S/MIME certificates against the authorities Android trusts (including ones you added). Android does not say which of them are meant for mail, so an authority trusted for websites counts here too.</string>
+    <string name="card_use">Use security key</string>
+    <string name="card_continue">Continue</string>
+    <string name="card_pin">PIN</string>
+    <string name="card_pin_body">Enter the PIN of your security key. It is sent to the key only and not kept.</string>
+    <string name="card_waiting">Hold your security key to the back of the phone, or plug it in.</string>
+    <string name="card_working">Working with the security key…</string>
+    <string name="card_hold_still">Keep it there until this closes.</string>
+    <string name="card_failed">The security key could not be used.</string>
+    <string name="card_new_pin">Enter the PIN again</string>
+    <string name="card_open_title">Open with security key</string>
+    <string name="card_sign_title">Sign with security key</string>
+    <string name="card_link_title">Link a security key</string>
+    <string name="card_link">Link a security key</string>
+    <string name="card_link_detail">Use the OpenPGP keys on a YubiKey or similar. Add its public key first (from a file or a key directory).</string>
+    <string name="card_linked">Linked: %1$s</string>
+    <string name="card_on_key">On security key %1$s</string>
+    <string name="card_unlink">Unlink</string>
 </resources>

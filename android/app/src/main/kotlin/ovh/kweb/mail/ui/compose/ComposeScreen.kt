@@ -642,6 +642,16 @@ fun ComposeScreen(draftId: String, prefillTo: Address?, onLeave: () -> Unit, onS
             confirmLabel = R.string.crypto_send_passphrase_go,
         )
     }
+    s.cardPrompt?.let { prompt ->
+        ovh.kweb.mail.ui.crypto.CardPrompt(
+            title = stringResource(R.string.card_sign_title),
+            askPin = true,
+            busy = prompt.busy,
+            error = prompt.error,
+            onCard = vm::submitCard,
+            onDismiss = { if (!prompt.busy) vm.cancelQuestion() },
+        )
+    }
     s.lookupFor?.let { address ->
         AlertDialog(
             onDismissRequest = vm::cancelLookup,

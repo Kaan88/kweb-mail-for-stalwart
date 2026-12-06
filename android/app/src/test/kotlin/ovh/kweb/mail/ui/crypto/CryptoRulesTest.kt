@@ -19,14 +19,17 @@ class CryptoRulesTest {
         content: CryptoContent? = null,
         remoteBlocked: Boolean = false,
     ) = CryptoView(
-        CryptoKind.PGP_SIGNED, signature, null, "a@x.test", encryption, true, content, emptyList(), emptyList(), remoteBlocked, null, null,
+        CryptoKind.PGP_SIGNED, signature, null, "a@x.test", encryption, true, content, emptyList(), emptyList(), remoteBlocked, null, null, null,
     )
 
     private fun body() = MessageBody("m", "b", emptyList(), emptyList(), emptyList(), emptyList(), null, "<p>server</p>", "server", emptyList(), false)
 
     @Test fun onlyAValidSignatureFromTheFromAddressIsGoodNews() {
         assertEquals(CryptoRules.Tone.GOOD, CryptoRules.tone(view(SignatureState.VERIFIED)))
-        for (s in SignatureState.values().filter { it != SignatureState.VERIFIED && it != SignatureState.NOT_SIGNED }) {
+        // A certificate chain to a trusted authority, within its dates, for mail and the From address, is good news too.
+        assertEquals(CryptoRules.Tone.GOOD, CryptoRules.tone(view(SignatureState.CERTIFICATE_VALID)))
+        val good = setOf(SignatureState.VERIFIED, SignatureState.CERTIFICATE_VALID, SignatureState.NOT_SIGNED)
+        for (s in SignatureState.values().filter { it !in good }) {
             assertTrue("$s", CryptoRules.tone(view(s)) != CryptoRules.Tone.GOOD)
         }
     }

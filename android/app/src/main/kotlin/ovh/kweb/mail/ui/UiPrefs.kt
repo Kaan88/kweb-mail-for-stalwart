@@ -92,6 +92,11 @@ class UiPrefs(context: Context) {
         get() = prefs.getBoolean(UPDATE_WEEKLY, true)
         set(value) = prefs.edit { putBoolean(UPDATE_WEEKLY, value) }
 
+    /** S/MIME certificates are checked against the phone's certificate authorities (on by default; M9 stage 5). */
+    var smimeAnchors: Boolean
+        get() = prefs.getBoolean(SMIME_ANCHORS, true)
+        set(value) = prefs.edit { putBoolean(SMIME_ANCHORS, value) }
+
     /** When the update check last got an answer (milliseconds); 0 for never. */
     var updateLastChecked: Long
         get() = prefs.getLong(UPDATE_CHECKED, 0L)
@@ -194,6 +199,7 @@ class UiPrefs(context: Context) {
         const val REPLY_ALL = "actions_reply_all"
         const val SMART_COMPLETION = "compose_smart_completion"
         const val UPDATE_WEEKLY = "update_weekly"
+        const val SMIME_ANCHORS = "smime_anchors"
         const val UPDATE_CHECKED = "update_last_checked"
         const val UPDATE_LATEST = "update_latest"
         const val UPDATE_PAGE = "update_page_url"

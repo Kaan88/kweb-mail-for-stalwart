@@ -87,6 +87,8 @@ data class ComposeState(
     val check: SendCheck? = null,
     /** The signing key is locked: its passphrase is asked for before anything is sent. */
     val passphrasePrompt: PassphrasePrompt? = null,
+    /** The signing key is on a security key: the card and its PIN are asked for before the message is made. */
+    val cardPrompt: CardSendPrompt? = null,
     /** The text quotes an encrypted message and the reply is not encrypted: sending asks first. */
     val confirmPlain: ComposeAction? = null,
     /** The address whose key the user is about to look for (the question is open), and a lookup that is running. */
@@ -132,6 +134,8 @@ sealed interface ComposeAction {
 
 /** The question for the passphrase of the signing key. [wrong]: the last one did not open it. */
 data class PassphrasePrompt(val action: ComposeAction, val keyName: String, val wrong: Boolean)
+
+data class CardSendPrompt(val action: ComposeAction, val busy: Boolean = false, val error: String? = null)
 
 /** What the screen has to do once. */
 sealed interface ComposeEvent {
@@ -827,6 +831,7 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
             val key = check.needsPassphrase
             when {
                 !check.ready -> updateIn(mine) { it.copy(sending = false, error = check.problem ?: context.getString(R.string.crypto_send_check_failed)) }
+                check.needsCard != null -> updateIn(mine) { it.copy(cardPrompt = CardSendPrompt(action)) }
                 key != null -> updateIn(mine) { it.copy(passphrasePrompt = PassphrasePrompt(action, key, wrong = false)) }
                 check.quotesDecryptedUnencrypted && !plainConfirmed -> updateIn(mine) { it.copy(confirmPlain = action) }
                 else -> run(action, null, false, mine)
@@ -841,8 +846,15 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
         run(prompt.action, passphrase, keep, epoch)
     }
 
+    /** A security key was presented for signing, with its PIN. */
+    fun submitCard(transport: uniffi.kweb_core.CardTransport, pin: String) {
+        val prompt = state.cardPrompt ?: return
+        update { it.copy(cardPrompt = prompt.copy(busy = true, error = null)) }
+        run(prompt.action, null, false, epoch, card = transport to pin)
+    }
+
     /** The passphrase question or the plain-reply question was dismissed: nothing was sent. */
-    fun cancelQuestion() = update { it.copy(passphrasePrompt = null, confirmPlain = null, sending = false) }
+    fun cancelQuestion() = update { it.copy(passphrasePrompt = null, confirmPlain = null, cardPrompt = null, sending = false) }
 
     /** "Send without encrypting" was confirmed. */
     fun confirmPlainSend() {
@@ -851,7 +863,13 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
         begin(action, plainConfirmed = true)
     }
 
-    private fun run(action: ComposeAction, passphrase: String?, keep: Boolean, mine: Int) {
+    private fun run(
+        action: ComposeAction,
+        passphrase: String?,
+        keep: Boolean,
+        mine: Int,
+        card: Pair<uniffi.kweb_core.CardTransport, String>? = null,
+    ) {
         val context = getApplication<Application>()
         val undoSeconds = ovh.kweb.mail.ui.UiPrefs(context).undoSeconds.toUInt()
         viewModelScope.launch {
@@ -863,13 +881,15 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
                             // Assembled once the save or upload in front of it has finished, so it carries what they changed.
                             lock.withLock {
                                 val draft = withBookkeeping(checkNotNull(assemble()))
-                                if (protected) acct.core.sendProtected(draft, undoSeconds, passphrase, keep)
+                                if (card != null) acct.core.sendProtectedWithCard(draft, undoSeconds, card.second, card.first)
+                                else if (protected) acct.core.sendProtected(draft, undoSeconds, passphrase, keep)
                                 else acct.core.send(draft, undoSeconds)
                             }
                         }
                         // The message is with the core whatever became of the screen: the list must hear of it.
                         Outbox.announce(acct.record.id, pending)
                         if (mine != epoch) return@launch
+                        update { it.copy(cardPrompt = null) }
                         done = true
                         eventChannel.send(ComposeEvent.Sent)
                     }
@@ -877,13 +897,15 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
                         withContext(Dispatchers.IO) {
                             lock.withLock {
                                 val draft = withBookkeeping(checkNotNull(assemble()))
-                                if (protected) acct.core.scheduleSendProtected(draft, action.sendAt, passphrase, keep)
+                                if (card != null) acct.core.scheduleSendProtectedWithCard(draft, action.sendAt, card.second, card.first)
+                                else if (protected) acct.core.scheduleSendProtected(draft, action.sendAt, passphrase, keep)
                                 else acct.core.scheduleSend(draft, action.sendAt)
                             }
                         }
                         // The message is with the core whatever became of the screen: the confirmation must still be shown.
                         ScheduledNotices.announce(action.sendAt)
                         if (mine != epoch) return@launch
+                        update { it.copy(cardPrompt = null) }
                         done = true
                         eventChannel.send(ComposeEvent.Leave)
                     }
@@ -891,6 +913,11 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
             } catch (e: CancellationException) {
                 throw e
             } catch (e: CoreException.Invalid) {
+                if (card != null) {
+                    // A wrong PIN or a card taken away: the draft is untouched; the card question stays with the reason.
+                    updateIn(mine) { it.copy(cardPrompt = it.cardPrompt?.copy(busy = false, error = e.msg)) }
+                    return@launch
+                }
                 wrongOrRefused(mine, e.msg, action, passphrase != null)
             } catch (e: CoreException.Temporary) {
                 if (action is ComposeAction.SendLater) {
@@ -898,14 +925,14 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
                     afterUnsureSchedule(mine, R.string.send_later_offline)
                 } else {
                     Log.w(Background.TAG, "sending failed", e)
-                    updateIn(mine) { it.copy(sending = false, error = context.getString(R.string.compose_send_failed)) }
+                    updateIn(mine) { it.copy(sending = false, cardPrompt = null, error = context.getString(R.string.compose_send_failed)) }
                 }
             } catch (e: Exception) {
                 Log.w(Background.TAG, "sending failed", e)
                 if (action is ComposeAction.SendLater) {
                     afterUnsureSchedule(mine, R.string.send_later_unsure)
                 } else {
-                    updateIn(mine) { it.copy(sending = false, error = context.getString(R.string.compose_send_failed)) }
+                    updateIn(mine) { it.copy(sending = false, cardPrompt = null, error = context.getString(R.string.compose_send_failed)) }
                 }
             }
         }
@@ -955,9 +982,9 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
             false
         }
         if (ordinary) {
-            updateIn(mine) { it.copy(sending = false, error = context.getString(stillDraftText)) }
+            updateIn(mine) { it.copy(sending = false, cardPrompt = null, error = context.getString(stillDraftText)) }
         } else {
-            updateIn(mine) { it.copy(sending = true, error = context.getString(R.string.send_later_unsure), canLeaveAnyway = true) }
+            updateIn(mine) { it.copy(sending = true, cardPrompt = null, error = context.getString(R.string.send_later_unsure), canLeaveAnyway = true) }
         }
     }
 
