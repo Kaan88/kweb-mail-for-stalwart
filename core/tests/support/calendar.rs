@@ -9,7 +9,7 @@
 //!   `recurrenceRules` (the plural an older build of the app wrote, which the real server keeps as
 //!   an unknown property and does not follow) only when `properties` is left out; the real name
 //!   `recurrenceRule` comes by name.
-//! - `CalendarEvent/query` filters by `inCalendar` (one id) and by `after`/`before`;
+//! - `CalendarEvent/query` filters by `inCalendar` (one id), `uid` and by `after`/`before`; a create with a uid that is there is refused;
 //!   `inCalendars` and any other filter is `unsupportedFilter`. `expandRecurrences` needs both
 //!   `after` and `before` and does not expand: a series is found where its first start is in the
 //!   span (the first start is compared as written, as if it were UTC), and a task with no due
@@ -323,12 +323,13 @@ impl Calendar {
     }
 
     fn query(&self, args: &Value) -> Result<Value, MethodError> {
-        let (mut calendar, mut after, mut before) = (None, None, None);
+        let (mut calendar, mut after, mut before, mut uid) = (None, None, None, None);
         for (key, value) in args.get("filter").and_then(Value::as_object).into_iter().flatten() {
             match key.as_str() {
                 "inCalendar" => calendar = value.as_str(),
                 "after" => after = value.as_str(),
                 "before" => before = value.as_str(),
+                "uid" => uid = value.as_str(),
                 other => return Err(MethodError { kind: "unsupportedFilter", description: other.to_string() }),
             }
         }
@@ -345,7 +346,7 @@ impl Calendar {
                     a.is_none_or(|a| f >= a.trim_end_matches('Z')) && b.is_none_or(|b| f < b.trim_end_matches('Z'))
                 }),
             };
-            in_calendar && in_span
+            in_calendar && in_span && uid.is_none_or(|u| event["uid"] == u)
         };
         let found: Vec<&String> = self.order.iter().filter(|id| wanted(&self.events[*id])).collect();
         let position = args["position"].as_u64().unwrap_or(0) as usize;
@@ -383,6 +384,15 @@ impl Calendar {
         for (cid, event) in args["create"].as_object().into_iter().flatten() {
             if event["title"].as_str().is_some_and(|t| self.refuse.contains(t)) {
                 not_created.insert(cid.clone(), forbidden());
+                continue;
+            }
+            // As Stalwart does: a second entry with a uid that is there already is refused.
+            if let Some(uid) = event["uid"].as_str().filter(|u| self.events.values().any(|e| e["uid"] == *u)) {
+                let why = format!("An event with UID {uid} already exists.");
+                not_created.insert(
+                    cid.clone(),
+                    json!({ "type": "invalidProperties", "description": why, "properties": ["uid"] }),
+                );
                 continue;
             }
             match known(event) {

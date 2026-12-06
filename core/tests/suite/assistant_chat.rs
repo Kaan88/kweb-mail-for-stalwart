@@ -1479,3 +1479,27 @@ fn a_task_with_only_a_start_keeps_it_through_a_change_and_its_undo() {
     let back = rig.server.event(&id).unwrap();
     assert!(back.get("due").is_none() && back["start"] == "2026-11-18T09:00:00", "{back}");
 }
+
+#[test]
+fn an_undo_that_was_done_already_counts_as_done() {
+    let rig = ready();
+    let mut task = a_task("Pay rent");
+    task["uid"] = json!("rent-2@example.test");
+    let id = rig.server.add_event(task.clone());
+    rig.core.calendars().unwrap();
+    // A delete, then the Undo's first try made it but its answer was lost: the entry with that uid is there.
+    let delete = one_tool(&rig, "delete_task", json!({"task_id": id})).proposals[0].clone();
+    rig.core.ai_apply(delete.id.clone()).unwrap();
+    rig.server.add_event(task);
+    rig.core.ai_undo(delete.id).unwrap();
+    assert_eq!(rig.server.events().into_iter().filter(|e| e["uid"] == "rent-2@example.test").count(), 1);
+
+    // A due time that is where the Undo would put it already: done, nothing written.
+    let id = rig.server.add_event(a_task("Call bank"));
+    let moved =
+        one_tool(&rig, "change_task_due", json!({"task_id": id, "due": "2026-11-25T09:00:00"})).proposals[0].clone();
+    rig.core.ai_apply(moved.id.clone()).unwrap();
+    rig.server.patch_event(&id, json!({"due": "2026-11-18T17:00:00"}));
+    rig.core.ai_undo(moved.id).unwrap();
+    assert_eq!(rig.server.event(&id).unwrap()["due"], "2026-11-18T17:00:00");
+}

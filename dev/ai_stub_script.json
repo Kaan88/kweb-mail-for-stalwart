@@ -1,14 +1,143 @@
 [
-  {"when": "free", "calls": [{"name": "find_free_time", "arguments": {"from": "{today}", "to": "{today}", "day_start": "07:00", "day_end": "23:00"}}]},
-  {"when": "finish", "calls": [{"name": "list_tasks", "arguments": {"query": "library"}}],
-   "then": [{"name": "mark_task", "arguments": {"task_id": "{first_id}", "done": true}}]},
-  {"when": "postpone", "calls": [{"name": "list_tasks", "arguments": {"query": "library"}}],
-   "then": [{"name": "change_task_due", "arguments": {"task_id": "{first_id}", "due": "2026-12-20"}}]},
-  {"when": "remove", "calls": [{"name": "list_tasks", "arguments": {"query": "library", "include_done": true}}],
-   "then": [{"name": "delete_task", "arguments": {"task_id": "{first_id}"}}]},
-  {"when": "due", "calls": [{"name": "list_tasks", "arguments": {"include_done": true}}]},
-  {"when": "run", "calls": [{"name": "list_events", "arguments": {"from": "{today}", "query": "RUN"}}]},
-  {"when": "long", "calls": [{"name": "search_mail", "arguments": {"query": "Long weekly report", "limit": 1}}],
-   "then": [{"name": "read_message", "arguments": {"message_id": "{first_id}"}}]},
-  {"when": "hello", "text": "Hello from the stub."}
+ {
+  "when": "reminder",
+  "calls": [
+   {
+    "name": "list_tasks",
+    "arguments": {
+     "query": "Reminder probe",
+     "include_done": true
+    }
+   }
+  ],
+  "then": [
+   {
+    "name": "delete_task",
+    "arguments": {
+     "task_id": "{first_id}"
+    }
+   }
+  ]
+ },
+ {
+  "when": "free",
+  "calls": [
+   {
+    "name": "find_free_time",
+    "arguments": {
+     "from": "{today}",
+     "to": "{today}",
+     "day_start": "07:00",
+     "day_end": "23:00"
+    }
+   }
+  ]
+ },
+ {
+  "when": "finish",
+  "calls": [
+   {
+    "name": "list_tasks",
+    "arguments": {
+     "query": "library"
+    }
+   }
+  ],
+  "then": [
+   {
+    "name": "mark_task",
+    "arguments": {
+     "task_id": "{first_id}",
+     "done": true
+    }
+   }
+  ]
+ },
+ {
+  "when": "postpone",
+  "calls": [
+   {
+    "name": "list_tasks",
+    "arguments": {
+     "query": "library"
+    }
+   }
+  ],
+  "then": [
+   {
+    "name": "change_task_due",
+    "arguments": {
+     "task_id": "{first_id}",
+     "due": "2026-12-20"
+    }
+   }
+  ]
+ },
+ {
+  "when": "remove",
+  "calls": [
+   {
+    "name": "list_tasks",
+    "arguments": {
+     "query": "library",
+     "include_done": true
+    }
+   }
+  ],
+  "then": [
+   {
+    "name": "delete_task",
+    "arguments": {
+     "task_id": "{first_id}"
+    }
+   }
+  ]
+ },
+ {
+  "when": "due",
+  "calls": [
+   {
+    "name": "list_tasks",
+    "arguments": {
+     "include_done": true
+    }
+   }
+  ]
+ },
+ {
+  "when": "run",
+  "calls": [
+   {
+    "name": "list_events",
+    "arguments": {
+     "from": "{today}",
+     "query": "RUN"
+    }
+   }
+  ]
+ },
+ {
+  "when": "long",
+  "calls": [
+   {
+    "name": "search_mail",
+    "arguments": {
+     "query": "Long weekly report",
+     "limit": 1
+    }
+   }
+  ],
+  "then": [
+   {
+    "name": "read_message",
+    "arguments": {
+     "message_id": "{first_id}"
+    }
+   }
+  ]
+ },
+ {
+  "when": "hello",
+  "text": "Hello from the stub."
+ }
 ]

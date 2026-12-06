@@ -268,13 +268,19 @@ impl Connection {
                 None if event.get("due").is_none() && event.get("start").is_some() => "start",
                 None => "due",
             };
-            let now = (event[key].as_str().unwrap_or(""), event["showWithoutTime"].as_bool().unwrap_or(false));
-            let now = if now.0.is_empty() { ("", false) } else { now };
-            let from = if from.0.is_empty() { ("", false) } else { from };
-            if now != from {
+            // The due time as the app reads it everywhere else; the object only picks the property.
+            let input = jscal::current_input(event).ok_or_else(|| Error::invalid(TASK_CHANGED))?;
+            let plain =
+                |(at, day): (&str, bool)| if at.is_empty() { (String::new(), false) } else { (at.to_string(), day) };
+            let now = plain((input.start.as_str(), input.all_day));
+            *used.lock().unwrap_or_else(|e| e.into_inner()) = key.to_string();
+            // Already where it is to go (an answer that was lost the first time): nothing to write.
+            if now == plain(to) {
+                return Ok(json!({}));
+            }
+            if now != plain(from) {
                 return Err(Error::invalid(TASK_CHANGED));
             }
-            *used.lock().unwrap_or_else(|e| e.into_inner()) = key.to_string();
             let value = if to.0.is_empty() { Value::Null } else { json!(to.0) };
             Ok(json!({ key: value, "showWithoutTime": !to.0.is_empty() && to.1 }))
         })
@@ -306,14 +312,39 @@ impl Connection {
     /// Makes an entry again from what the server gave for it (`CalendarEvent/get`), without the
     /// properties the server sets itself. Its `uid` is kept (the local Stalwart accepts it, see
     /// `dev/notes/stalwart-calendar-recreate.md`). Returns the new id.
+    ///
+    /// An entry with the same uid that is there already (made by an earlier try whose answer was
+    /// lost) counts as made: Stalwart refuses a second entry with a uid it has (`invalidProperties`,
+    /// see the note), and it is looked up by uid after any failure that is not a plain refusal.
     pub async fn recreate_event(&self, raw: &Value) -> Result<String> {
         let mut object = raw.as_object().cloned().ok_or_else(|| Error::invalid("there is nothing to make again"))?;
         for key in SERVER_SET {
             object.remove(*key);
         }
+        let uid = object.get("uid").and_then(Value::as_str).map(str::to_string);
+        if let Some(found) = self.find_uid(uid.as_deref()).await? {
+            return Ok(found);
+        }
         let args = json!({ "accountId": self.calendar_account_id(), "create": { CREATE_ID: Value::Object(object) } });
-        let responses = self.calendar_call(&[("CalendarEvent/set", args)]).await?;
-        created_id(response(&responses, "CalendarEvent/set")?)
+        let made = match self.calendar_call(&[("CalendarEvent/set", args)]).await {
+            Ok(responses) => created_id(response(&responses, "CalendarEvent/set")?),
+            Err(e) => Err(e),
+        };
+        match made {
+            Ok(id) => Ok(id),
+            Err(e) => match self.find_uid(uid.as_deref()).await {
+                Ok(Some(found)) => Ok(found),
+                _ => Err(e),
+            },
+        }
+    }
+
+    /// The id of the entry with this uid in the user's calendars, if there is one.
+    async fn find_uid(&self, uid: Option<&str>) -> Result<Option<String>> {
+        let Some(uid) = uid.filter(|u| !u.is_empty()) else { return Ok(None) };
+        let args = json!({ "accountId": self.calendar_account_id(), "filter": { "uid": uid } });
+        let responses = self.calendar_call(&[("CalendarEvent/query", args)]).await?;
+        Ok(response(&responses, "CalendarEvent/query")?["ids"].get(0).and_then(Value::as_str).map(str::to_string))
     }
 
     pub async fn set_task_done(&self, id: &str, done: bool) -> Result<()> {
@@ -475,6 +506,8 @@ pub struct TaskFacts {
     pub input: EventInput,
     pub done: bool,
     pub has_participants: bool,
+    /// It repeats (a rule of its own, or occurrences changed).
+    pub repeats: bool,
 }
 
 /// The facts of an entry as the server gave it; None when it cannot be read as one.
@@ -484,5 +517,6 @@ pub fn task_facts(raw: &Value) -> Option<TaskFacts> {
         input,
         done: raw["progress"] == "completed",
         has_participants: raw["participants"].as_object().is_some_and(|p| !p.is_empty()),
+        repeats: ["recurrenceRule", "recurrenceRules", "recurrenceOverrides"].iter().any(|k| !raw[*k].is_null()),
     })
 }

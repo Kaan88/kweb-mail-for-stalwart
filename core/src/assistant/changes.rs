@@ -65,8 +65,13 @@ pub trait Writer {
     fn change_task_due(&self, id: &str, from: (&str, bool), to: (&str, bool), field: Option<&str>) -> Result<String>;
     /// Reads the task, lets `check` refuse it, and destroys it only while nothing changed since
     /// that read. Returns the task as the server had it (JSON), to make it again with. When the
-    /// answer to the destroy is lost, the task is read again: gone counts as deleted.
-    fn delete_task(&self, id: &str, check: &dyn Fn(&crate::jmap::TaskFacts) -> Result<()>) -> Result<String>;
+    /// answer to the destroy is lost, the task is read again: gone counts as deleted; when that
+    /// read fails too, the error comes with the copy, since the task may be gone.
+    fn delete_task(
+        &self,
+        id: &str,
+        check: &dyn Fn(&crate::jmap::TaskFacts) -> Result<()>,
+    ) -> std::result::Result<String, (Error, Option<String>)>;
     /// Makes an entry again from the server's JSON of it (its uid kept); returns the new id.
     fn recreate(&self, raw: &str) -> Result<String>;
 }

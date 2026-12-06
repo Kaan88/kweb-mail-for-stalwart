@@ -30,6 +30,7 @@ const INVITED: &str = "that task has participants; the assistant does not change
 const CHANGED: &str = "the task changed since it was suggested";
 const BAD_DUE: &str = "the argument 'due' must be a local date or date and time such as 2026-11-12T10:00:00, \
      or empty for no due date";
+const NO_SUCH_TIME: &str = "that time does not exist on that day (the clocks change then); choose another time";
 const BAD_ZONE: &str = "the task's time zone is not known, so its due time cannot be changed";
 /// The longest title a card shows (characters).
 const TITLE_CHARS: usize = 300;
@@ -95,7 +96,7 @@ fn task(look: &Look<'_>, id: &str) -> Result<EventDetail> {
 fn in_task_zone(at: NaiveDateTime, only_date: bool, task_zone: Option<&str>, env: &Env<'_>) -> Result<NaiveDateTime> {
     let Some(task_zone) = task_zone.filter(|z| *z != env.zone && !only_date) else { return Ok(at) };
     let (phone, task): (Tz, Tz) = (zone_of(env.zone)?, task_zone.parse().map_err(|_| Error::invalid(BAD_ZONE))?);
-    let moment = phone.from_local_datetime(&at).earliest().ok_or_else(|| Error::invalid(BAD_DUE))?;
+    let moment = phone.from_local_datetime(&at).earliest().ok_or_else(|| Error::invalid(NO_SUCH_TIME))?;
     Ok(moment.with_timezone(&task).naive_local())
 }
 
@@ -149,11 +150,21 @@ pub(super) fn propose(look: &Look<'_>, env: &Env<'_>, kind: AiToolKind, args: &V
 
 /// Reads the task again, checks that it is still what the card showed, acts once.
 pub(super) fn apply(look: &Look<'_>, writer: &dyn Writer, change: &AiChange) -> Applied {
+    let done = |undo: Option<Undo>| Applied {
+        result: Ok(AiApplied { can_undo: undo.is_some(), event_id: None, notice: String::new() }),
+        undo,
+    };
+    let failed = |e: Error, undo: Option<Undo>| Applied { result: Err(e), undo };
+    if let AiChange::DeleteTask { .. } = change {
+        return match delete(look, writer, change) {
+            Ok(raw) => done(Some(Undo::Recreate { raw })),
+            // Not known whether it was deleted: the copy is kept, so that it can be made again.
+            Err((e, raw)) => failed(e, raw.map(|raw| Undo::Recreate { raw })),
+        };
+    }
     match act(look, writer, change) {
-        Ok(undo) => {
-            Applied { result: Ok(AiApplied { can_undo: undo.is_some(), event_id: None, notice: String::new() }), undo }
-        }
-        Err(e) => Applied { result: Err(e), undo: None },
+        Ok(undo) => done(undo),
+        Err(e) => failed(e, None),
     }
 }
 
@@ -182,27 +193,36 @@ fn act(look: &Look<'_>, writer: &dyn Writer, change: &AiChange) -> Result<Option
             let field = writer.change_task_due(event_id, (&from.0, from.1), (&to.0, to.1), None)?;
             Ok(Some(Undo::TaskDue { id: event_id.clone(), from: to, to: from, field }))
         }
-        AiChange::DeleteTask { event_id, title, due, all_day, done, .. } => {
-            let now = task(look, event_id)?;
-            let calendar_id = now.input.calendar_id.clone();
-            // Checked again on the very copy that is deleted, read in the same step.
-            let check = |facts: &TaskFacts| {
-                let same = facts.input.is_task
-                    && shown(&facts.input.title) == *title
-                    && (facts.input.start.as_str(), facts.input.all_day) == (due.as_str(), *all_day)
-                    && facts.input.calendar_id == calendar_id
-                    && facts.done == *done;
-                match (same, facts.has_participants) {
-                    (_, true) => refuse(INVITED),
-                    (false, _) => refuse(CHANGED),
-                    (true, false) => Ok(()),
-                }
-            };
-            let raw = writer.delete_task(event_id, &check)?;
-            Ok(Some(Undo::Recreate { raw }))
-        }
         _ => refuse("that is no change of a task"),
     }
+}
+
+/// Deletes the task the card shows, checked again on the very copy that is deleted. The error
+/// comes with that copy when it is not known whether the server deleted it.
+fn delete(
+    look: &Look<'_>,
+    writer: &dyn Writer,
+    change: &AiChange,
+) -> std::result::Result<String, (Error, Option<String>)> {
+    let AiChange::DeleteTask { event_id, title, due, all_day, done, .. } = change else {
+        return Err((Error::invalid("that is no change of a task"), None));
+    };
+    let now = task(look, event_id).map_err(|e| (e, None))?;
+    let calendar_id = now.input.calendar_id.clone();
+    let check = |facts: &TaskFacts| {
+        let same = facts.input.is_task
+            && shown(&facts.input.title) == *title
+            && (facts.input.start.as_str(), facts.input.all_day) == (due.as_str(), *all_day)
+            && facts.input.calendar_id == calendar_id
+            && facts.done == *done;
+        match (same, facts.has_participants, facts.repeats) {
+            (_, true, _) => refuse(INVITED),
+            (_, _, true) => refuse(REPEATS),
+            (false, _, _) => refuse(CHANGED),
+            (true, false, false) => Ok(()),
+        }
+    };
+    writer.delete_task(event_id, &check)
 }
 
 #[cfg(test)]
@@ -315,6 +335,27 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(day, AiChange::TaskDue { ref due, .. } if due == "2026-11-21T00:00:00"));
+        // 01:30 on the last Sunday of March does not exist in London: said so plainly.
+        let gap = changes::propose(
+            &fake,
+            &phone,
+            AiToolKind::ChangeTaskDue,
+            &json!({ "task_id": "t1", "due": "2027-03-28T01:30:00" }),
+        );
+        assert_eq!(gap.unwrap_err().to_string(), NO_SUCH_TIME);
+    }
+
+    #[test]
+    fn a_delete_whose_outcome_is_not_known_keeps_the_copy_and_the_undo_finds_it() {
+        let fake = with_task("t1", "home", false, false);
+        let change = suggest(&fake, AiToolKind::DeleteTask, json!({ "task_id": "t1" })).unwrap();
+        fake.fail_write.set(true);
+        let applied = changes::apply(&fake, &fake, &change);
+        assert!(applied.result.is_err());
+        let undo = applied.undo.expect("the copy is kept");
+        fake.fail_write.set(false);
+        changes::undo(&fake, &undo).unwrap();
+        assert_eq!(fake.entries.borrow().len(), 1);
     }
 
     #[test]

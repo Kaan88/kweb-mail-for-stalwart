@@ -436,6 +436,13 @@ class ChatRulesTest {
         assertEquals(DetailLine(DetailField.IN, "Personal"), ChatRules.detailLines(delete, Words, Locale.UK, zone)[2])
         assertEquals("Deletes the task", ChatRules.warning(AiProposal("p", AiRisk.CONFIRM, delete), Words))
         assertNull(ChatRules.warning(AiProposal("p", AiRisk.CHANGE, none), Words))
+        // As the core keeps them: a refusal closes a task card; a delete whose answer was lost keeps Undo and a retry.
+        val closed = ChatRules.applyFailed(delete, CoreException.Invalid("the task changed since it was suggested")) as CardState.Failed
+        assertFalse(closed.canUndo || closed.canRetry)
+        val unknown = ChatRules.applyFailed(delete, CoreException.Temporary("offline")) as CardState.Failed
+        assertTrue(unknown.canUndo && unknown.canRetry)
+        val due2 = ChatRules.applyFailed(none, CoreException.Temporary("offline")) as CardState.Failed
+        assertTrue(due2.canRetry && !due2.canUndo)
     }
 
     @Test fun titlesAndPlurals() {

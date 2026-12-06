@@ -15,8 +15,14 @@ What came back:
 
 - The create with the same `uid` is accepted; the new object differs from the old one only in `id`.
   `uid`, `progress`, `priority`, `keywords`, the custom property, `created` and `updated` are kept.
-- Stalwart does not keep `alerts` on a create at all (not in the first `get` either), so there was
-  nothing to lose there.
+- Alerts: a Task alert sent on the create without `relativeTo` was not kept (the first probe), but
+  an alert added later by an update (`"trigger": {"@type": "OffsetTrigger", "offset": "-PT15M",
+  "relativeTo": "end"}`, `useDefaultAlerts: false`) is in the `get`, and making the task again from
+  that copy keeps it whole (second probe, same day). So no patch after the create is needed.
+- A second create with a `uid` the account has is refused: `notCreated` with `invalidProperties`,
+  "An event with UID … already exists.", `properties: ["uid"]`. `CalendarEvent/query` with the
+  filter `{"uid": …}` finds the entry, which is how a lost answer to the re-make is recognised
+  (`Connection::recreate_event`).
 - The server sets `isOrigin`, `isDraft`, `version`, `useDefaultAlerts` and the `mayInvite*` and
   `hideAttendees` flags itself; the ones listed in step 3 are left out of a create
   (`jmap::calendars::SERVER_SET`).

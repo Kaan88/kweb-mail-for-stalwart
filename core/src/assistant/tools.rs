@@ -1832,22 +1832,32 @@ pub(crate) mod fake {
             self.dues.borrow_mut().insert(id.to_string(), (to.0.to_string(), to.1));
             Ok(field.unwrap_or("due").to_string())
         }
-        fn delete_task(&self, id: &str, check: &dyn Fn(&crate::jmap::TaskFacts) -> Result<()>) -> Result<String> {
-            let detail = self.event(id, None)?;
+        fn delete_task(
+            &self,
+            id: &str,
+            check: &dyn Fn(&crate::jmap::TaskFacts) -> Result<()>,
+        ) -> std::result::Result<String, (Error, Option<String>)> {
+            let detail = self.event(id, None).map_err(|e| (e, None))?;
             check(&crate::jmap::TaskFacts {
                 input: detail.input.clone(),
                 done: detail.is_done,
                 has_participants: !detail.participants.is_empty(),
-            })?;
+                repeats: detail.has_complex_repeat,
+            })
+            .map_err(|e| (e, None))?;
             self.calls.borrow_mut().push(Call::DeleteEvent(id.to_string()));
-            if self.fail_write.get() {
-                return Err(Error::temporary("offline"));
-            }
             let mut entries = self.entries.borrow_mut();
-            let at = entries.iter().position(|o| o.event_id == id).ok_or_else(|| Error::invalid("gone"))?;
+            let at = entries.iter().position(|o| o.event_id == id).ok_or_else(|| (Error::invalid("gone"), None))?;
+            let copy = |o: &Occurrence| {
+                json!({ "id": o.event_id, "title": o.title, "done": o.is_done, "calendar": o.calendar_id }).to_string()
+            };
+            if self.fail_write.get() {
+                // Done on the server, the answer lost, and the second look failed too.
+                let gone = entries.remove(at);
+                return Err((Error::temporary("offline"), Some(copy(&gone))));
+            }
             let gone = entries.remove(at);
-            Ok(json!({ "id": gone.event_id, "title": gone.title, "done": gone.is_done, "calendar": gone.calendar_id })
-                .to_string())
+            Ok(copy(&gone))
         }
         fn recreate(&self, raw: &str) -> Result<String> {
             self.calls.borrow_mut().push(Call::Recreate(raw.to_string()));
