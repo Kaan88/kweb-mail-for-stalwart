@@ -1097,15 +1097,13 @@ fn a_stale_refused_record_never_makes_a_send_that_did_not_happen_look_sent() {
     rig.server.add_refused_record(&copies[0], "bo@example.test", NO_MAILBOX);
     rig.server.set_submission_refusal(None);
     rig.sync();
-    // Not taken as sent (the row would be gone and the message lost): a draft with the reason.
-    let drafts = rig.core.drafts().unwrap();
-    assert_eq!(drafts.len(), 1, "not lost");
-    assert!(rig.server.submissions().is_empty());
-    // Sent again by the user, it goes once.
-    rig.core.send(drafts[0].clone(), 0).unwrap();
-    rig.sync();
+    // Not taken as sent (the row would be gone and the message lost): the copy is a draft, so
+    // the old record says nothing about this send. It goes, once, and the old record is gone.
     assert_eq!(rig.server.submissions().len(), 1);
     assert!(rig.core.drafts().unwrap().is_empty() && rig.core.pending_sends().unwrap().is_empty());
+    assert_eq!(rig.server.submission_records(), 0);
+    rig.sync();
+    assert_eq!(rig.server.submissions().len(), 1, "never twice");
 }
 
 #[test]
@@ -1248,6 +1246,7 @@ fn a_sent_message_whose_copy_still_looks_like_a_draft_is_not_sent_again() {
     rig.sync();
     assert_eq!(rig.server.submissions().len(), 1, "not sent a second time");
     assert!(rig.core.pending_sends().unwrap().is_empty());
+    assert!(!rig.server.keywords_of(&sent[0].email_id).contains(&"$draft".to_string()), "the draft mark is put right");
 }
 
 #[test]

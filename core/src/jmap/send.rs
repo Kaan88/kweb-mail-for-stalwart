@@ -351,7 +351,7 @@ impl Connection {
     }
 
     /// Takes the draft mark off a message that was sent.
-    async fn unmark_draft(&self, email_id: &str) -> Result<()> {
+    pub(crate) async fn unmark_draft(&self, email_id: &str) -> Result<()> {
         let args = json!({ "accountId": self.account_id, "update": { email_id: { "keywords/$draft": null } } });
         self.call(&[MAIL_CAPABILITY], &[("Email/set", args)]).await.map(drop)
     }

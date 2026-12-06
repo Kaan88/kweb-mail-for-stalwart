@@ -223,11 +223,15 @@ async fn confirm(
             let why = refused_back(conn, store, account_id, row, drafts_id, &records, &mut false).await?;
             return Err(Error::invalid(why));
         }
-        Standing::Held(_) | Standing::Left(_) => {
-            let held = submissions.iter().find(|s| s.undo != Undo::Canceled && !s.delivery.none_accepted());
-            if let Some(held) = held {
+        Standing::Held(held) => {
+            accepted(conn, store, account_id, row, &mut false).await?;
+            return Ok(scheduled(row, &held.id, if held.send_at > 0 { held.send_at } else { send_at }));
+        }
+        Standing::Left(_) => {
+            let left = submissions.iter().find(|s| s.undo == Undo::Final && !s.delivery.none_accepted());
+            if let Some(left) = left {
                 accepted(conn, store, account_id, row, &mut false).await?;
-                return Ok(scheduled(row, &held.id, if held.send_at > 0 { held.send_at } else { send_at }));
+                return Ok(scheduled(row, &left.id, if left.send_at > 0 { left.send_at } else { send_at }));
             }
         }
         Standing::Cancelled | Standing::None => {}

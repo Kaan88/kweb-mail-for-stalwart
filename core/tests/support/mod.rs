@@ -688,7 +688,7 @@ impl MockServer {
     fn fill_records(&self, n: usize, release_at_ms: u64) {
         let mut mail = self.shared.mail();
         for i in 0..n {
-            let id = format!("old{}", mail.submissions.len() + i);
+            let id = format!("old{}", mail.submissions.len());
             mail.submissions.push(Submission {
                 id,
                 identity_id: "i1".into(),
@@ -729,6 +729,19 @@ impl MockServer {
     /// one record, asked on its own) fail with a 500: the submission itself was made.
     pub fn fail_next_delivery_reads(&self, n: usize) {
         self.shared.fail_delivery_reads.store(n, Ordering::SeqCst);
+    }
+
+    /// Records of messages that left at `release_at_ms` (milliseconds since the epoch).
+    pub fn fill_submission_records_at(&self, n: usize, release_at_ms: u64) {
+        self.fill_records(n, release_at_ms);
+    }
+
+    /// The server refuses every recipient of the submissions of `email_id` when it releases them
+    /// (as Stalwart does for a held message): their records turn `final`, nothing leaves.
+    pub fn refuse_all_of(&self, email_id: &str, reply: &str) {
+        for s in self.shared.mail().submissions.iter_mut().filter(|s| s.email_id == email_id && !s.cancelled) {
+            s.refused = s.recipients.iter().map(|r| (r.clone(), reply.to_string())).collect();
+        }
     }
 
     /// Every submission record the server holds (destroyed ones are gone).

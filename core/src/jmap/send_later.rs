@@ -204,32 +204,48 @@ impl Connection {
         self.destroy_submissions(&finished).await
     }
 
-    /// Removes `final` records (never a pending or a cancelled one) to make room under the
+    /// Removes finished records (sent, refused or cancelled; never a pending one) to make room under the
     /// server's `maxSubmissions`, oldest first, except those of the messages in `protect` (copies
     /// of messages the app is still settling: the record is the proof that one was sent). Takes at
     /// most 200 at a time. Returns how many were removed.
     pub async fn prune_submissions(&self, protect: &[String]) -> Result<usize> {
         let account = self.account_for(SUBMISSION_CAPABILITY);
-        // Only `final` ones: a cancelled record is what stops an undone message from being sent
-        // again, and a pending one is a message still to leave.
-        let calls = [
-            (
-                "EmailSubmission/query",
-                json!({ "accountId": account, "filter": { "undoStatus": "final" }, "limit": 200 }),
-            ),
-            (
-                "EmailSubmission/get",
-                json!({
-                    "accountId": account,
-                    "#ids": { "resultOf": "c0", "name": "EmailSubmission/query", "path": "/ids" },
-                    "properties": ["id", "emailId", "undoStatus", "sendAt"],
-                }),
-            ),
-        ];
-        let responses = self.call(&[MAIL_CAPABILITY, SUBMISSION_CAPABILITY], &calls).await?;
-        let mut found: Vec<(i64, String)> = submissions_from(response(&responses, "EmailSubmission/get")?)
+        // Every record is read (page by page), so the oldest really go first. A pending one is a
+        // message still to leave and is never removed; a cancelled one only when its message is
+        // not protected (then nothing here relies on it to stop the message going again).
+        const PAGE: usize = 500;
+        let mut seen: Vec<SubmissionInfo> = Vec::new();
+        for page in 0..20 {
+            let calls = [
+                (
+                    "EmailSubmission/query",
+                    json!({ "accountId": account, "filter": {}, "position": page * PAGE, "limit": PAGE }),
+                ),
+                (
+                    "EmailSubmission/get",
+                    json!({
+                        "accountId": account,
+                        "#ids": { "resultOf": "c0", "name": "EmailSubmission/query", "path": "/ids" },
+                        "properties": ["id", "emailId", "undoStatus", "sendAt"],
+                    }),
+                ),
+            ];
+            let responses = self.call(&[MAIL_CAPABILITY, SUBMISSION_CAPABILITY], &calls).await?;
+            let list = submissions_from(response(&responses, "EmailSubmission/get")?);
+            let count = list.len();
+            let before = seen.len();
+            for s in list {
+                if !seen.iter().any(|known| known.id == s.id) {
+                    seen.push(s);
+                }
+            }
+            if count < PAGE || seen.len() == before {
+                break;
+            }
+        }
+        let mut found: Vec<(i64, String)> = seen
             .into_iter()
-            .filter(|s| s.undo == Undo::Final && !s.email_id.is_empty() && !protect.contains(&s.email_id))
+            .filter(|s| s.undo != Undo::Pending && !s.email_id.is_empty() && !protect.contains(&s.email_id))
             .map(|s| (s.send_at, s.id))
             .collect();
         // The server cannot sort by time: the oldest go first.

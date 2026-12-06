@@ -250,13 +250,29 @@ pub(super) async fn settle(conn: &Connection, row: &DraftRow) -> Result<Settled>
     let Some(copy) = &row.draft.server_id else { return Ok(Settled::Lost) };
     let standing = standing(&conn.submissions_of(copy).await?);
     match standing {
-        Standing::Left(refused) => return Ok(Settled::Sent(refused)),
+        Standing::Left(refused) => {
+            // Sent. A copy left marked as a draft (the move to Sent failed on its own) is put
+            // right, as far as that goes.
+            if let Ok(CopyState::Draft) = conn.copy_state(copy).await {
+                let _ = conn.unmark_draft(copy).await;
+            }
+            return Ok(Settled::Sent(refused));
+        }
         Standing::Held(_) => return Ok(Settled::Held),
-        // Whatever the copy looks like (the server moved it to Sent): it was not sent.
-        Standing::Refused(records) => return Ok(Settled::Refused(records)),
         _ => {}
     }
-    Ok(match (conn.copy_state(copy).await?, standing) {
+    let state = conn.copy_state(copy).await?;
+    if let Standing::Refused(records) = standing {
+        // A refusal moves the copy to Sent. Records of a copy that is a draft again are left from
+        // an earlier try that was already given back: they say nothing about this one, and go.
+        if state == CopyState::Draft {
+            let ids: Vec<String> = records.iter().map(|r| r.id.clone()).collect();
+            let _ = conn.destroy_submissions(&ids).await;
+            return Ok(Settled::NotSent);
+        }
+        return Ok(Settled::Refused(records));
+    }
+    Ok(match (state, standing) {
         (CopyState::Gone, _) => Settled::Lost,
         // Cancelled and put back (a take-back that was cut short before the row was updated):
         // the user took it back, so it is not submitted again. The safe direction when a send
