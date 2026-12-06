@@ -274,14 +274,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun labelOf(record: AccountRecord?, labels: Map<String, String>): String = record?.let { labels[it.id] ?: it.username }.orEmpty()
 
+    /**
+     * A tap on an entry of the bottom bar itself: on the tab that is already shown its list goes back to the top, else the
+     * tab is opened. Other ways to a root (a Home tile, "Tasks") use [switchTo] and never scroll.
+     */
+    fun tabTapped(root: Route) {
+        if (SessionState.signedIn.value != true) return
+        if (BackStack.isReselect(stackFlow.value, root)) reselectFlow.tryEmit(root) else switchTo(root)
+    }
+
     /** The root screen a tab of the bottom bar leads to. Each side keeps its own state in its view model. */
     fun switchTo(root: Route) {
         if (SessionState.signedIn.value != true) return
-        // The tab that is already shown: its list goes back to the top.
-        if (BackStack.isReselect(stackFlow.value, root)) {
-            reselectFlow.tryEmit(root)
-            return
-        }
         stackFlow.value = BackStack.switchTo(root, HomeSetting.enabled.value)
     }
 

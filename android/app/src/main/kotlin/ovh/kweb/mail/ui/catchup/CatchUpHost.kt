@@ -56,7 +56,7 @@ import ovh.kweb.mail.ui.calendar.EventPrefill
 import uniffi.kweb_core.AiCatchUp
 
 /**
- * What "Catch me up" shows: the question before a run, the wait with Stop, and the result as a sheet of lines grouped by
+ * What "Summarize mail with AI" shows: the question before a run, the wait with Stop, and the result as a sheet of lines grouped by
  * sender. A line opens its mail. The result makes no change. Put this once on a screen that has the entry.
  */
 @OptIn(ExperimentalMaterial3Api::class)

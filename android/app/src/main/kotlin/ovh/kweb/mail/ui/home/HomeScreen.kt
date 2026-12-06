@@ -132,7 +132,7 @@ fun HomeScreen(
         }
     }
 
-    // "Catch me up" as an action beside the status chips, while the assistant may summarize.
+    // "Summarize mail with AI" as an action beside the status chips, while the assistant may summarize.
     val catchUp: ovh.kweb.mail.ui.catchup.CatchUpViewModel = viewModel()
     val catchUpOffered by catchUp.offered.collectAsStateWithLifecycle()
     val catchUpState by catchUp.state.collectAsStateWithLifecycle()

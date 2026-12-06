@@ -94,6 +94,9 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -281,15 +284,21 @@ fun FilesScreen(bottomBar: @Composable () -> Unit, appSnackbar: SnackbarHostStat
                         val last = i == crumbs.lastIndex
                         Text(
                             crumb.label,
-                            modifier = Modifier
-                                .then(if (last) Modifier else Modifier.clickable { c.goToDepth(crumb.depth) })
-                                .padding(vertical = 8.dp),
+                            modifier = (if (last) Modifier.semantics { selected = true }
+                            else Modifier.clickable(role = Role.Button) { c.goToDepth(crumb.depth) })
+                                .minimumInteractiveComponentSize()
+                                .wrapContentHeight(Alignment.CenterVertically),
                             style = MaterialTheme.typography.labelLarge,
                             color = if (last) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                         )
                         if (!last) {
-                            Text(" / ", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
+                            Text(
+                                " / ",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.clearAndSetSemantics { }.wrapContentHeight(Alignment.CenterVertically).minimumInteractiveComponentSize(),
+                            )
                         }
                     }
                 }
@@ -427,10 +436,14 @@ private fun Body(
     val searchList = androidx.compose.foundation.lazy.rememberLazyListState()
     val spacesList = androidx.compose.foundation.lazy.rememberLazyListState()
     val folderList = androidx.compose.foundation.lazy.rememberLazyListState()
+    // Only the list that is on screen: scrolling one that was never laid out would wait for ever and block later taps.
     ovh.kweb.mail.ui.ReselectToTop(ovh.kweb.mail.ui.Route.Files) {
-        searchList.animateScrollToItem(0)
-        spacesList.animateScrollToItem(0)
-        folderList.animateScrollToItem(0)
+        when {
+            query != null -> searchList.animateScrollToItem(0)
+            spaces == null || spaces.isEmpty() -> Unit
+            state.space == null -> spacesList.animateScrollToItem(0)
+            else -> folderList.animateScrollToItem(0)
+        }
     }
     when {
         // Searching: the answer to the typed text.

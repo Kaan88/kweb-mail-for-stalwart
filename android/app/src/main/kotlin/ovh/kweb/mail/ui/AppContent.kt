@@ -195,7 +195,7 @@ private fun SignedInContent(app: AppViewModel, snackbar: SnackbarHostState) {
                     }),
                 )
             }
-            val bottomBar: @Composable () -> Unit = { MainNavBar(stack.last(), badge, app::switchTo, homeOn) }
+            val bottomBar: @Composable () -> Unit = { MainNavBar(stack.last(), badge, app::tabTapped, homeOn) }
             // What a finding of the attention layer can open: a conversation, or the editor (the user saves it himself).
             val attentionNav = remember(app) {
                 AttentionNav(

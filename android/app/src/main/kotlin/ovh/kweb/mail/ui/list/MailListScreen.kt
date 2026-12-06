@@ -828,7 +828,7 @@ private fun DrawerContent(
     onAdminEntry: () -> Unit,
     /** The chat with the assistant; null while it is not switched on, and then there is no entry. */
     onChat: (() -> Unit)?,
-    /** "Catch me up"; null while the assistant may not summarize, and then there is no entry. */
+    /** "Summarize mail with AI"; null while the assistant may not summarize, and then there is no entry. */
     onCatchUp: (() -> Unit)?,
     onSettings: () -> Unit,
     onAccountChosen: () -> Unit,
