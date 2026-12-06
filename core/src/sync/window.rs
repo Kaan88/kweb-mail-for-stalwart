@@ -137,6 +137,7 @@ pub fn prune(store: &Store, account_id: &str, window: SyncWindow, keep: &HashSet
             store.set_window(account_id, mailbox, before.map_or(end, |w| w.max(end)))?;
         }
     }
-    store.prune_dismissed(account_id)?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
+    store.prune_dismissed(account_id, now)?;
     Ok(doomed.len())
 }

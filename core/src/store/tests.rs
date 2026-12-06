@@ -245,7 +245,7 @@ fn shown_set() {
 }
 
 #[test]
-fn dismissing_removes_from_shown_and_prune_drops_stale_rows() {
+fn dismissing_removes_from_shown_and_prune_drops_only_long_gone_rows() {
     let st = s();
     st.upsert_messages(A, &[msg("unread", &["inbox"], 1, true), msg("read", &["inbox"], 2, false)]).unwrap();
     st.shown_add(A, "unread", 5).unwrap();
@@ -256,10 +256,28 @@ fn dismissing_removes_from_shown_and_prune_drops_stale_rows() {
     assert!(st.is_dismissed(A, "unread").unwrap());
     assert!(!st.is_dismissed(A, "other").unwrap());
 
-    assert_eq!(st.prune_dismissed(A).unwrap(), 2);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64;
+    // Nothing is dropped while it is recent, nor while its message is cached.
+    assert_eq!(st.prune_dismissed(A, now).unwrap(), 0);
+    assert_eq!(st.prune_dismissed(A, now + crate::store::bookkeeping::HANDLED_KEEP + 10).unwrap(), 1);
     assert!(st.is_dismissed(A, "unread").unwrap());
-    assert!(!st.is_dismissed(A, "read").unwrap());
+    assert!(st.is_dismissed(A, "read").unwrap(), "a read mail may be marked unread again");
     assert!(!st.is_dismissed(A, "gone").unwrap());
+}
+
+#[test]
+fn read_mail_since_sign_in_is_recorded_as_handled() {
+    let st = s();
+    st.upsert_messages(
+        A,
+        &[msg("old", &["inbox"], 1, false), msg("read", &["inbox"], 20, false), msg("unread", &["inbox"], 30, true)],
+    )
+    .unwrap();
+    assert_eq!(st.handled_record_read(A, 10, 100).unwrap(), 1);
+    assert!(st.is_dismissed(A, "read").unwrap());
+    assert!(!st.is_dismissed(A, "old").unwrap());
+    assert!(!st.is_dismissed(A, "unread").unwrap());
+    assert_eq!(st.handled_record_read(A, 10, 200).unwrap(), 0, "recorded once");
 }
 
 #[test]
@@ -1578,8 +1596,8 @@ fn migration_fifteen_keeps_a_draft_made_before_the_html_quote() {
 
     assert_eq!(
         schema::migrate(&mut conn, schema::MIGRATIONS).unwrap(),
-        3,
-        "the quote, the formatting and the encrypted flag"
+        4,
+        "the quote, the formatting, the encrypted flag and the handled time"
     );
     let st = Store::init(conn).unwrap();
     let row = st.draft_get(A, "d1").unwrap().expect("the draft is still there");
@@ -1613,7 +1631,11 @@ fn migration_sixteen_keeps_a_draft_made_before_formatting() {
     ))
     .unwrap();
 
-    assert_eq!(schema::migrate(&mut conn, schema::MIGRATIONS).unwrap(), 2, "the formatting and the encrypted flag");
+    assert_eq!(
+        schema::migrate(&mut conn, schema::MIGRATIONS).unwrap(),
+        3,
+        "the formatting, the encrypted flag and the handled time"
+    );
     let st = Store::init(conn).unwrap();
     let row = st.draft_get(A, "d1").unwrap().expect("the draft is still there");
     assert_eq!((row.draft.subject.as_str(), row.draft.body.as_str()), ("subject d1", "text"));

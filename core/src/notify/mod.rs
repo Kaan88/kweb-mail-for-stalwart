@@ -2,7 +2,9 @@
 //!
 //! The rule: the notifications on screen must equal the unread mail, in the Inbox and in every
 //! folder the user switched on for notifications, that arrived after sign-in (for such a folder:
-//! after it was switched on) and that the user has not swiped away. Mail counts however it got
+//! after it was switched on) and that the user has not already handled: swiped away, or read (here,
+//! elsewhere or from the notification). A mail marked unread again after that does not notify
+//! again: it is not new, and posting it would show its old time. Mail counts however it got
 //! into the folder: delivered there, put there by a filter, or moved there by another client. A
 //! message that is in both the Inbox and such a folder is one notification. [`plan`] compares
 //! that set with what is shown and says what to post and what to cancel. It is a pure function;
@@ -153,6 +155,8 @@ pub fn run(store: &Store, account: &Account, on_screen: OnScreen, now: i64) -> R
     let Some(inbox) = store.mailbox_by_role(&account.id, "inbox")? else {
         return Ok(Plan::default());
     };
+    // Mail the user has read is handled: marking it unread later does not notify again.
+    store.handled_record_read(&account.id, account.signed_in_at, now)?;
     let desired = store.notifiable(&account.id, &inbox.id, account.signed_in_at)?;
     // The choices per receiving address: mail the user turned off is no part of what is wanted
     // (so it is withdrawn if shown, and is not counted as swiped); silent mail is wanted, quietly. The
@@ -205,8 +209,8 @@ pub fn run(store: &Store, account: &Account, on_screen: OnScreen, now: i64) -> R
     for c in &plan.cancel {
         store.shown_remove(&account.id, &c.message_id)?;
     }
-    // Swipes for mail that has since been read or removed are no longer needed.
-    store.prune_dismissed(&account.id)?;
+    // Handled rows of mail that left the cache long ago are no longer needed.
+    store.prune_dismissed(&account.id, now)?;
     Ok(plan)
 }
 
@@ -298,6 +302,41 @@ mod store_tests {
     fn mail_from_before_sign_in_is_never_posted() {
         let (store, account) = setup();
         store.upsert_messages(&account.id, &[mail("old", account.signed_in_at - 1)]).unwrap();
+        assert!(run(&store, &account, OnScreen::Unknown, NOW).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_mail_marked_unread_after_it_was_read_does_not_come_back() {
+        let (store, account) = setup();
+        store.upsert_messages(&account.id, &[mail("a", NOW)]).unwrap();
+        run(&store, &account, OnScreen::Unknown, NOW).unwrap();
+        store.set_unread(&account.id, "a", false).unwrap();
+        assert_eq!(cancelled(&run(&store, &account, OnScreen::Unknown, NOW).unwrap()), ["a"]);
+        store.set_unread(&account.id, "a", true).unwrap();
+        assert!(run(&store, &account, OnScreen::Unknown, NOW + 5).unwrap().is_empty());
+        assert!(run(&store, &account, OnScreen::Cleared, NOW + 6).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_mail_read_before_any_notification_and_marked_unread_does_not_notify() {
+        let (store, account) = setup();
+        let mut m = mail("a", NOW);
+        m.is_unread = false;
+        store.upsert_messages(&account.id, &[m]).unwrap();
+        assert!(run(&store, &account, OnScreen::Unknown, NOW).unwrap().is_empty());
+        store.set_unread(&account.id, "a", true).unwrap();
+        assert!(run(&store, &account, OnScreen::Unknown, NOW).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_swiped_mail_marked_read_and_unread_again_does_not_come_back() {
+        let (store, account) = setup();
+        store.upsert_messages(&account.id, &[mail("a", NOW)]).unwrap();
+        run(&store, &account, OnScreen::Unknown, NOW).unwrap();
+        swiped(&store, &account.id, "a").unwrap();
+        store.set_unread(&account.id, "a", false).unwrap();
+        run(&store, &account, OnScreen::Unknown, NOW).unwrap();
+        store.set_unread(&account.id, "a", true).unwrap();
         assert!(run(&store, &account, OnScreen::Unknown, NOW).unwrap().is_empty());
     }
 
@@ -479,9 +518,9 @@ mod store_tests {
         // The swipe holds, also after the screen was emptied behind the app's back.
         let plan = run(&store, &account, OnScreen::Cleared, NOW).unwrap();
         assert!(plan.post.is_empty());
-        // Unread again elsewhere: a fresh reason to notify.
+        // Unread again elsewhere: it was read, so it is handled and stays away.
         store.set_unread(&account.id, "read", true).unwrap();
-        assert_eq!(posted(&pass(&store, &account)), ["read"]);
+        assert!(pass(&store, &account).post.is_empty());
     }
 
     #[test]
