@@ -1,0 +1,3 @@
+- Compose templates; switch account by swiping the avatar.
+- Long threads scroll smoothly and open at the first unread mail.
+- A mail marked unread no longer notifies again; sending, filters, Google push and device calendar fixes.

@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.3.2
+
+- Writing: compose templates, saved sentences you insert while writing.
+- Accounts: swipe up or down on the avatar to switch account, Gmail-style; accounts that need signing in again are skipped.
+- Assistant: earlier prompts to pick from again, the assistant button is easier to reach (mail list and thread bars), the chat follows a new answer, and its mail search returns up to 100 results.
+- Reading: long threads scroll smoothly with the list's own fling, and a thread opens at the first unread mail, also when older mail arrives later.
+- Notifications: a mail you mark unread again no longer notifies a second time.
+- Replies: Outlook forwards are no longer folded wrongly, and tracking pixels are stripped from quotes.
+- Delivery: Google push never leaves an account without a way to be notified.
+- Sending: a send whose recipients were all refused stays a draft with the server's reply, and a refused send never counts as sent.
+- Calendar: edits made in the phone's calendar are no longer lost.
+- Filters: the filter editor no longer locks up or loses rules.
+- Security: the sender check is stricter about which server's result it believes.
+- Notices: invitation and share notices from the server show once and are not removed for other devices.
+- Fixes in the updater and Catch me up.
+
 ## 0.3.1
 
 - Writing: replies and forwards look like Gmail's (the quoted mail under a "On ... wrote:" line, the forwarded header in Gmail's form), and the compose field takes rich text (bold, italic, lists and links) that is sent as HTML with a plain-text copy.
