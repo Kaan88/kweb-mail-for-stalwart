@@ -96,19 +96,9 @@ class AwayViewModel(app: Application, private val session: AccountSession) : And
             try {
                 val message = AwayRules.toMessage(state.form, state.zone)
                 withContext(Dispatchers.IO) {
-                    session.core.setAwayMessage(message)
-                    // The away message switches the filter script off; with the include the filters run beside it,
-                    // so switching them on again keeps both. Best effort: the away message is saved already.
-                    if (state.filtersOn && message.isEnabled) {
-                        try {
-                            session.core.filtersState()
-                            session.core.filtersSetEnabled(true)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            Log.w(Background.TAG, "switching the filters on again failed: ${e.javaClass.simpleName}")
-                        }
-                    }
+                    // The away message switches the filter script off; the core switches filters that ran before on
+                    // again with the include, so both run (best effort: the away message is saved either way).
+                    session.core.setAwayMessageKeepingFilters(message)
                 }
                 doneChannel.send(Unit)
             } catch (e: CancellationException) {

@@ -33,7 +33,11 @@ import uniffi.kweb_core.AiRisk
 import uniffi.kweb_core.AiSettings
 import uniffi.kweb_core.AiStep
 import uniffi.kweb_core.AiToolKind
+import uniffi.kweb_core.AwayMessage
 import uniffi.kweb_core.EventInput
+import ovh.kweb.mail.ui.filters.FilterWords
+import ovh.kweb.mail.ui.assistant.chat.ChatRules.DetailField
+import ovh.kweb.mail.ui.assistant.chat.ChatRules.DetailLine
 import uniffi.kweb_core.Exception as CoreException
 
 class ChatRulesTest {
@@ -62,6 +66,11 @@ class ChatRulesTest {
             ChangeKind.UNTAG -> "Remove $target from ${messages(count)}?"
             ChangeKind.ADD_EVENT -> "Add this event?"
             ChangeKind.ADD_TASK -> "Add this task?"
+            ChangeKind.ADD_FILTER -> "Add the filter rule “$target”?"
+            ChangeKind.FILTER_OFF -> "Switch off the filter rule “$target”?"
+            ChangeKind.SET_AWAY -> "Switch on the away message?"
+            ChangeKind.NEW_FOLDER -> "Create the folder “$target”?"
+            else -> "$kind $target?"
         }
 
         override fun done(kind: ChangeKind, count: Int, target: String) = when (kind) {
@@ -80,6 +89,32 @@ class ChatRulesTest {
         override fun reminder(minutes: Int) = "$minutes minutes before"
 
         override fun repeats() = "Yes"
+
+        override fun filterWords() = FilterWords(
+            field = { f, header -> if (header.isNotBlank()) "$f($header)" else f },
+            comparator = { it },
+            action = { it },
+            and = " and ",
+            or = " or ",
+            more = { "+$it" },
+            arrow = "->",
+            anyMail = "any mail",
+            noActions = "nothing",
+        )
+
+        override fun ruleMatch(all: Boolean) = if (all) "All conditions" else "Any condition"
+
+        override fun ruleState(on: Boolean) = if (on) "On" else "Off"
+
+        override fun awayStart() = "Now"
+
+        override fun awayEnd() = "Until switched off"
+
+        override fun topLevel() = "Top level"
+
+        override fun awayWarning() = "Sent to everyone"
+
+        override fun ruleWarning() = "Wide rule"
     }
 
     private fun settings(enabled: Boolean = true, consented: Boolean = true, allowChat: Boolean = true, chatConsented: Boolean = true) = AiSettings(
@@ -319,6 +354,7 @@ class ChatRulesTest {
     @Test fun anAppliedCardOffersUndoWhenTheCoreSaysSo() {
         assertEquals(CardState.Applied(canUndo = true), ChatRules.applied(AiApplied(true, null)))
         assertEquals(CardState.Applied(canUndo = false), ChatRules.applied(AiApplied(false, "e1")))
+        assertEquals(CardState.Applied(canUndo = true, notice = "Saved, filters off."), ChatRules.applied(AiApplied(true, null, "Saved, filters off.")))
         assertEquals(CardState.Undoing, ChatRules.undo(CardState.Applied(canUndo = true)))
         assertNull(ChatRules.undo(CardState.Applied(canUndo = false)))
         for (state in listOf(CardState.Pending, CardState.Applying, CardState.Undoing, CardState.Undone, CardState.Declined)) assertNull("$state", ChatRules.undo(state))
@@ -566,5 +602,75 @@ class ChatRulesTest {
     fun a_picked_prompt_fills_a_blank_field_and_is_added_below_what_is_already_typed() {
         assertEquals("Summarise my unread mail", ChatRules.pickedPrompt("  ", "Summarise my unread mail"))
         assertEquals("Draft a reply\nSummarise my unread mail", ChatRules.pickedPrompt("Draft a reply \n", "Summarise my unread mail"))
+    }
+
+    // ---- filters, the away message, new labels and folders ----
+
+    private val rule = """{"id":"","name":"News","enabled":true,"matchType":"any","conditions":[""" +
+        """{"field":"from","comparator":"contains","value":"news"},{"field":"subject","comparator":"is","value":"Weekly"}],""" +
+        """"actions":[{"type":"move","value":"Work/News","mailboxId":"w"},{"type":"mark_read"}],"stopProcessing":true}"""
+
+    @Test
+    fun a_filter_card_shows_the_whole_rule_line_by_line() {
+        val change = AiChange.AddFilter(rule)
+        assertEquals(ChangeKind.ADD_FILTER, ChatRules.kind(change))
+        assertTrue(ChatRules.isSetting(change))
+        assertTrue(ChatRules.messages(change).isEmpty())
+        assertEquals("Add the filter rule “News”?", ChatRules.title(change, Words))
+        assertEquals(
+            listOf(
+                DetailLine(DetailField.NAME, "News"),
+                DetailLine(DetailField.MATCH, "Any condition"),
+                DetailLine(DetailField.CONDITION, "from contains news"),
+                DetailLine(DetailField.CONDITION, "subject is Weekly"),
+                DetailLine(DetailField.ACTION, "move Work/News"),
+                DetailLine(DetailField.ACTION, "mark_read"),
+                DetailLine(DetailField.STOP, "Yes"),
+            ),
+            ChatRules.detailLines(change, Words, Locale.UK, java.time.ZoneId.of("UTC")),
+        )
+        val off = AiChange.ToggleFilter("r1", rule.replace("\"id\":\"\"", "\"id\":\"r1\""), false)
+        assertEquals("Switch off the filter rule “News”?", ChatRules.title(off, Words))
+        assertEquals(DetailLine(DetailField.STATE, "On"), ChatRules.detailLines(off, Words, Locale.UK, java.time.ZoneId.of("UTC"))[1])
+        val changed = AiChange.ChangeFilter("r1", rule, rule.replace("News", "Letters"))
+        val lines = ChatRules.detailLines(changed, Words, Locale.UK, java.time.ZoneId.of("UTC"))
+        assertEquals(DetailLine(DetailField.NAME, "Letters"), lines.first())
+        assertEquals(DetailField.BEFORE, lines.last().field)
+    }
+
+    @Test
+    fun a_card_that_cannot_be_read_is_not_approved_and_warnings_fit_the_kind() {
+        assertFalse(ChatRules.canApprove(AiChange.AddFilter("not json")))
+        assertTrue(ChatRules.canApprove(AiChange.AddFilter(rule)))
+        val away = AiChange.SetAway(AwayMessage(isEnabled = true, from = null, until = null, subject = "", text = "Away."))
+        assertEquals("Sent to everyone", ChatRules.warning(proposal("1", away, AiRisk.CONFIRM), Words))
+        assertEquals("Wide rule", ChatRules.warning(proposal("2", AiChange.AddFilter(rule), AiRisk.CONFIRM), Words))
+        assertNull(ChatRules.warning(proposal("3", AiChange.AddFilter(rule)), Words))
+        val spam = AiChange.AddFilter(rule.replace("\"stopProcessing\":true", "\"stopProcessing\":true,\"includeSpam\":true"))
+        assertTrue(ChatRules.detailLines(spam, Words, Locale.UK, java.time.ZoneId.of("UTC")).any { it.field == DetailField.SPAM })
+    }
+
+    @Test
+    fun the_away_card_shows_subject_text_and_both_ends() {
+        val change = AiChange.SetAway(AwayMessage(isEnabled = true, from = null, until = 1_798_405_199L, subject = "Away", text = "Back on Monday."))
+        assertEquals("Switch on the away message?", ChatRules.title(change, Words))
+        val lines = ChatRules.detailLines(change, Words, Locale.UK, java.time.ZoneId.of("Europe/Istanbul"))
+        assertEquals(listOf(DetailField.SUBJECT, DetailField.TEXT, DetailField.FROM, DetailField.UNTIL), lines.map { it.field })
+        assertEquals("Now", lines[2].value)
+        assertTrue(lines[3].value, lines[3].value.contains("2026") && lines[3].value.contains("23:59"))
+        assertTrue(ChatRules.detailLines(AiChange.EndAway, Words, Locale.UK, java.time.ZoneId.of("UTC")).isEmpty())
+    }
+
+    @Test
+    fun a_new_folder_names_its_place_and_a_failed_setting_can_be_tried_again() {
+        val folder = AiChange.CreateFolder("Taxes", null, "")
+        assertEquals("Create the folder “Taxes”?", ChatRules.title(folder, Words))
+        assertEquals(DetailLine(DetailField.IN, "Top level"), ChatRules.detailLines(folder, Words, Locale.UK, java.time.ZoneId.of("UTC"))[1])
+        val failed = ChatRules.applyFailed(folder, CoreException.Temporary("offline"))
+        assertEquals(CardState.Failed(UiMessage.Text("offline"), canUndo = false, canRetry = true), failed)
+        val refused = ChatRules.applyFailed(AiChange.CreateLabel("x"), CoreException.Invalid("there is a label with that name already"))
+        assertEquals(false, (refused as CardState.Failed).canRetry)
+        assertEquals(StepKind.SUGGEST, ChatRules.stepKind(AiToolKind.ADD_FILTER))
+        assertEquals(StepKind.FILTERS, ChatRules.stepKind(AiToolKind.LIST_FILTERS))
     }
 }

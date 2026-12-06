@@ -536,3 +536,94 @@ pub async fn migrate_old(conn: &Connection, base: Option<&str>) -> Result<Loaded
     conn.sieve_destroy(&old.id, &state).await?;
     read_back(conn).await
 }
+
+/// Said when the away message would stop filters that cannot run beside it.
+pub const AWAY_STOPS_FILTERS: &str = "The away message and the filters cannot run together on this server. Change the \
+                                      away message in Settings.";
+/// Said when the away message was saved and the filters could not be switched on again.
+pub const FILTERS_NOT_BACK: &str = "The away message was saved, but the filters could not be switched on again. \
+                                    Switch them on in Settings > Filters.";
+
+/// Said when the away message was switched off but the filters still include it.
+pub const AWAY_NOT_ENDED: &str = "The away message was switched off, but the filters still run it. Switch it off in \
+                                  Settings > Filters.";
+
+/// Whether the away message answers: on in its record, or run by filters that run and include it
+/// (Stalwart then reports the record off). Lists the scripts and reads the one of the filters; a
+/// failed read is an error, never "off".
+pub async fn away_answers(conn: &Connection, record_on: bool) -> Result<bool> {
+    if record_on {
+        return Ok(true);
+    }
+    let ins = match inspect(conn).await {
+        Ok(ins) => ins,
+        Err(Error::Invalid { msg }) if msg == NO_FILTERS => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    let runs = ins.chosen.as_ref().is_some_and(|c| c.is_active);
+    Ok(runs && ins.parsed().is_some_and(|p| p.meta.include_vacation))
+}
+
+/// The away message with `is_enabled` as it answers ([`away_answers`]).
+pub async fn away_as_it_answers(conn: &Connection) -> Result<crate::model::AwayMessage> {
+    let mut away = conn.away_message().await?;
+    away.is_enabled = away_answers(conn, away.is_enabled).await?;
+    Ok(away)
+}
+
+/// Rewrites the filters without the away message's include, keeping whether they run.
+async fn drop_vacation_include(conn: &Connection) -> Result<()> {
+    let ins = inspect(conn).await?;
+    let Some(p) = ins.parsed() else { return Ok(()) };
+    if !p.meta.include_vacation {
+        return Ok(());
+    }
+    let mut meta = p.meta.clone();
+    meta.include_vacation = false;
+    let (external, ext_requires) = (p.external.clone(), p.external_requires.clone());
+    let activate = activate_after(&ins);
+    write_meta(conn, &ins, &meta, &external, &ext_requires, activate).await.map(|_| ())
+}
+
+/// Writes the away message and keeps the filters running beside it. On Stalwart switching the away
+/// message on stops the filter script that runs; when the filters ran before, they are switched on
+/// again with the away message included (as Bulwark does). `strict`: refuse before writing when
+/// the filters ran and cannot run beside an away message that is on, and fail when they could not
+/// be switched on again; otherwise that is best effort. Returns whether the filters ran before.
+pub async fn away_keeping_filters(
+    conn: &Connection,
+    message: &crate::model::AwayMessage,
+    strict: bool,
+) -> Result<bool> {
+    let before = match load(conn).await {
+        Ok(loaded) => Some(loaded),
+        Err(Error::Invalid { msg }) if msg == NO_FILTERS => None,
+        Err(e) if strict => return Err(e),
+        Err(_) => None,
+    };
+    // A script without rules is not put back over the away message: there is nothing to keep.
+    let active = before.as_ref().is_some_and(|l| l.view.active && l.view.kind != Kind::Empty);
+    let can_run = before.as_ref().is_some_and(|l| l.view.caps.include && l.view.kind == Kind::Rules);
+    if strict && active && message.is_enabled && !can_run {
+        return Err(Error::invalid(AWAY_STOPS_FILTERS));
+    }
+    conn.set_away_message(message).await?;
+    if !message.is_enabled {
+        // Filters that include the away message's script would go on answering (now or once they
+        // are switched on): the include goes, and whether they run stays as it is.
+        if before.is_some() && drop_vacation_include(conn).await.is_err() && strict {
+            return Err(Error::temporary(AWAY_NOT_ENDED));
+        }
+        return Ok(active);
+    }
+    if active {
+        let again = async {
+            let now = load(conn).await?;
+            set_enabled(conn, Some(&now.state), true).await.map(|_| ())
+        };
+        if again.await.is_err() && strict {
+            return Err(Error::temporary(FILTERS_NOT_BACK));
+        }
+    }
+    Ok(active)
+}

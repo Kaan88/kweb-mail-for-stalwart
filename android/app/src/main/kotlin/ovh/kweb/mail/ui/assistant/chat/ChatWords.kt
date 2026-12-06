@@ -4,6 +4,8 @@ import android.content.res.Resources
 import ovh.kweb.mail.R
 import ovh.kweb.mail.ui.assistant.chat.ChatRules.ChangeKind
 import ovh.kweb.mail.ui.assistant.chat.ChatRules.StepKind
+import ovh.kweb.mail.ui.filters.FilterLabels
+import ovh.kweb.mail.ui.filters.FilterWords
 
 /** The fragments of text the chat's rules put together, so that the rules stay plain Kotlin a unit test can run. */
 interface ChatWords {
@@ -31,8 +33,32 @@ interface ChatWords {
     /** "15 minutes before". */
     fun reminder(minutes: Int): String
 
-    /** What the "Repeats" line says. */
+    /** What the "Repeats" line says (also "Stop" of a rule: yes). */
     fun repeats(): String
+
+    /** The filter editor's words for fields, comparators and actions. */
+    fun filterWords(): FilterWords
+
+    /** "All conditions must match" or "Any condition is enough". */
+    fun ruleMatch(all: Boolean): String
+
+    /** "On" or "Off". */
+    fun ruleState(on: Boolean): String
+
+    /** The away message's start when none is set: "Now". */
+    fun awayStart(): String
+
+    /** Its end when none is set: "Until switched off". */
+    fun awayEnd(): String
+
+    /** Where a new folder goes when it has no parent. */
+    fun topLevel(): String
+
+    /** The warning of an away message card: its text goes to everyone who writes. */
+    fun awayWarning(): String
+
+    /** The warning of a rule that matches all mail or stops the rules after it. */
+    fun ruleWarning(): String
 }
 
 /** The chat's wording from the string resources. */
@@ -50,6 +76,8 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
             StepKind.OPEN -> R.string.chat_step_open
             StepKind.DRAFT -> R.string.chat_step_draft
             StepKind.SUGGEST -> R.string.chat_step_suggest
+            StepKind.FILTERS -> R.string.chat_step_filters
+            StepKind.AWAY -> R.string.chat_step_away
             StepKind.OTHER -> R.string.chat_step_other
         },
     )
@@ -67,6 +95,14 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
         ChangeKind.UNTAG -> resources.getQuantityString(R.plurals.chat_untag_q, count, count, target)
         ChangeKind.ADD_EVENT -> resources.getString(R.string.chat_add_event_q)
         ChangeKind.ADD_TASK -> resources.getString(R.string.chat_add_task_q)
+        ChangeKind.ADD_FILTER -> resources.getString(R.string.chat_add_filter_q, target)
+        ChangeKind.CHANGE_FILTER -> resources.getString(R.string.chat_change_filter_q, target)
+        ChangeKind.FILTER_ON -> resources.getString(R.string.chat_filter_on_q, target)
+        ChangeKind.FILTER_OFF -> resources.getString(R.string.chat_filter_off_q, target)
+        ChangeKind.SET_AWAY -> resources.getString(R.string.chat_set_away_q)
+        ChangeKind.END_AWAY -> resources.getString(R.string.chat_end_away_q)
+        ChangeKind.NEW_LABEL -> resources.getString(R.string.chat_new_label_q, target)
+        ChangeKind.NEW_FOLDER -> resources.getString(R.string.chat_new_folder_q, target)
     }
 
     override fun done(kind: ChangeKind, count: Int, target: String): String = when (kind) {
@@ -80,6 +116,14 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
         ChangeKind.UNTAG -> resources.getQuantityString(R.plurals.chat_untagged, count, count, target)
         ChangeKind.ADD_EVENT -> resources.getString(R.string.chat_added_event)
         ChangeKind.ADD_TASK -> resources.getString(R.string.chat_added_task)
+        ChangeKind.ADD_FILTER -> resources.getString(R.string.chat_added_filter, target)
+        ChangeKind.CHANGE_FILTER -> resources.getString(R.string.chat_changed_filter, target)
+        ChangeKind.FILTER_ON -> resources.getString(R.string.chat_filter_switched_on, target)
+        ChangeKind.FILTER_OFF -> resources.getString(R.string.chat_filter_switched_off, target)
+        ChangeKind.SET_AWAY -> resources.getString(R.string.chat_away_set)
+        ChangeKind.END_AWAY -> resources.getString(R.string.chat_away_ended)
+        ChangeKind.NEW_LABEL -> resources.getString(R.string.chat_label_created, target)
+        ChangeKind.NEW_FOLDER -> resources.getString(R.string.chat_folder_created, target)
     }
 
     override fun warning(count: Int): String = resources.getQuantityString(R.plurals.chat_warning, count, count)
@@ -91,4 +135,21 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
     override fun reminder(minutes: Int): String = resources.getQuantityString(R.plurals.chat_event_reminder, minutes, minutes)
 
     override fun repeats(): String = resources.getString(R.string.chat_event_repeats_value)
+
+    override fun filterWords(): FilterWords = FilterLabels.words(resources)
+
+    override fun ruleMatch(all: Boolean): String =
+        resources.getString(if (all) R.string.chat_rule_match_all else R.string.chat_rule_match_any)
+
+    override fun ruleState(on: Boolean): String = resources.getString(if (on) R.string.chat_rule_on else R.string.chat_rule_off)
+
+    override fun awayStart(): String = resources.getString(R.string.chat_away_from_now)
+
+    override fun awayEnd(): String = resources.getString(R.string.chat_away_no_end)
+
+    override fun topLevel(): String = resources.getString(R.string.chat_folder_top_level)
+
+    override fun awayWarning(): String = resources.getString(R.string.chat_away_warning)
+
+    override fun ruleWarning(): String = resources.getString(R.string.chat_rule_warning)
 }

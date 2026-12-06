@@ -433,6 +433,12 @@ object RuleModel {
         return "$conditions ${words.arrow} $actionText"
     }
 
+    /** One condition as a line: "From contains boss". */
+    fun conditionText(c: CondDraft, words: FilterWords): String = condition(c, words)
+
+    /** One action as a line: "Move to Work". */
+    fun actionText(a: ActDraft, words: FilterWords): String = action(a, words)
+
     private fun condition(c: CondDraft, words: FilterWords): String {
         if (c.field == "all") return words.anyMail
         val head = "${words.field(c.field, c.headerName.trim())} ${words.comparator(c.comparator)}"
