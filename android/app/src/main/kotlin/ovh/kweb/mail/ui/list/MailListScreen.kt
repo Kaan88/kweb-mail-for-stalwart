@@ -240,6 +240,10 @@ fun MailListScreen(
     val viewedLabel = labels.labels.firstOrNull { it.id == state.selectedLabelId }
     val rowLabels = remember(labels.labels, state.selectedLabelId) { labels.labels.filter { it.id != state.selectedLabelId } }
     val sharedPresent by vm.sharedPresent.collectAsStateWithLifecycle()
+    // The label shown was deleted (here or on another device): the list goes back to the Inbox.
+    LaunchedEffect(state.selectedLabelId, labels.labelsRead, labels.labels) {
+        if (state.selectedLabelId != null && labels.labelsRead && labels.labels.none { it.id == state.selectedLabelId }) vm.selectFolder(null)
+    }
 
     // Coming back from a thread does not resume the activity, so ask for a fresh read here.
     LaunchedEffect(vm) { vm.reload() }
@@ -348,6 +352,7 @@ fun MailListScreen(
 
     val current = state.current
     val folders = remember(state.mailboxes) { Folders.ordered(state.mailboxes) }
+    val drawerFolders = remember(state.mailboxes) { Folders.drawerOrdered(state.mailboxes) }
     val junk = remember(state.mailboxes) { Folders.withRole(state.mailboxes, "junk") }
     val inTrash = current?.role == "trash"
 
@@ -378,7 +383,7 @@ fun MailListScreen(
         drawerContent = {
             DrawerContent(
                 username = state.username,
-                folders = folders,
+                folders = drawerFolders,
                 currentId = if (state.selectedLabelId != null) null else current?.id,
                 selectedLabelId = state.selectedLabelId,
                 withSubfolders = state.subfolderIds,
@@ -554,7 +559,9 @@ fun MailListScreen(
                                     onToggleSelect = { vm.toggleSelected(SelectionRules.key(row)) },
                                     onOpen = {
                                         current?.let {
-                                            if (ListRules.opensCompose(it.role)) {
+                                            // A label's mail is in any folder: a draft among it opens for editing, as in Drafts.
+                                            val rowRole = if (state.selectedLabelId != null) state.mailboxes.firstOrNull { m -> m.id == row.newest.mailboxIds.firstOrNull() }?.role else it.role
+                                            if (ListRules.opensCompose(rowRole)) {
                                                 vm.startDraft(DraftKind.Existing(row.newest.id))
                                             } else {
                                                 // A label's mail is in any folder: open it from the folder it is in.
@@ -664,6 +671,8 @@ fun MailListScreen(
                 name = label.name,
                 onConfirm = {
                     deletingLabelId = null
+                    // The label shown is gone: back to the Inbox.
+                    if (state.selectedLabelId == id) vm.selectFolder(null)
                     vm.labels.delete(id)
                 },
                 onDismiss = { deletingLabelId = null },

@@ -194,8 +194,11 @@ class AttentionViewModel(app: Application, private val session: AccountSession) 
         }
     }
 
-    /** The Home tab is one choice for the whole app: kept in the app's own memory, not only in this account's core. */
-    private fun setHome(on: Boolean) {
+    /**
+     * The Home switch: one choice for the whole app, kept in the app's own memory (not in this account's core, whose old value
+     * only settled it once). Saving other settings never touches it.
+     */
+    fun setHomeTab(on: Boolean) {
         UiPrefs(getApplication()).homeTab = on
         HomeSetting.set(on)
     }
@@ -204,7 +207,6 @@ class AttentionViewModel(app: Application, private val session: AccountSession) 
     fun saveSettings(settings: AttentionSettings) {
         val old = stateFlow.value.settings
         stateFlow.update { it.copy(settings = settings) }
-        setHome(settings.home)
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) { session.core.attentionSetSettings(settings) }
@@ -215,7 +217,6 @@ class AttentionViewModel(app: Application, private val session: AccountSession) 
                 Log.w(Background.TAG, "saving the attention settings failed: ${e.javaClass.simpleName}")
                 if (old != null) {
                     stateFlow.update { it.copy(settings = old) }
-                    setHome(old.home)
                 }
                 notice(R.string.att_settings_failed)
             }

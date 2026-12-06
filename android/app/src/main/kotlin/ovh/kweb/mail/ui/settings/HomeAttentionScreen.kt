@@ -45,6 +45,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import ovh.kweb.mail.R
+import ovh.kweb.mail.ui.accounts.AccountScopeHeader
 import ovh.kweb.mail.ui.accounts.LocalAccountSession
 import ovh.kweb.mail.ui.assistant.AssistantRules
 import ovh.kweb.mail.ui.assistant.serviceName
@@ -108,9 +109,11 @@ fun HomeAttentionScreen(onBack: () -> Unit, onOpenAssistant: () -> Unit, vm: Att
                 SwitchSettingsRow(
                     Groups.shape(0, 1), stringResource(R.string.att_settings_home),
                     stringResource(if (homeOn) R.string.att_settings_home_on else R.string.att_settings_home_off), homeOn,
-                ) { change(s.copy(home = it)) }
+                ) { vm.setHomeTab(it) }
             }
 
+            // The tiles and what the phone looks out for are this account's; the Home tab switch above is the app's.
+            AccountScopeHeader()
             SectionTitle(stringResource(R.string.att_settings_tiles))
             val t = s.tiles
             Group {

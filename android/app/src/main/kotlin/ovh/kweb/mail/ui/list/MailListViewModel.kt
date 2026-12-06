@@ -109,7 +109,15 @@ sealed interface ListEvent {
     data class Text(val message: UiMessage) : ListEvent
 
     /** [messageIds] were reported as spam ([wasSpam] true) or taken back; undoing does the opposite. */
-    data class UndoSpam(val textRes: Int, val messageIds: List<String>, val wasSpam: Boolean, val fromId: String?, val fromRole: String?) : ListEvent
+    data class UndoSpam(
+        val textRes: Int,
+        val messageIds: List<String>,
+        val wasSpam: Boolean,
+        val fromId: String?,
+        val fromRole: String?,
+        /** In a label's list the mail comes from any folder: the folder each message was reported from (Inbox mail is left out; the core's undo is right for it). */
+        val homes: Map<String, String> = emptyMap(),
+    ) : ListEvent
 
     /** Open the compose screen on this draft (a new one, an answer, or one taken back by Undo). */
     data class OpenDraft(val draftId: String) : ListEvent
@@ -181,7 +189,7 @@ class MailListViewModel(app: Application, private val session: AccountSession) :
     /** Asks the server whether anything is shared with this account (when the drawer opens, at most once in a while). */
     fun refreshShared() {
         val now = System.currentTimeMillis()
-        if (now - sharedAskedAt < SHARED_ASK_EVERY_MILLIS && sharedFlow.value != null) return
+        if (now - sharedAskedAt < SHARED_ASK_EVERY_MILLIS) return
         sharedAskedAt = now
         viewModelScope.launch {
             val any = withContext(Dispatchers.IO) { runCatching { session.core.sharedAccounts().isNotEmpty() }.getOrNull() } ?: return@launch
@@ -242,12 +250,14 @@ class MailListViewModel(app: Application, private val session: AccountSession) :
      */
     fun loadMore() {
         val s = stateFlow.value
-        if (s.current == null || !s.loaded || s.loadingOlder || s.selectedLabelId != null) return
+        if (s.current == null || !s.loaded || s.loadingOlder) return
         if (s.rows.size >= s.limit) {
             stateFlow.update { it.copy(limit = it.limit + PAGE) }
             reload()
             return
         }
+        // A label's mail is a list the server gave once: there is no older mail to fetch for it.
+        if (s.selectedLabelId != null) return
         if (s.olderStopped || s.olderPaused) return
         fetchOlder(s)
     }
@@ -260,7 +270,7 @@ class MailListViewModel(app: Application, private val session: AccountSession) :
      */
     suspend fun loadMoreForSwipe(): Boolean {
         val before = stateFlow.value
-        if (before.current == null || !before.loaded || before.selectedLabelId != null) return false
+        if (before.current == null || !before.loaded) return false
         if (before.rows.size >= before.limit) {
             stateFlow.update { it.copy(limit = it.limit + PAGE) }
             val asked = stateFlow.value
@@ -278,7 +288,7 @@ class MailListViewModel(app: Application, private val session: AccountSession) :
             }
         }
         val now = stateFlow.value
-        if (!now.sameQuestion(before.copy(limit = now.limit)) || now.current == null) return false
+        if (!now.sameQuestion(before.copy(limit = now.limit)) || now.current == null || now.selectedLabelId != null) return false
         if (!now.loadingOlder && !now.olderStopped && !now.olderPaused) fetchOlder(now)
         // fetchOlder marks the list as loading at once; its end is the end of this wait.
         stateFlow.first { !it.loadingOlder }
@@ -289,7 +299,7 @@ class MailListViewModel(app: Application, private val session: AccountSession) :
     fun loadOlderNow() {
         stateFlow.update { it.copy(emptyPages = 0, olderPaused = false) }
         val s = stateFlow.value
-        if (s.current != null && s.loaded && !s.loadingOlder && !s.olderStopped) fetchOlder(s)
+        if (s.current != null && s.selectedLabelId == null && s.loaded && !s.loadingOlder && !s.olderStopped) fetchOlder(s)
     }
 
     /** The user moved the list: automatic fetching may go on. */
@@ -450,9 +460,10 @@ class MailListViewModel(app: Application, private val session: AccountSession) :
         val ids = SelectionRules.messageIds(rows)
         val from = stateFlow.value.current
         val isSpam = !SpamRules.isNotSpamEntry(from?.role)
+        val homes = spamHomes(rows)
         reportSpam(ids, isSpam) {
             eventChannel.send(
-                ListEvent.UndoSpam(if (isSpam) R.string.spam_reported else R.string.spam_cleared, ids, isSpam, from?.id, from?.role),
+                ListEvent.UndoSpam(if (isSpam) R.string.spam_reported else R.string.spam_cleared, ids, isSpam, from?.id, from?.role, homes),
             )
         }
     }
@@ -480,17 +491,34 @@ class MailListViewModel(app: Application, private val session: AccountSession) :
     fun spam(row: ThreadRow) {
         val from = stateFlow.value.current
         val isSpam = !SpamRules.isNotSpamEntry(from?.role)
+        val homes = spamHomes(listOf(row))
         reportSpam(row.messageIds, isSpam) {
             eventChannel.send(
-                ListEvent.UndoSpam(if (isSpam) R.string.spam_reported else R.string.spam_cleared, row.messageIds, isSpam, from?.id, from?.role),
+                ListEvent.UndoSpam(if (isSpam) R.string.spam_reported else R.string.spam_cleared, row.messageIds, isSpam, from?.id, from?.role, homes),
             )
         }
     }
 
     /** Puts the mail back where the report was made from (see [SpamRules.undoGoesTo]). */
     fun undoSpam(event: ListEvent.UndoSpam) {
+        if (event.homes.isNotEmpty() || stateFlow.value.selectedLabelId != null) {
+            // A label's mail: each message goes back to the folder it was reported from (Inbox mail by the core's own undo).
+            val rest = event.messageIds.filter { it !in event.homes }
+            val moves = event.messageIds.filter { it in event.homes }.groupBy { event.homes.getValue(it) }.flatMap { (folder, ids) -> MailActions.move(ids, folder) }
+            if (moves.isNotEmpty()) submit(moves)
+            if (rest.isNotEmpty()) reportSpam(rest, !event.wasSpam)
+            return
+        }
         val to = SpamRules.undoGoesTo(event.wasSpam, event.fromId, event.fromRole)
         if (to == null) reportSpam(event.messageIds, !event.wasSpam) else submit(MailActions.move(event.messageIds, to))
+    }
+
+    /** In a label's list: the folder each reported message is in, except Inbox mail (see [ListEvent.UndoSpam.homes]); empty in a folder's list. */
+    private fun spamHomes(rows: List<ThreadRow>): Map<String, String> {
+        val s = stateFlow.value
+        if (s.selectedLabelId == null) return emptyMap()
+        val inbox = s.mailboxes.firstOrNull { it.role == "inbox" }?.id
+        return rows.flatMap { row -> row.messageIds.mapNotNull { id -> row.newest.mailboxIds.firstOrNull()?.takeIf { it != inbox }?.let { id to it } } }.toMap()
     }
 
     private fun reportSpam(ids: List<String>, isSpam: Boolean, onDone: suspend () -> Unit = {}) {
@@ -756,7 +784,8 @@ class MailListViewModel(app: Application, private val session: AccountSession) :
         // The choice is the core's, so it holds every time the folder opens. A folder that lost its subfolders meanwhile is just itself.
         val subfolderIds = core.foldersWithSubfolders().toSet()
         val scope = current?.let { SubfolderRules.scope(mailboxes, it.id, it.id in subfolderIds) }.orEmpty()
-        SelectionRules.byMessage = !ovh.kweb.mail.ui.UiPrefs(getApplication()).conversationView
+        // A label's rows are single messages (two of one thread are two rows), as with conversation view off.
+        SelectionRules.byMessage = !ovh.kweb.mail.ui.UiPrefs(getApplication()).conversationView || asked.selectedLabelId != null
         val rows = current?.let {
             if (asked.selectedLabelId != null) return@let labelRows(core, asked.selectedLabelId, mailboxes, asked)
             if (SelectionRules.byMessage) return@let messageRows(core, scope.ifEmpty { listOf(it.id) }, asked)

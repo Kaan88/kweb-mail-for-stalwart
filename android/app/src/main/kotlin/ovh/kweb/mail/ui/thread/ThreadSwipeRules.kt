@@ -58,6 +58,12 @@ object ThreadSwipeRules {
     /** The conversations of the mail list now. Nothing for a folder whose rows open for editing (Drafts) or before it is read. */
     fun listing(state: MailListState): Listing {
         val current = state.current ?: return Listing.EMPTY
+        if (state.selectedLabelId != null) {
+            // A label's mail is in any folder (one row per message): each opens from its own folder; there is no older mail to fetch.
+            if (!state.loaded) return Listing.EMPTY
+            val labelFolders = state.rows.mapNotNull { row -> row.newest.mailboxIds.firstOrNull()?.let { row.newest.threadId to it } }.toMap()
+            return Listing(state.rows.map { it.newest.threadId }.distinct(), state.rows.size >= state.limit, current.id, labelFolders)
+        }
         if (!state.loaded || ListRules.opensCompose(current.role)) return Listing.EMPTY
         // The same test as the list's own loading of more: more of the cache, or older mail the server may still have.
         val more = state.rows.size >= state.limit || !(state.olderStopped || state.olderPaused)

@@ -230,7 +230,8 @@ private fun SignedInContent(app: AppViewModel, snackbar: SnackbarHostState) {
                     onOpenThread = { threadId, mailboxId, messageId -> app.open(Route.Thread(threadId, mailboxId, messageId, single = messageId != null)) },
                     onOpenSearch = {
                         val here = mailList.state.value
-                        search.openFrom(here.current, here.scope)
+                        // A label's list has no folder of its own: the search is over all mail.
+                        if (here.selectedLabelId != null) search.openFrom(null, emptyList()) else search.openFrom(here.current, here.scope)
                         app.open(Route.Search)
                     },
                     onOpenDeliveryCheck = { app.open(Route.DeliveryCheck) },
