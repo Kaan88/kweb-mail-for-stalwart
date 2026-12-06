@@ -39,6 +39,10 @@ impl Transport for Host {
     }
 }
 
+pub(super) fn host(t: Arc<dyn CardTransport>) -> impl Transport {
+    Host(t)
+}
+
 fn card_error(e: CardFail) -> Error {
     Error::invalid(e.text())
 }
