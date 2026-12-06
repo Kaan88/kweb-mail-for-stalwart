@@ -69,7 +69,7 @@ object ModeRules {
      * registration is known to be gone or failed (the connection must carry the account until it is registered
      * again), null or true when it stands or is not known (nothing is assumed broken).
      */
-    data class Delivery(val label: String, val mode: DeliveryMode, val googleRegistered: Boolean? = null)
+    data class Delivery(val label: String, val mode: DeliveryMode, val googleRegistered: Boolean? = null, val id: String = label)
 
     /** Why the service has to run for one account, null when it does not. */
     fun serviceReason(d: Delivery): ServiceReason? = when {
@@ -94,14 +94,21 @@ object ModeRules {
      * Whether a Google-mode account's push stands, for [Delivery.googleRegistered]: false when nothing can arrive
      * through Google (nothing subscribed, the subscription gone, the server's key changed, or a verification that is
      * overdue), so the connection carries the account until it is registered again; null outside Google mode or when
-     * the state is not known (the account's core is not open).
+     * the state is not known (the account's core is not open). [carried]: the service carried the account until now
+     * (kept in the settings); it stays carried until the state is `Registered`, also while it is not known.
      */
-    fun googleRegistered(mode: DeliveryMode, state: WebPushState?, nowMillis: Long): Boolean? = when {
-        mode != DeliveryMode.Google || state == null -> null
+    fun googleRegistered(mode: DeliveryMode, state: WebPushState?, nowMillis: Long, carried: Boolean = false): Boolean? = when {
+        mode != DeliveryMode.Google -> null
+        state == null -> if (carried) false else null
+        state is WebPushState.Registered -> true
+        carried -> false
         state is WebPushState.Off || state is WebPushState.Gone || state is WebPushState.KeyChanged -> false
         state is WebPushState.Verifying && isStuck(state, nowMillis) -> false
         else -> true
     }
+
+    /** A failure with no road counts toward a fallback at most once in this time (the 15-minute check's period). */
+    const val ROADLESS_COUNT_GAP_MS = 15L * 60 * 1000
 
     /**
      * The accounts the service holds a connection for: those in connection mode and the Google-mode ones in

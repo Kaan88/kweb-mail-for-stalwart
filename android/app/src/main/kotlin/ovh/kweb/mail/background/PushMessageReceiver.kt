@@ -22,7 +22,10 @@ class PushMessageReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != GoogleRegistration.ACTION_RECEIVE) return
         if (!GoogleRegistration.senderTrusted(context, this)) {
-            Log.w(Background.TAG, "dropped a push message from a sender that is not Play services")
+            // The kind only, nothing of the message. Counted like one the keys cannot open: if it was real news after
+            // all (a phone this check misjudges), a check looks instead, so the account is never silently deaf.
+            Log.w(Background.TAG, "dropped a push message from a sender that is not Play services: checking instead")
+            runCatching { CheckScheduler.checkSoon(context.applicationContext) }
             return
         }
         if (isOrderedBroadcast) resultCode = Activity.RESULT_OK

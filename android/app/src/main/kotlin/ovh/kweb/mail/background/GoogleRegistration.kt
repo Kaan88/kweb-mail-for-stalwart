@@ -148,23 +148,38 @@ object GoogleRegistration {
 
     @Volatile private var appPackage: String = ""
 
+    /** Google's services framework, which defines the c2dm permissions on some phones instead of Play services. */
+    const val GSF_PACKAGE = "com.google.android.gsf"
+
     /**
-     * Whether a broadcast to the receivers guarded by [PERMISSION_SEND] may be believed: the permission must be Play
-     * services' own (on a phone without it any app can define it and so send to them), and when Android names the
-     * sender (API 34 on, only if the sender shares it) that must be Play services too.
+     * Whether a broadcast to the receivers guarded by [PERMISSION_SEND] may be believed. The permission must be
+     * Google's: defined by Play services or the services framework, by a package signed like Play services
+     * ([ownerSignedLikeGms]), or by a system app ([ownerIsSystem]); on a phone without them any app can define it and so
+     * send to them. When Android names the sender (API 34 on, only if the sender shares it), that must be Play services
+     * or the services framework too.
      */
-    fun senderTrusted(permissionOwner: String?, sentFrom: String?): Boolean =
-        permissionOwner == GMS_PACKAGE && (sentFrom == null || sentFrom == GMS_PACKAGE)
+    fun senderTrusted(permissionOwner: String?, ownerSignedLikeGms: Boolean, ownerIsSystem: Boolean, sentFrom: String?): Boolean {
+        val google = setOf(GMS_PACKAGE, GSF_PACKAGE)
+        val owner = permissionOwner != null && (permissionOwner in google || ownerSignedLikeGms || ownerIsSystem)
+        return owner && (sentFrom == null || sentFrom in google)
+    }
 
     /** [senderTrusted] for a broadcast [receiver] is handling now. */
     fun senderTrusted(context: Context, receiver: android.content.BroadcastReceiver): Boolean {
+        val pm = context.packageManager
         val owner = try {
-            context.packageManager.getPermissionInfo(PERMISSION_SEND, 0).packageName
+            pm.getPermissionInfo(PERMISSION_SEND, 0).packageName
         } catch (e: Exception) {
             null
         }
+        val signed = owner != null && runCatching {
+            pm.checkSignatures(owner, GMS_PACKAGE) == android.content.pm.PackageManager.SIGNATURE_MATCH
+        }.getOrDefault(false)
+        val system = owner != null && runCatching {
+            (pm.getApplicationInfo(owner, 0).flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0
+        }.getOrDefault(false)
         val from = if (android.os.Build.VERSION.SDK_INT >= 34) receiver.sentFromPackage else null
-        return senderTrusted(owner, from)
+        return senderTrusted(owner, signed, system, from)
     }
 
     /** An answer from Play services, by broadcast or through the messenger. Never logs the token. */

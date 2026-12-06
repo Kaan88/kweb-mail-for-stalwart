@@ -56,7 +56,7 @@ sealed interface SwitchOutcome {
      * Switching on did not work; nothing was changed. [reason] is also kept in the settings. [dead]: the failure
      * itself shows that nothing can arrive through Google any more (Play services is not there).
      */
-    data class Failed(val reason: FallbackReason, val detail: String?, val dead: Boolean = false) : SwitchOutcome
+    data class Failed(val reason: FallbackReason, val detail: String?, val dead: Boolean = false, val waiting: Boolean = false) : SwitchOutcome
 
     /** Switching off: the service did not start or no connection came up, so the account stays in Google mode. */
     data object ConnectionNotUp : SwitchOutcome
@@ -159,6 +159,8 @@ class GoogleSwitch(private val settings: Settings, private val backend: PushBack
                 // app start would silently try to switch on again.
                 settings.pushSetup = false
                 settings.pushFailures = 0
+                settings.pushRoadlessAt = 0L
+                settings.pushCarried = false
                 fallBack(failure.reason, failure.detail)
             } else if (!works) {
                 // Nothing arrives through Google meanwhile: the service looks again and carries the account
@@ -170,6 +172,8 @@ class GoogleSwitch(private val settings: Settings, private val backend: PushBack
         }
         settings.pushSetup = false
         settings.pushFailures = 0
+        settings.pushRoadlessAt = 0L
+        settings.pushCarried = false
         backend.modeChanged()
         // The service looks again: a connection it held for this account meanwhile ends when nothing else needs it.
         backend.startService()
@@ -180,11 +184,16 @@ class GoogleSwitch(private val settings: Settings, private val backend: PushBack
 
     /**
      * Counts a failure of Play services itself, or a server out of reach while nothing subscribed works ([works]
-     * false), and returns the count in a row. A server out of reach while the old road still stands counts nothing.
+     * false), and returns the count in a row. A server out of reach while the old road still stands counts nothing, nor
+     * does the core asking to wait for the server's minute between setups; a failure with no road counts at most once
+     * in [ModeRules.ROADLESS_COUNT_GAP_MS], so retries close together (app start, a check) do not end it early.
      */
     private fun failuresAfter(failure: SwitchOutcome.Failed, works: Boolean): Int {
         val playServices = failure.reason == FallbackReason.NoPlayServices || failure.reason == FallbackReason.RegistrationRefused
-        val roadless = failure.reason == FallbackReason.Unreachable && !works
+        val now = backend.nowMillis()
+        val roadless = failure.reason == FallbackReason.Unreachable && !works && !failure.waiting &&
+            (settings.pushRoadlessAt == 0L || now - settings.pushRoadlessAt >= ModeRules.ROADLESS_COUNT_GAP_MS)
+        if (roadless) settings.pushRoadlessAt = now
         if (playServices || roadless) settings.pushFailures = settings.pushFailures + 1
         return settings.pushFailures
     }
@@ -291,11 +300,16 @@ class GoogleSwitch(private val settings: Settings, private val backend: PushBack
     private fun failureOf(e: Exception): SwitchOutcome.Failed = when (e) {
         // The server said no: its own words (the core never puts secrets into them).
         is CoreException.Invalid -> SwitchOutcome.Failed(FallbackReason.RegistrationRefused, e.msg)
+        // The server takes one new subscription a minute: the core says to wait, which says nothing about the road.
+        is CoreException.Temporary -> SwitchOutcome.Failed(FallbackReason.Unreachable, null, waiting = e.msg.contains(WAIT_WORDS))
         else -> SwitchOutcome.Failed(FallbackReason.Unreachable, null)
     }
 
     companion object {
         const val POLL_MS = 1_000L
         const val LIVE_WAIT_MS = 20_000L
+
+        /** The words of the core's "set up a moment ago: try again in N seconds" (`webpush::subscribe`). */
+        const val WAIT_WORDS = "was set up a moment ago"
     }
 }

@@ -57,14 +57,19 @@ class PushService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val needed = ModeRules.mustRunService(deliveries(this))
-        if (!needed) {
-            // Nothing needs the connection (all accounts get their news through Google). A restart by the system
-            // (no intent) has no promise to keep, so no entry at all. A start request made it must be answered with
-            // startForeground; the entry is taken away again at once.
-            if (intent != null) {
+        // A start request must be answered with startForeground within five seconds: that comes first, before the
+        // decision reads the settings and the cache. A restart by the system (no intent) has no promise to keep.
+        val inForeground = intent != null && enterForeground()
+        if (intent != null && !inForeground) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (!ModeRules.mustRunService(deliveries(this))) {
+            // Nothing needs the connection (all accounts get their news through Google): the entry goes at once, and a
+            // restart by the system shows none at all.
+            if (inForeground) {
                 try {
-                    if (enterForeground()) stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopForeground(STOP_FOREGROUND_REMOVE)
                 } catch (e: Exception) {
                     Log.w(Background.TAG, "leaving the foreground failed", e)
                 }
@@ -72,8 +77,7 @@ class PushService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        // Android gives five seconds after startForegroundService; do this before anything slow.
-        if (!enterForeground()) {
+        if (!inForeground && !enterForeground()) {
             stopSelf()
             return START_NOT_STICKY
         }
@@ -130,6 +134,11 @@ class PushService : Service() {
             val nowCarried = carriedIds(this)
             val before = carried
             carried = nowCarried
+            // Kept, so a service started after a reboot knows them before their cores are open.
+            for (record in all) {
+                val settings = Settings.of(this, record)
+                if (settings.deliveryMode == DeliveryMode.Google) settings.pushCarried = record.id in nowCarried
+            }
             // A Google-mode account the service carried and whose push stands again: its connection ends unless the
             // app is on screen (then it is LiveWindow's loop).
             if (!LiveWindow.onScreen) {
@@ -283,7 +292,8 @@ class PushService : Service() {
 
         /**
          * Every account as the service decision sees it (see [ModeRules.mustRunService]). Blocks a little (prefs, and
-         * a cache read for each open Google-mode account; an account whose core is not open is not asked).
+         * a cache read for each open Google-mode account; an account whose core is not open is not asked, and counts as
+         * carried when the service carried it last, [Settings.pushCarried]).
          */
         fun deliveries(context: Context): List<ModeRules.Delivery> {
             val labels = Accounts.load(context)
@@ -291,19 +301,17 @@ class PushService : Service() {
             val open = Accounts.openSessions().associateBy { it.record.id }
             val now = System.currentTimeMillis()
             return labels.map {
-                val mode = Settings.of(context, it).deliveryMode
+                val settings = Settings.of(context, it)
+                val mode = settings.deliveryMode
                 val state = if (mode == DeliveryMode.Google) open[it.id]?.let { s -> runCatching { s.core.webPushState() }.getOrNull() } else null
-                ModeRules.Delivery(names.getValue(it.id), mode, ModeRules.googleRegistered(mode, state, now))
+                val registered = ModeRules.googleRegistered(mode, state, now, carried = mode == DeliveryMode.Google && settings.pushCarried)
+                ModeRules.Delivery(names.getValue(it.id), mode, registered, id = it.id)
             }
         }
 
         /** The ids of the Google-mode accounts whose push does not stand now (see [ModeRules.googleRegistered]). */
-        private fun carriedIds(context: Context): Set<String> {
-            val records = Accounts.load(context)
-            return deliveries(context).zip(records)
-                .filter { (d, _) -> ModeRules.serviceReason(d) is ModeRules.ServiceReason.GoogleNotRegistered }
-                .map { (_, r) -> r.id }.toSet()
-        }
+        private fun carriedIds(context: Context): Set<String> =
+            deliveries(context).filter { ModeRules.serviceReason(it) is ModeRules.ServiceReason.GoogleNotRegistered }.map { it.id }.toSet()
 
         /** Stops the service and, through its `onDestroy`, the live connection. */
         fun stop(context: Context) {

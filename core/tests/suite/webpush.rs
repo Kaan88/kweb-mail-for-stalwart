@@ -561,6 +561,23 @@ fn a_subscription_made_with_older_types_gets_the_current_ones_at_the_next_look()
     assert_eq!(rig.calls("PushSubscription/set"), sets);
 }
 
+#[test]
+fn subscribing_again_with_the_same_token_extends_and_sets_the_current_types() {
+    let rig = Rig::registered();
+    rig.server.webpush(|p| p.set_types("s0", &["Email", "Mailbox", "CalendarAlert"]));
+    let creates = rig.server.webpush_subscriptions().len();
+    // The same token, verified and listed: the extend-only path.
+    assert!(matches!(rig.core.web_push_subscribe(TOKEN.into()).unwrap(), WebPushState::Registered { .. }));
+    let subs = rig.server.webpush_subscriptions();
+    assert_eq!(subs.len(), creates);
+    assert!(rig.server.webpush_take_deliveries().is_empty(), "nothing new was made, so nothing to verify");
+    let mut types = subs[0].types.clone();
+    types.sort();
+    let mut want: Vec<String> = TYPES.iter().map(|t| t.to_string()).collect();
+    want.sort();
+    assert_eq!(types, want);
+}
+
 // ---- renew ----------------------------------------------------------------------------------
 
 #[test]

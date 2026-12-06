@@ -481,9 +481,22 @@ class GoogleSwitchTest {
         runBlocking { switch.reregister() }
         assertEquals(DeliveryMode.Google, settings.deliveryMode)
         assertTrue("the service looks again and carries the account", backend.log.contains("service"))
+        // Tries close together count once.
+        repeat(3) {
+            backend.subscribeStates += CoreException.Temporary("offline")
+            runBlocking { switch.reregister() }
+        }
+        assertEquals(DeliveryMode.Google, settings.deliveryMode)
+        assertEquals(1, settings.pushFailures)
+        // The core asking to wait for the server's minute counts nothing.
+        backend.clock += ModeRules.ROADLESS_COUNT_GAP_MS
+        backend.subscribeStates += CoreException.Temporary("push through Google was set up a moment ago: try again in 30 seconds")
+        runBlocking { switch.reregister() }
+        assertEquals(1, settings.pushFailures)
         backend.subscribeStates += CoreException.Temporary("offline")
         runBlocking { switch.reregister() }
         assertEquals(DeliveryMode.Google, settings.deliveryMode)
+        backend.clock += ModeRules.ROADLESS_COUNT_GAP_MS
         backend.subscribeStates += CoreException.Temporary("offline")
         runBlocking { switch.reregister() }
         assertEquals("the third time with no road it gives Google up", DeliveryMode.Connection, settings.deliveryMode)

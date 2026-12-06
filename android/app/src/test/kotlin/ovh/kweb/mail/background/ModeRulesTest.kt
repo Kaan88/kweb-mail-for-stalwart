@@ -58,7 +58,14 @@ class ModeRulesTest {
         assertEquals(true, ModeRules.googleRegistered(G, WebPushState.Registered(5, null), now))
         assertEquals(true, ModeRules.googleRegistered(G, WebPushState.Verifying(now / 1000 - 10), now))
         assertEquals(false, ModeRules.googleRegistered(G, WebPushState.Verifying(now / 1000 - 600), now))
-        val gone = ModeRules.Delivery("Work", G, ModeRules.googleRegistered(G, WebPushState.Gone, now))
+        // Once carried, it stays carried until it is Registered: a fresh verification is not yet a road, nor is a
+        // state that is not known (after a reboot, before the core is open).
+        assertEquals(false, ModeRules.googleRegistered(G, WebPushState.Verifying(now / 1000 - 10), now, carried = true))
+        assertEquals(false, ModeRules.googleRegistered(G, null, now, carried = true))
+        assertEquals(true, ModeRules.googleRegistered(G, WebPushState.Registered(5, null), now, carried = true))
+        assertNull(ModeRules.googleRegistered(C, null, now, carried = true))
+        val gone = ModeRules.Delivery("Work", G, ModeRules.googleRegistered(G, WebPushState.Gone, now), id = "acc1")
+        assertEquals("acc1", gone.id)
         assertTrue(ModeRules.mustRunService(listOf(gone)))
         assertEquals(listOf(ModeRules.ServiceReason.GoogleNotRegistered("Work")), ModeRules.serviceReasons(listOf(gone)))
     }

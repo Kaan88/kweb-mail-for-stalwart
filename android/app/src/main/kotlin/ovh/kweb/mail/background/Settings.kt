@@ -169,6 +169,19 @@ class Settings(private val values: KeyValues) {
         get() = values.getLong(PUSH_FAILURES, 0L).toInt()
         set(value) = write { putLong(PUSH_FAILURES, value.toLong()) }
 
+    /** When a failure with no road (server out of reach, nothing subscribed working) was last counted, 0 for never. */
+    var pushRoadlessAt: Long
+        get() = values.getLong(PUSH_ROADLESS_AT, 0L)
+        set(value) = write { putLong(PUSH_ROADLESS_AT, value) }
+
+    /**
+     * The connection service carries this Google-mode account because its push does not stand. Kept so that after a
+     * reboot or a process death, before the account's core is open, the service still knows ([ModeRules.googleRegistered]).
+     */
+    var pushCarried: Boolean
+        get() = values.getBoolean(PUSH_CARRIED, false)
+        set(value) = write { putBoolean(PUSH_CARRIED, value) }
+
     fun recordPushRegistration(subtype: String, sender: String, token: String, atMillis: Long, appVersion: Long) = write {
         putString(PUSH_SUBTYPE, subtype)
         putString(PUSH_SENDER, sender)
@@ -193,7 +206,7 @@ class Settings(private val values: KeyValues) {
 
     /** Forgets the registration (not the mode and not the fallback reason). */
     fun clearPushRegistration() = write {
-        remove(PUSH_SETUP, PUSH_SUBTYPE, PUSH_SENDER, PUSH_TOKEN, PUSH_TOKEN_AT, PUSH_APP_VERSION, PUSH_TRIES, PUSH_FAILURES)
+        remove(PUSH_SETUP, PUSH_SUBTYPE, PUSH_SENDER, PUSH_TOKEN, PUSH_TOKEN_AT, PUSH_APP_VERSION, PUSH_TRIES, PUSH_FAILURES, PUSH_ROADLESS_AT, PUSH_CARRIED)
     }
 
     /**
@@ -247,6 +260,8 @@ class Settings(private val values: KeyValues) {
         private const val PUSH_APP_VERSION = "push_app_version"
         private const val PUSH_TRIES = "push_tries"
         private const val PUSH_FAILURES = "push_failures"
+        private const val PUSH_ROADLESS_AT = "push_roadless_at"
+        private const val PUSH_CARRIED = "push_carried"
         private const val PUSH_FALLBACK = "push_fallback"
         private const val PUSH_FALLBACK_AT = "push_fallback_at"
         private const val PUSH_FALLBACK_DETAIL = "push_fallback_detail"
