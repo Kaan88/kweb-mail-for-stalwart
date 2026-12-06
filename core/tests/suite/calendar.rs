@@ -607,31 +607,144 @@ fn deleting_an_event_that_is_already_gone_is_done_and_changing_it_is_not() {
     assert!(matches!(rig.core.set_task_done(id, true), Err(Error::Invalid { .. })));
 }
 
-#[test]
-fn saving_from_the_editor_tells_the_guests_only_of_an_event_the_user_organises() {
-    let rig = Rig::new();
+fn organised() -> Value {
     let mut mine = invitation();
     mine["participants"]["m"]["roles"] = json!({"attendee": true, "owner": true});
     mine["participants"]["o"]["roles"] = json!({"attendee": true});
-    let organised = rig.server.add_event(mine);
+    mine
+}
+
+fn retitled(rig: &Rig, id: &str) -> EventInput {
+    let mut edited = rig.core.event(id.to_string(), None).unwrap().input;
+    edited.title = "Retitled".into();
+    edited
+}
+
+fn addresses(guests: &[kweb_core::model::UpdateGuest]) -> Vec<String> {
+    guests.iter().map(|g| g.address.clone()).collect()
+}
+
+#[test]
+fn saving_from_the_editor_tells_the_guests_only_of_an_event_the_user_organises() {
+    let rig = Rig::new();
+    let organised = rig.server.add_event(organised());
     let invited = rig.server.add_event(invitation());
     let alone = rig.server.add_event(timed());
-    // Who hears of it: the guests of an organised meeting, nobody otherwise.
-    assert_eq!(rig.core.event_update_guests(organised.clone()).unwrap().len(), 1);
-    assert!(rig.core.event_update_guests(invited.clone()).unwrap().is_empty());
-    assert!(rig.core.event_update_guests(alone.clone()).unwrap().is_empty());
-    for id in [&invited, &alone, &organised] {
-        let mut edited = rig.core.event(id.clone(), None).unwrap().input;
-        edited.title = "Retitled".into();
-        rig.core.save_event_telling(id.clone(), edited).unwrap();
-        assert_eq!(rig.server.event(id).unwrap()["title"], "Retitled");
+    for id in [&invited, &alone] {
+        let edited = retitled(&rig, id);
+        assert!(rig.core.event_update_guests(id.clone(), edited.clone()).unwrap().is_empty());
+        // Even with a list in hand, an event that is not the user's to tell about is refused, nothing written.
+        assert!(rig.core.save_event_telling(id.clone(), edited, vec!["boss@example.test".into()]).is_err());
     }
+    let edited = retitled(&rig, &organised);
+    let guests = rig.core.event_update_guests(organised.clone(), edited.clone()).unwrap();
+    assert_eq!(addresses(&guests), vec!["boss@example.test"]);
+    assert_eq!(guests[0].name, "Boss");
+    // Nobody is told without the list the user agreed to.
+    rig.core.save_event_telling(organised.clone(), edited.clone(), vec![]).unwrap();
+    assert!(rig.server.scheduled_events().is_empty());
+    let mut again = edited;
+    again.title = "Again".into();
+    rig.core.save_event_telling(organised.clone(), again, addresses(&guests)).unwrap();
     assert_eq!(rig.server.scheduled_events(), vec![organised.clone()]);
+    assert_eq!(rig.server.event(&organised).unwrap()["title"], "Again");
     // The plain save tells nobody, as before.
-    let mut edited = rig.core.event(organised.clone(), None).unwrap().input;
-    edited.title = "Again".into();
-    rig.core.save_event(Some(organised), edited).unwrap();
+    let mut plain = rig.core.event(organised.clone(), None).unwrap().input;
+    plain.title = "Plain".into();
+    rig.core.save_event(Some(organised), plain).unwrap();
     assert_eq!(rig.server.scheduled_events().len(), 1);
+}
+
+#[test]
+fn a_change_the_guests_do_not_see_is_not_asked_about() {
+    let rig = Rig::new();
+    let id = rig.server.add_event(organised());
+    let mut edited = rig.core.event(id.clone(), None).unwrap().input;
+    edited.alert_minutes = vec![30];
+    assert!(rig.core.event_update_guests(id, edited).unwrap().is_empty());
+}
+
+#[test]
+fn a_guest_added_between_the_question_and_the_save_stops_the_save() {
+    let rig = Rig::new();
+    let id = rig.server.add_event(organised());
+    let edited = retitled(&rig, &id);
+    let asked = addresses(&rig.core.event_update_guests(id.clone(), edited.clone()).unwrap());
+    // Someone adds a guest right after the save's first read: the write clashes, the retry sees the new guest.
+    let mut people = organised()["participants"].clone();
+    people["x"] = json!({"@type": "Participant", "name": "New", "roles": {"attendee": true},
+        "sendTo": {"imip": "mailto:new@example.test"}});
+    rig.server.change_event_after_next_get(&id, "participants", people);
+    let refused = rig.core.save_event_telling(id.clone(), edited.clone(), asked.clone());
+    assert!(matches!(&refused, Err(Error::Invalid { msg }) if msg.contains("guests")), "{refused:?}");
+    assert!(rig.server.scheduled_events().is_empty());
+    assert_eq!(rig.server.event(&id).unwrap()["title"], "Invite");
+    // Asked again, the new guest is named and the save goes through.
+    let guests = addresses(&rig.core.event_update_guests(id.clone(), edited.clone()).unwrap());
+    assert_eq!(guests, vec!["boss@example.test", "new@example.test"]);
+    rig.core.save_event_telling(id.clone(), edited, guests).unwrap();
+    assert_eq!(rig.server.scheduled_events(), vec![id]);
+}
+
+#[test]
+fn a_clash_with_an_unrelated_change_is_retried_and_still_tells_the_agreed_guests() {
+    let rig = Rig::new();
+    let id = rig.server.add_event(organised());
+    let edited = retitled(&rig, &id);
+    let asked = addresses(&rig.core.event_update_guests(id.clone(), edited.clone()).unwrap());
+    rig.server.change_event_after_next_get(&id, "description", json!("Someone else wrote this"));
+    rig.core.save_event_telling(id.clone(), edited, asked).unwrap();
+    assert_eq!(rig.server.scheduled_events(), vec![id.clone()]);
+    assert_eq!(rig.server.event(&id).unwrap()["title"], "Retitled");
+}
+
+#[test]
+fn an_organiser_known_by_another_address_and_listed_twice_is_asked_about_once() {
+    let rig = Rig::new();
+    rig.server.set_calendar_addresses(&["alice@example.test"]);
+    let mut event = organised();
+    event["participants"]["m"]["sendTo"] = json!({"imip": "mailto:alice@example.test"});
+    event["participants"]["m2"] = json!({"@type": "Participant", "name": "Alice again", "roles": {"attendee": true},
+        "sendTo": {"imip": format!("mailto:{USERNAME}")}});
+    // The same guest twice, one without a name, and one with a name but no address.
+    event["participants"]["o2"] = json!({"@type": "Participant", "roles": {"attendee": true},
+        "sendTo": {"imip": "mailto:BOSS@example.test"}});
+    event["participants"]["n"] = json!({"@type": "Participant", "name": "No address", "roles": {"attendee": true}});
+    let id = rig.server.add_event(event);
+    let edited = retitled(&rig, &id);
+    let guests = rig.core.event_update_guests(id.clone(), edited.clone()).unwrap();
+    assert_eq!(addresses(&guests), vec!["boss@example.test"]);
+    rig.core.save_event_telling(id.clone(), edited, addresses(&guests)).unwrap();
+    assert_eq!(rig.server.scheduled_events(), vec![id]);
+}
+
+#[test]
+fn a_server_that_cannot_say_who_the_user_is_stops_the_question_and_never_tells() {
+    let rig = Rig::new();
+    let organised_id = rig.server.add_event(organised());
+    let alone = rig.server.add_event(timed());
+    rig.server.set_calendar_identities_fail(true);
+    let edited = retitled(&rig, &organised_id);
+    assert!(rig.core.event_update_guests(organised_id.clone(), edited.clone()).is_err());
+    assert!(rig.core.save_event_telling(organised_id, edited, vec!["boss@example.test".into()]).is_err());
+    assert!(rig.server.scheduled_events().is_empty());
+    // A save with nobody to tell does not need the identities.
+    let edited = retitled(&rig, &alone);
+    assert!(rig.core.event_update_guests(alone.clone(), edited.clone()).unwrap().is_empty());
+    rig.core.save_event_telling(alone, edited, vec![]).unwrap();
+}
+
+#[test]
+fn an_unchanged_legacy_series_is_saved_without_telling_and_a_shared_save_tells_nobody() {
+    let rig = Rig::new();
+    let mut old = organised();
+    old["recurrenceRules"] = json!([{"@type": "RecurrenceRule", "frequency": "daily"}]);
+    let id = rig.server.add_event(old);
+    let same = rig.core.event(id.clone(), None).unwrap().input;
+    // Nothing the guests see changes: no question, and the plain save repairs the rule quietly.
+    assert!(rig.core.event_update_guests(id.clone(), same.clone()).unwrap().is_empty());
+    rig.core.save_event_telling(id, same, vec![]).unwrap();
+    assert!(rig.server.scheduled_events().is_empty());
 }
 
 #[test]

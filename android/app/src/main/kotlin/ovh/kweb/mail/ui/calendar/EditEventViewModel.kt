@@ -22,6 +22,7 @@ import kotlinx.coroutines.withContext
 import ovh.kweb.mail.R
 import ovh.kweb.mail.background.Background
 import uniffi.kweb_core.Calendar
+import uniffi.kweb_core.UpdateGuest
 import uniffi.kweb_core.Exception as CoreException
 
 enum class EditPhase { LOADING, READY, FAILED, MISSING, READ_ONLY, NO_CALENDAR }
@@ -37,7 +38,7 @@ data class EditState(
     val saving: Boolean = false,
     val error: CalendarMessage? = null,
     /** The guests an update goes to, while the user is asked whether to send it; null when not asking. */
-    val confirmGuests: List<String>? = null,
+    val confirmGuests: List<UpdateGuest>? = null,
 ) {
     val dirty: Boolean get() = form != initial
 }
@@ -57,6 +58,7 @@ class EditEventViewModel(
     private val place: String? = null,
 ) : AndroidViewModel(app) {
     private val backend = eventFormBackend({ session.core }, account)
+    private val saver = EventSaver(backend)
     private val stateFlow = MutableStateFlow(EditState(creating = eventId == null))
     private val doneChannel = Channel<Unit>(Channel.BUFFERED)
     private var loadJob: Job? = null
@@ -125,17 +127,18 @@ class EditEventViewModel(
     fun dismissError() = stateFlow.update { it.copy(error = null) }
 
     /** Saves. A change to a meeting the user organises first asks, naming who is told (see [confirmSave]). */
-    fun save() = startSave(confirmed = false)
+    fun save() = startSave(agreed = null)
 
     /** The user agreed to send the update: saves and tells the guests. */
     fun confirmSave() {
+        val agreed = stateFlow.value.confirmGuests ?: return
         stateFlow.update { it.copy(confirmGuests = null) }
-        startSave(confirmed = true)
+        startSave(agreed = agreed)
     }
 
     fun cancelConfirm() = stateFlow.update { it.copy(confirmGuests = null) }
 
-    private fun startSave(confirmed: Boolean) {
+    private fun startSave(agreed: List<UpdateGuest>?) {
         val state = stateFlow.value
         val form = state.form ?: return
         if (state.saving) return
@@ -148,12 +151,11 @@ class EditEventViewModel(
         viewModelScope.launch {
             try {
                 val input = EventForms.toInput(form)
-                val guests = if (eventId == null || confirmed || !state.dirty) emptyList() else withContext(Dispatchers.IO) { backend.updateGuests(eventId) }
-                if (guests.isNotEmpty()) {
-                    stateFlow.update { it.copy(saving = false, confirmGuests = guests) }
+                val outcome = withContext(Dispatchers.IO) { saver.save(eventId, input, state.dirty, agreed) }
+                if (outcome is SaveOutcome.Ask) {
+                    stateFlow.update { it.copy(saving = false, confirmGuests = outcome.guests) }
                     return@launch
                 }
-                withContext(Dispatchers.IO) { if (eventId != null) backend.saveTelling(eventId, input) else backend.save(null, input) }
                 doneChannel.send(Unit)
             } catch (e: CancellationException) {
                 throw e

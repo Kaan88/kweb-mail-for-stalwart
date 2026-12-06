@@ -36,6 +36,8 @@ pub struct Calendar {
     addresses: Vec<String>,
     /// The session's `maxExpandedQueryDuration`, `None` when it states none.
     pub max_span: Option<String>,
+    /// `ParticipantIdentity/get` fails.
+    pub identities_fail: bool,
     /// The events a `CalendarEvent/set` with `sendSchedulingMessages` changed.
     pub scheduled: Vec<String>,
     /// Changes made right after the next `CalendarEvent/get`s, one each: another client writing
@@ -69,6 +71,7 @@ impl Default for Calendar {
             addresses: vec![format!("mailto:{USERNAME}")],
             max_span: Some("P52W1D".into()),
             scheduled: Vec::new(),
+            identities_fail: false,
             interfere: VecDeque::new(),
             log: Vec::new(),
             forget_history: false,
@@ -205,6 +208,7 @@ impl Calendar {
     pub fn call(&mut self, name: &str, args: &Value) -> Result<Value, MethodError> {
         match name {
             "Calendar/get" => self.calendars_get(args),
+            "ParticipantIdentity/get" if self.identities_fail => Err(invalid("identities unavailable")),
             "ParticipantIdentity/get" => Ok(self.identities()),
             "CalendarEvent/get" => {
                 let answer = self.get(args);

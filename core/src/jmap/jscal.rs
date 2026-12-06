@@ -344,21 +344,50 @@ pub fn organises_with_guests(event: &Value, me: &[String]) -> bool {
     delete_role(event, me) == DeleteRole::Organiser
 }
 
-/// Who hears of a change the user makes to this event: each guest's name and address, in the form of the assistant's
-/// cards. Empty unless the user organises it with guests (the same decision as [`organises_with_guests`]).
-pub fn guests_to_tell(event: &Value, me: &[String]) -> Vec<String> {
-    if !organises_with_guests(event, me) {
+/// Who hears of a change the user makes to this event: one entry per address (name, lower-case address), sorted by
+/// address, and only when the user organises it and someone else is on it. The same list decides whether guests are
+/// told and who is named in the question, so the two cannot differ. A guest without an address cannot be told and is
+/// not listed.
+pub fn update_guests(event: &Value, me: &[String]) -> Vec<(String, String)> {
+    if delete_role(event, me) != DeleteRole::Organiser {
         return Vec::new();
     }
-    participants(event, me)
-        .iter()
-        .filter(|p| !p.is_me)
-        .map(|p| match (p.name.trim(), p.email.trim()) {
-            ("", email) => email.to_string(),
-            (name, "") => name.to_string(),
-            (name, email) => format!("{name} <{email}>"),
-        })
-        .collect()
+    let mut out: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    for participant in event["participants"].as_object().into_iter().flat_map(Map::values) {
+        let Some(address) = address_of(participant).map(str::to_lowercase).filter(|a| !me.contains(a)) else {
+            continue;
+        };
+        let name = text(participant, "name").unwrap_or_default().to_string();
+        let entry = out.entry(address).or_default();
+        if entry.is_empty() {
+            *entry = name;
+        }
+    }
+    out.into_iter().map(|(address, name)| (name, address)).collect()
+}
+
+/// Whether the change from `old` to `new` is one the guests see: title, time, length, zone, place, description or
+/// repeat. A change of the reminders or of the calendar only is not.
+pub fn guest_visible_change(old: &EventInput, new: &EventInput) -> bool {
+    (
+        &old.title,
+        &old.location,
+        &old.description,
+        &old.start,
+        &old.time_zone,
+        old.duration_secs,
+        old.all_day,
+        &old.repeat,
+    ) != (
+        &new.title,
+        &new.location,
+        &new.description,
+        &new.start,
+        &new.time_zone,
+        new.duration_secs,
+        new.all_day,
+        &new.repeat,
+    )
 }
 
 /// What the app can show and edit of an event, with whether the rest is left alone.

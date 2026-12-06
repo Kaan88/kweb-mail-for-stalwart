@@ -1,6 +1,7 @@
 package ovh.kweb.mail.ui.calendar
 
 import uniffi.kweb_core.Participant
+import uniffi.kweb_core.UpdateGuest
 
 /** Small decisions of the event screen. */
 object EventRules {
@@ -8,8 +9,10 @@ object EventRules {
     const val MAX_NAMED_GUESTS = 10
 
     /** The guests as one line: up to [MAX_NAMED_GUESTS] names, then [more] of how many are left. */
-    fun guestNames(guests: List<String>, more: (Int) -> String): String {
-        val shown = guests.take(MAX_NAMED_GUESTS).joinToString(", ")
+    fun guestNames(guests: List<UpdateGuest>, more: (Int) -> String): String {
+        val shown = guests.take(MAX_NAMED_GUESTS).joinToString(", ") {
+            if (it.name.isBlank()) it.address else "${it.name.trim()} (${it.address})"
+        }
         val rest = guests.size - MAX_NAMED_GUESTS
         return if (rest > 0) "$shown, ${more(rest)}" else shown
     }

@@ -40,13 +40,15 @@ use super::{
     Connection,
 };
 use crate::{
-    model::{Calendar, EventDetail, EventInput, Occurrence},
+    model::{Calendar, EventDetail, EventInput, Occurrence, UpdateGuest},
     Error, Result,
 };
 
 pub(super) const CALENDARS_CAPABILITY: &str = "urn:ietf:params:jmap:calendars";
 /// The span an agenda may cover when the server does not say.
 const FALLBACK_SPAN_SECS: u64 = 366 * 86_400;
+/// The message of the refusal when the guests of a meeting are not the ones the user was asked about.
+pub const GUESTS_CHANGED: &str = "the guests of this meeting changed; check who is told and save again";
 const NO_SUCH_EVENT: &str = "the event no longer exists on the server";
 const TASK_CHANGED: &str = "the task changed since it was suggested";
 /// What the server sets on an entry itself and refuses or ignores on a create.
@@ -221,27 +223,51 @@ impl Connection {
         self.save_event_in(&self.calendar_account_id(), id, input).await
     }
 
-    /// Like [`Connection::save_event`], but a change to a meeting the user organises with guests also sends them an
-    /// update (`sendSchedulingMessages`). That is decided here, from the event as it is read just before the write; an
-    /// invitation from someone else, or an event nobody else is on, is saved as [`Connection::save_event`] does.
-    pub async fn save_event_telling(&self, id: &str, input: &EventInput) -> Result<String> {
-        self.save_event_with(&self.calendar_account_id(), Some(id), input, true).await
+    /// Like [`Connection::save_event`], but the guests of a meeting the user organises also get an update
+    /// (`sendSchedulingMessages`), and only the guests the user was asked about: `told` is their addresses from
+    /// [`Connection::event_update_guests`]. Empty `told` never tells anybody (a plain save). When the event's guests
+    /// are not exactly `told` as read just before the write (also on the retry after a clash), nothing is written
+    /// and the error is `Error::Invalid` with [`GUESTS_CHANGED`].
+    pub async fn save_event_telling(&self, id: &str, input: &EventInput, told: &[String]) -> Result<String> {
+        let account = self.calendar_account_id();
+        if told.is_empty() {
+            return self.save_event_in(&account, Some(id), input).await;
+        }
+        let mut told: Vec<String> = told.iter().map(|a| a.trim().to_lowercase()).collect();
+        told.sort();
+        told.dedup();
+        let me = self.my_addresses_strict().await?;
+        self.save_event_with(&account, Some(id), input, Some((&told, &me))).await
     }
 
-    /// Who would get an update if the user saved a change to this event now: each guest's name and address, empty
-    /// when the user does not organise it with guests.
-    pub async fn event_update_guests(&self, id: &str) -> Result<Vec<String>> {
+    /// Who would get an update if the user saved `input` as a change to this event now: empty unless the user
+    /// organises it with guests and `input` changes something the guests see. Reads the user's addresses strictly
+    /// (only when others are on the event), so a server that cannot say who the user is stops the save.
+    pub async fn event_update_guests(&self, id: &str, input: &EventInput) -> Result<Vec<UpdateGuest>> {
         let (event, _) = self.event_get_in(&self.calendar_account_id(), id).await?;
-        Ok(jscal::guests_to_tell(&event, &self.my_addresses().await?))
+        if event["participants"].as_object().map_or(0, serde_json::Map::len) <= 1 {
+            return Ok(Vec::new());
+        }
+        if jscal::current_input(&event).is_some_and(|old| !jscal::guest_visible_change(&old, input)) {
+            return Ok(Vec::new());
+        }
+        let me = self.my_addresses_strict().await?;
+        Ok(jscal::update_guests(&event, &me).into_iter().map(|(name, address)| UpdateGuest { name, address }).collect())
     }
 
     /// Like [`Connection::save_event`], in the calendars of the account `account`.
     pub(super) async fn save_event_in(&self, account: &str, id: Option<&str>, input: &EventInput) -> Result<String> {
-        self.save_event_with(account, id, input, false).await
+        self.save_event_with(account, id, input, None).await
     }
 
-    async fn save_event_with(&self, account: &str, id: Option<&str>, input: &EventInput, tell: bool) -> Result<String> {
-        let me = if tell { self.my_addresses().await? } else { Vec::new() };
+    /// `tell`: the addresses the user confirmed and the user's own addresses; `None` tells nobody.
+    async fn save_event_with(
+        &self,
+        account: &str,
+        id: Option<&str>,
+        input: &EventInput,
+        tell: Option<(&[String], &[String])>,
+    ) -> Result<String> {
         let calendars = self.calendars_in(account).await?;
         let Some(id) = id else {
             jscal::validate(input, &calendars, None)?;
@@ -255,8 +281,14 @@ impl Connection {
         self.change_by(
             account,
             id,
-            |event| tell && jscal::organises_with_guests(event, &me),
+            |_| tell.is_some(),
             |event| {
+                if let Some((told, me)) = tell {
+                    let now: Vec<String> = jscal::update_guests(event, me).into_iter().map(|(_, a)| a).collect();
+                    if now != told {
+                        return Err(Error::invalid(GUESTS_CHANGED));
+                    }
+                }
                 jscal::validate(input, &calendars, jscal::current_input(event).as_ref())?;
                 jscal::update_patch(event, input)
             },

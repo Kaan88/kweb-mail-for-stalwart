@@ -456,6 +456,15 @@ pub struct EventInput {
     pub alert_minutes: Vec<u32>,
 }
 
+/// A guest an update of a meeting goes to.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct UpdateGuest {
+    /// The name the event gives, empty when it gives none.
+    pub name: String,
+    /// The address, lower case.
+    pub address: String,
+}
+
 /// One entry to delete in a batch: the whole event, or with `recurrence_id` one occurrence of it.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct EventDeletion {

@@ -566,6 +566,11 @@ impl MockServer {
         self.shared.calendar.lock().unwrap().max_span = span.map(str::to_string);
     }
 
+    /// Makes `ParticipantIdentity/get` fail (or work again).
+    pub fn set_calendar_identities_fail(&self, fails: bool) {
+        self.shared.calendar.lock().unwrap().identities_fail = fails;
+    }
+
     /// The ids of the events a change asked the server to send scheduling messages for.
     pub fn scheduled_events(&self) -> Vec<String> {
         self.shared.calendar.lock().unwrap().scheduled.clone()

@@ -4,6 +4,7 @@ import uniffi.kweb_core.Calendar
 import uniffi.kweb_core.Core
 import uniffi.kweb_core.EventDetail
 import uniffi.kweb_core.EventInput
+import uniffi.kweb_core.UpdateGuest
 
 /**
  * What the event form asks of the core: the user's own calendars, or the calendars a user shared (one account).
@@ -14,19 +15,19 @@ interface EventFormBackend {
     fun event(eventId: String): EventDetail
     fun save(eventId: String?, input: EventInput): String
 
-    /** Who gets an update if this event is changed: empty unless the user organises it with guests (the core decides). */
-    fun updateGuests(eventId: String): List<String>
+    /** Who gets an update if this event is saved as [input]: empty unless the user organises it with guests and the change is one they see (the core decides). */
+    fun updateGuests(eventId: String, input: EventInput): List<UpdateGuest>
 
-    /** Saves a change to an event; the core tells the guests of a meeting the user organises. */
-    fun saveTelling(eventId: String, input: EventInput): String
+    /** Saves a change to an event; the core tells the guests [told] (addresses the user agreed to; none: nobody) and refuses when the guests are no longer those. */
+    fun saveTelling(eventId: String, input: EventInput, told: List<String>): String
 }
 
 class CoreEventFormBackend(private val core: () -> Core) : EventFormBackend {
     override fun calendars() = core().calendars()
     override fun event(eventId: String) = core().event(eventId, null)
     override fun save(eventId: String?, input: EventInput) = core().saveEvent(eventId, input)
-    override fun updateGuests(eventId: String) = core().eventUpdateGuests(eventId)
-    override fun saveTelling(eventId: String, input: EventInput) = core().saveEventTelling(eventId, input)
+    override fun updateGuests(eventId: String, input: EventInput) = core().eventUpdateGuests(eventId, input)
+    override fun saveTelling(eventId: String, input: EventInput, told: List<String>) = core().saveEventTelling(eventId, input, told)
 }
 
 /** The calendars [account] shares. */
@@ -35,8 +36,8 @@ class SharedEventFormBackend(private val core: () -> Core, private val account: 
     override fun event(eventId: String) = core().sharedEvent(account, eventId, null)
     override fun save(eventId: String?, input: EventInput) = core().sharedSaveEvent(account, eventId, input)
     // Changing a shared event tells nobody, as before.
-    override fun updateGuests(eventId: String): List<String> = emptyList()
-    override fun saveTelling(eventId: String, input: EventInput) = save(eventId, input)
+    override fun updateGuests(eventId: String, input: EventInput): List<UpdateGuest> = emptyList()
+    override fun saveTelling(eventId: String, input: EventInput, told: List<String>) = save(eventId, input)
 }
 
 /** The backend of the form for [account] (null: the user's own). */
