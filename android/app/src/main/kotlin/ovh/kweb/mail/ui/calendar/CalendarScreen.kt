@@ -357,7 +357,9 @@ private fun TitleRow(title: String, shortTitle: String?, todaySelected: Boolean,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // The whole month name when it fits, "Dec 2026" when it would be cut.
-            var compact by remember(title) { mutableStateOf(false) }
+            val widthDp = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp
+            val textScale = androidx.compose.ui.platform.LocalDensity.current.fontScale
+            var compact by remember(title, widthDp, textScale, sparks, showToday) { mutableStateOf(false) }
             Text(
                 if (compact && shortTitle != null) shortTitle else title,
                 modifier = Modifier.weight(1f, fill = false).semantics { heading(); contentDescription = title },

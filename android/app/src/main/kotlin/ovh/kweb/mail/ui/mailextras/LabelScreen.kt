@@ -1,7 +1,6 @@
 package ovh.kweb.mail.ui.mailextras
 
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.navigationBars

@@ -21,7 +21,7 @@ pub(super) fn from_row(r: &Row) -> rusqlite::Result<MessageHeader> {
         // An unreadable value is no recipients: the next sync writes it again.
         to: serde_json::from_str::<Vec<Address>>(&r.get::<_, String>(11)?).unwrap_or_default(),
         subject: r.get(4)?,
-        preview: r.get(5)?,
+        preview: crate::snippets::clean_preview(&r.get::<_, String>(5)?),
         received_at: r.get(6)?,
         is_unread: r.get(7)?,
         is_flagged: r.get(8)?,

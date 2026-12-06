@@ -33,9 +33,12 @@ object FileRules {
      * [limit] characters or fewer are kept whole; the tail is the last 12 characters.
      */
     fun middleCut(name: String, limit: Int = 40): String {
-        if (name.length <= limit) return name
+        // By code points, so that a character outside the basic plane is never cut in two.
+        val count = name.codePointCount(0, name.length)
+        if (count <= limit) return name
         val tail = 12
-        return name.take(limit - tail - 1) + "…" + name.takeLast(tail)
+        val head = name.substring(0, name.offsetByCodePoints(0, limit - tail - 1))
+        return head + "…" + name.substring(name.offsetByCodePoints(0, count - tail))
     }
 
     /**

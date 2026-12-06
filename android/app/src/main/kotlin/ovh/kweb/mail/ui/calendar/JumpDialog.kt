@@ -44,6 +44,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.paneTitle
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -82,14 +83,15 @@ internal fun JumpDialog(
     }
     val dots = loaded ?: known
     val colors = MaterialTheme.colorScheme
+    val monthTitle = WeekRules.title(month.atDay(1), locale)
     // Not an AlertDialog: its side margins leave the day cells narrower than 48 dp on a compact screen.
     Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(
             shape = MaterialTheme.shapes.extraLarge,
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            modifier = Modifier.widthIn(max = 420.dp).fillMaxWidth().padding(horizontal = 8.dp),
+            modifier = Modifier.widthIn(max = 420.dp).fillMaxWidth().padding(horizontal = 8.dp).semantics { paneTitle = monthTitle },
         ) {
-            Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 4.dp, vertical = 16.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 4.dp, vertical = 24.dp)) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = { month = month.minusMonths(1) }) {
                         Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, stringResource(R.string.cal_jump_previous))

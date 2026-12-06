@@ -76,7 +76,7 @@ fun MainNavBar(selected: Route, mailUnread: Int, onSelect: (Route) -> Unit, home
                         overflow = TextOverflow.Ellipsis,
                     )
                 },
-                alwaysShowLabel = on || LocalDensity.current.fontScale <= 1.3f,
+                alwaysShowLabel = LocalDensity.current.fontScale <= 1.3f,
             )
         }
     }

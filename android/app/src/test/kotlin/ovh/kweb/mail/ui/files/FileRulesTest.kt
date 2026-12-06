@@ -323,4 +323,10 @@ class FileRulesTest {
         assertTrue(cut.endsWith("-signed.pdf"))
         assertTrue(cut.contains("…"))
     }
+
+    @Test fun theCutNeverSplitsASurrogatePair() {
+        val smile = "😀"
+        val cut = FileRules.middleCut(smile.repeat(60) + ".pdf")
+        assertEquals(smile.repeat(27) + "…" + smile.repeat(8) + ".pdf", cut)
+    }
 }

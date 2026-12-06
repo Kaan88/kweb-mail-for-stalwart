@@ -88,6 +88,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.painterResource
@@ -735,8 +736,10 @@ private fun TopBar(
     onAskLanguage: () -> Unit,
     onDraftReply: (() -> Unit)?,
 ) {
-    // With large text the five buttons leave no room for the title, so it takes a line of its own.
-    val stacked = LocalDensity.current.fontScale > 1.15f
+    // When the title does not fit beside the buttons (large text, a narrow screen) it takes a line of its own.
+    val widthDp = LocalConfiguration.current.screenWidthDp
+    val textScale = LocalDensity.current.fontScale
+    var stacked by remember(title, widthDp, textScale) { mutableStateOf(false) }
     Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).statusBarsPadding()) {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp),
@@ -755,6 +758,7 @@ private fun TopBar(
                 style = MaterialTheme.typography.titleMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                onTextLayout = { if (it.hasVisualOverflow) stacked = true },
             )
         }
         if (canAssist || onDraftReply != null) AssistMenu(canAssist, onAssist, onAskLanguage, onDraftReply)

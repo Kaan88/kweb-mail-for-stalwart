@@ -385,7 +385,7 @@ private fun RuleRow(
             var menu by remember { mutableStateOf(false) }
             Box {
                 IconButton(onClick = { menu = true }, enabled = enabled, modifier = Modifier.size(40.dp)) {
-                    Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.more_options))
+                    Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.filters_more_named, name))
                 }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     DropdownMenuItem(

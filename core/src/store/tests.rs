@@ -822,6 +822,16 @@ fn search_matches_sender_subject_and_preview_without_regard_to_case() {
 }
 
 #[test]
+fn a_preview_cached_before_the_cleaning_is_cleaned_when_read() {
+    let st = s();
+    let mut m = msg("m1", &["inbox"], 100, true);
+    m.preview = "Hello\u{200b}\u{200c} \u{034f} [site](https://x.org) world".into();
+    st.upsert_messages(A, &[m]).unwrap();
+    let found = st.search_messages(A, "hello", None, 10).unwrap();
+    assert_eq!(found[0].preview, "Hello site world");
+}
+
+#[test]
 fn search_treats_like_wildcards_as_plain_characters() {
     let st = s();
     let named = |id: &str, subject: &str| {
