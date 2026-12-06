@@ -18,10 +18,33 @@ internal object NoticeRules {
     /** At most this many are posted from one look; the newest. A server that kept many would otherwise flood the phone. */
     const val MOST = 10
 
-    fun tag(record: AccountRecord, notice: Notice): String = "notice:${record.id}:${notice.id}"
+    fun tag(record: AccountRecord, notice: Notice): String = prefix(record) + notice.id
+
+    /** The tag of the one notification that stands for the notices beyond [MOST]. */
+    fun restTag(record: AccountRecord): String = prefix(record) + "more"
+
+    /** Every notice notification of [record] has a tag that starts with this. */
+    fun prefix(record: AccountRecord): String = "notice:${record.id}:"
+
+    /** Whether ([tag], [id]) on screen is a notice notification of [record]. */
+    fun owns(record: AccountRecord, tag: String?, id: Int): Boolean = id == ID && tag != null && tag.startsWith(prefix(record))
 
     /** The notices to post, newest first, at most [MOST]. */
     fun newest(notices: List<Notice>): List<Notice> = notices.sortedByDescending { it.at }.take(MOST)
+
+    /** How many are beyond [newest]: they are put on screen as one summary, never dropped unseen. */
+    fun rest(notices: List<Notice>): Int = (notices.size - MOST).coerceAtLeast(0)
+
+    /**
+     * Whether a notice can reach the screen now: the app's notifications are allowed, the channel is not switched off
+     * ([channelImportance] null when it does not exist yet; it is made before posting) and the account is not being
+     * removed. If not, the core is told they were not handled and offers them again later.
+     */
+    fun canShow(appEnabled: Boolean, channelImportance: Int?, gone: Boolean): Boolean =
+        appEnabled && !gone && channelImportance != IMPORTANCE_NONE
+
+    /** `NotificationManager.IMPORTANCE_NONE`, written out so the rules stay free of Android. */
+    const val IMPORTANCE_NONE = 0
 
     /** Where a tap goes: the agenda for an event, "Shared with me" for a share. */
     fun opens(notice: Notice): String = if (notice.thing == NoticeThing.EVENT) Notifier.OPEN_CALENDAR else Notifier.OPEN_SHARED

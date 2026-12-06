@@ -30,16 +30,25 @@ const LINE_CHARS: usize = 200;
 pub struct Chosen {
     /// Newest first.
     pub mails: Vec<MessageHeader>,
-    /// Unread mail since `since` beyond the limit.
+    /// Unread mail since `since` beyond the limit: all newer than the newest in `mails`.
     pub more: usize,
 }
 
-/// The unread mail that arrived after `since` (Unix seconds), newest first, at most [`MOST_MAILS`].
+/// The unread mail that arrived after `since` (Unix seconds), at most [`MOST_MAILS`], newest first.
+/// When there is more, the oldest are taken, so that the look-back can move up to the newest sent
+/// ([`next_since`]) and the newer rest is offered by the next run instead of being skipped.
 /// `inbox` is the Inbox's messages, newest first as the cache gives them.
 pub fn choose(inbox: &[MessageHeader], since: i64) -> Chosen {
     let all: Vec<&MessageHeader> = inbox.iter().filter(|m| m.is_unread && m.received_at > since).collect();
     let more = all.len().saturating_sub(MOST_MAILS);
-    Chosen { mails: all.into_iter().take(MOST_MAILS).cloned().collect(), more }
+    Chosen { mails: all.into_iter().skip(more).cloned().collect(), more }
+}
+
+/// Where the next run looks back to after `chosen` was sent: the newest mail sent (never earlier than
+/// `since`). Not the time of the run, so mail the cap left out, or that reached the cache late with an
+/// earlier date, is still newer than it.
+pub fn next_since(chosen: &Chosen, since: i64) -> i64 {
+    chosen.mails.iter().map(|m| m.received_at).max().unwrap_or(since).max(since)
 }
 
 /// The request: the mails numbered from 1, in the order given, between `<mail>` tags.
@@ -139,7 +148,13 @@ mod tests {
         let chosen = choose(&inbox, 100);
         assert_eq!(chosen.mails.len(), MOST_MAILS);
         assert_eq!(chosen.more, 10);
-        assert_eq!(chosen.mails[0].id, "m0");
+        // The oldest 30, newest first: the 10 newer ones are for the next run.
+        assert_eq!(chosen.mails[0].id, "m10");
+        assert_eq!(chosen.mails[MOST_MAILS - 1].id, "m39");
+        assert_eq!(next_since(&chosen, 100), 990);
+        let next = choose(&inbox, next_since(&chosen, 100));
+        assert_eq!((next.mails.len(), next.more, next.mails[0].id.as_str()), (10, 0, "m0"));
+        assert_eq!(next_since(&choose(&inbox, 2_000), 2_000), 2_000);
         let mixed = vec![
             mail("read", "a@x.test", false, 500),
             mail("old", "a@x.test", true, 50),

@@ -57,8 +57,13 @@ kept it. It stands **below** the server's block, after `Date`, `Message-ID` and 
 removes nor renames it (RFC 8601 section 5 says it should). So the app believes only the topmost
 `Authentication-Results` whose authserv-id equals the `by` host of the topmost `Received`, and only when no header of the
 sender's own (From, To, Subject, Date, Message-ID, MIME-Version, Content-Type, Reply-To) stands above it
-(`core/src/sender_check.rs`). Not covered: a local user who writes both a `Received` and an `Authentication-Results`
-header into mail they hand to the server over JMAP; that mail came from an account of the same server.
+(`core/src/sender_check.rs`), and only when it stands **above the first `Return-Path`**, the last header of the
+server's block (2026-12-06, after a review: mail the server took in without writing an `Authentication-Results`, such
+as with its checks off, could otherwise carry the sender's own copy at the top of the sender's headers, naming the server,
+with no sender header above it). A message with no `Return-Path` is not checked. Not probed: whether Stalwart writes
+`Return-Path` with its checks off; if it does not, such mail is "not checked", the safe side. Not covered: a local user
+who writes a whole block (`Received`, `Authentication-Results`, `Return-Path`) into mail they hand to the server over
+JMAP, where the server writes nothing; that mail came from an account of the same server.
 
 ## What the app does with it
 

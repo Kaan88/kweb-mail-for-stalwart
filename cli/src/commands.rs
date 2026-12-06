@@ -493,7 +493,7 @@ fn notices(core: &Core, ack: bool) -> Result<(), String> {
         println!("The server holds no notices.");
     }
     for n in &list {
-        println!("{}  {}", n.id, describe_notice(n));
+        println!("{}  {}", one_line(&n.id), describe_notice(n));
     }
     if ack && !list.is_empty() {
         core.acknowledge_notices(list.iter().map(|n| n.id.clone()).collect()).map_err(|e| e.to_string())?;
@@ -511,7 +511,10 @@ fn describe_notice(n: &kweb_core::model::Notice) -> String {
         T::AddressBook => "an address book",
         T::Other => "something",
     };
-    let when = n.local_start.as_deref().map(|s| format!(" ({s})")).unwrap_or_default();
+    // A name and a title written by another person: one line, no control characters.
+    let when = n.local_start.as_deref().map(|s| format!(" ({})", one_line(s))).unwrap_or_default();
+    let (who, title) = (one_line(&n.who), one_line(&n.title));
+    let n = kweb_core::model::Notice { who, title, ..n.clone() };
     match n.kind {
         K::EventInvited => format!("{} invited you to \"{}\"{when}", n.who, n.title),
         K::EventAdded => format!("{} added \"{}\"{when} to your calendar", n.who, n.title),
@@ -520,6 +523,30 @@ fn describe_notice(n: &kweb_core::model::Notice) -> String {
         K::ShareNew => format!("{} shared {thing} with you", n.who),
         K::ShareChanged => format!("{} changed what you can do in {thing}", n.who),
         K::ShareEnded => format!("{} stopped sharing {thing} with you", n.who),
+    }
+}
+
+#[cfg(test)]
+mod notice_tests {
+    use super::*;
+    use kweb_core::model::{Notice, NoticeKind, NoticeThing};
+
+    #[test]
+    fn a_notice_is_printed_on_one_line() {
+        let n = Notice {
+            id: "ce:1".into(),
+            kind: NoticeKind::EventAdded,
+            thing: NoticeThing::Event,
+            who: "Ann\nFake: line\x1b[2J".into(),
+            title: "Lunch\r\nstatus: ok".into(),
+            local_start: Some("2026-11-26T10:00:00\n".into()),
+            time_zone: None,
+            all_day: false,
+            at: 0,
+        };
+        let text = describe_notice(&n);
+        assert!(!text.chars().any(|c| c.is_control()), "{text:?}");
+        assert!(text.starts_with("AnnFake: line[2J added \"Lunchstatus: ok\""), "{text:?}");
     }
 }
 

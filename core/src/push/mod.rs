@@ -46,8 +46,9 @@ pub trait Listener: Send + Sync {
     /// is on, should run. Nothing of the change is told.
     fn calendar_changed(&self);
     /// What other people did that concerns the user (invited, changed, cancelled, shared): show each as a
-    /// notice of its own. Return true once they are handled (shown, or the user switched them off); the
-    /// core then tells the server they were shown. Return false to be offered them again at the next pass.
+    /// notice of its own. Return true only when every one was put on screen (on its own, or the rest in one
+    /// summary); the core then remembers them as shown on this device. Return false (notifications off, the
+    /// account going away) to be offered them again at the next pass.
     fn notices(&self, notices: Vec<Notice>) -> bool;
 }
 

@@ -203,12 +203,18 @@ fn share_notice(n: &Value, own: &str, account_name: impl Fn(&str) -> Option<Stri
         (false, false) => return None,
     };
     // The account that gives the share is the person; `changedBy` of a mailbox names the administrator.
+    // An account the session no longer names (a share that ended) falls back to `changedBy` only where
+    // it was seen to name the person (a calendar); otherwise no name rather than the administrator's.
     let giver = n["objectAccountId"].as_str().and_then(account_name);
+    let who = giver.unwrap_or_else(|| match thing {
+        NoticeThing::Calendar => who_of(&n["changedBy"]),
+        _ => "Someone".to_string(),
+    });
     Some(Notice {
         id: format!("{SHARE_PREFIX}{id}"),
         kind,
         thing,
-        who: giver.unwrap_or_else(|| who_of(&n["changedBy"])),
+        who,
         title: String::new(),
         local_start: None,
         time_zone: None,
@@ -284,10 +290,17 @@ mod tests {
         assert_eq!(kind(share(read.clone(), write)).map(|k| k.0), Some(NoticeKind::ShareChanged));
         assert_eq!(kind(share(read, none.clone())).map(|k| k.0), Some(NoticeKind::ShareEnded));
         assert_eq!(kind(share(none.clone(), none)), None);
-        // An account the session does not name falls back to the person the server names.
+        // An account the session does not name: a mailbox's `changedBy` is the administrator, so no name;
+        // a calendar's names the person.
         let mut other = share(json!({}), json!({ "mayReadItems": true }));
         other["objectAccountId"] = json!("z");
-        assert_eq!(share_notice(&other, "d", name_of).unwrap().who, "Recovery admin account");
+        assert_eq!(share_notice(&other, "d", name_of).unwrap().who, "Someone");
+        let mut ended = share(json!({ "mayReadItems": true }), json!({}));
+        ended["objectAccountId"] = json!("z");
+        assert_eq!(share_notice(&ended, "d", name_of).unwrap().who, "Someone");
+        ended["objectType"] = json!("Calendar");
+        ended["changedBy"] = json!({ "principalId": "e", "name": "Ann Lee" });
+        assert_eq!(share_notice(&ended, "d", name_of).unwrap().who, "Ann Lee");
         other["objectType"] = json!("Directory");
         assert_eq!(share_notice(&other, "d", name_of).unwrap().thing, NoticeThing::Other);
     }

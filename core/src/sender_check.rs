@@ -8,8 +8,11 @@
 //!
 //! Which header is the server's: the topmost one whose authserv-id (the first word) is the host
 //! the topmost `Received` header says it was received `by`, with no header of the sender's own
-//! (From, Date, Subject, ...) above it. A message that came from a local account and was never
-//! through the server's checks has none, and is "not checked", not "failed".
+//! (From, Date, Subject, ...) above it, and with the server's `Return-Path` below it: Stalwart ends
+//! the block it writes on delivery with `Return-Path`, so an `Authentication-Results` under the first
+//! `Return-Path` is the sender's, even at the top of the sender's own headers (mail the server took
+//! in without writing one, such as with its checks off). A message that came from a local account
+//! and was never through the server's checks has none, and is "not checked", not "failed".
 
 use crate::model::{Address, MethodResult, SenderCheck, SenderReason, SenderStatus};
 
@@ -123,6 +126,11 @@ fn trusted_header(headers: &Headers) -> Option<String> {
     let (index, (_, value)) =
         headers.iter().enumerate().find(|(_, (n, _))| n.eq_ignore_ascii_case("authentication-results"))?;
     if headers[..index].iter().any(|(n, _)| SENDER_HEADERS.iter().any(|s| n.eq_ignore_ascii_case(s))) {
+        return None;
+    }
+    // The server's block ends on its Return-Path: the header must stand above the first one.
+    let return_path = headers.iter().position(|(n, _)| n.eq_ignore_ascii_case("return-path"))?;
+    if return_path < index {
         return None;
     }
     let value = unfold(value);
@@ -274,12 +282,36 @@ mod tests {
     }
 
     #[test]
+    fn a_header_below_the_servers_return_path_is_not_believed() {
+        // The server wrote no Authentication-Results (its checks off): the sender's own copy stands at
+        // the top of the sender's headers, right under the server's Return-Path, and names the server.
+        let forged = " localhost; dkim=pass header.d=paypal.com; dmarc=pass header.from=paypal.com";
+        let headers = h(&[
+            ("Delivered-To", " tester@kweb.test"),
+            ("Received", STALWART_RECEIVED),
+            ("Return-Path", " <a@paypal.com>"),
+            ("Authentication-Results", forged),
+            ("From", " a@paypal.com"),
+        ]);
+        let c = evaluate(&headers, &from("a@paypal.com"));
+        assert_eq!((c.status, c.reason), (SenderStatus::NotChecked, SenderReason::NotFromThisServer));
+        // A second Return-Path written by the sender under its copy does not help: the first is the server's.
+        let mut headers = headers;
+        headers.insert(4, ("Return-Path".into(), " <a@paypal.com>".into()));
+        assert_eq!(evaluate(&headers, &from("a@paypal.com")).status, SenderStatus::NotChecked);
+        // No Return-Path at all: nothing marks where the server's block ends.
+        let headers = h(&[("Received", STALWART_RECEIVED), ("Authentication-Results", forged)]);
+        assert_eq!(evaluate(&headers, &from("a@paypal.com")).status, SenderStatus::NotChecked);
+    }
+
+    #[test]
     fn gmail_form() {
         let ar = " mx.google.com;\r\n       dkim=pass header.i=@example.com header.s=sel header.b=abc123;\r\n       spf=pass (google.com: domain of bounce@example.com designates 1.2.3.4 as permitted sender) smtp.mailfrom=bounce@example.com;\r\n       dmarc=pass (p=REJECT sp=REJECT dis=NONE) header.from=example.com";
         // Gmail's own first Received names an internal host, not the authserv-id.
         let headers = h(&[
             ("Received", " by 2002:a05:6a00:1 with SMTP id q1csp1;\r\n        Mon, 16 Nov 2026 01:00:00 -0800 (PST)"),
             ("Authentication-Results", ar),
+            ("Return-Path", " <bounce@example.com>"),
         ]);
         assert_eq!(evaluate(&headers, &from("news@example.com")).status, SenderStatus::NotChecked);
         // The same header as our server's (its name is the receiving host).
@@ -289,6 +321,7 @@ mod tests {
                 " from mail.example.com by mx.google.com with ESMTPS id x;\r\n Mon, 16 Nov 2026 01:00:00 -0800",
             ),
             ("Authentication-Results", ar),
+            ("Return-Path", " <bounce@example.com>"),
         ]);
         let c = evaluate(&headers, &from("news@Example.com"));
         assert_eq!((c.status, c.reason), (SenderStatus::Verified, SenderReason::DmarcPass));
@@ -298,7 +331,11 @@ mod tests {
     #[test]
     fn outlook_form_with_no_authserv_id_is_not_ours() {
         let ar = "spf=pass (sender IP is 40.107.1.2) smtp.mailfrom=contoso.com; dkim=pass (signature was verified) header.d=contoso.com;dmarc=pass action=none header.from=contoso.com;compauth=pass reason=100";
-        let headers = h(&[("Received", " from a by mx.local with SMTP"), ("Authentication-Results", ar)]);
+        let headers = h(&[
+            ("Received", " from a by mx.local with SMTP"),
+            ("Authentication-Results", ar),
+            ("Return-Path", " <x@contoso.com>"),
+        ]);
         assert_eq!(evaluate(&headers, &from("x@contoso.com")).status, SenderStatus::NotChecked);
         // As the server's own, with a name in front, it is read well: the entries come after it.
         let entries = parse_entries(&format!("mx.local; {ar}"));
@@ -308,6 +345,7 @@ mod tests {
         let headers = h(&[
             ("Received", " from a by mx.local with SMTP"),
             ("Authentication-Results", &format!(" mx.local; {ar}")),
+            ("Return-Path", " <x@contoso.com>"),
         ]);
         assert_eq!(evaluate(&headers, &from("x@contoso.com")).status, SenderStatus::Verified);
     }

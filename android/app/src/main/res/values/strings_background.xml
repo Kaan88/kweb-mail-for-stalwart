@@ -20,6 +20,10 @@
     <string name="notice_thing_other">something</string>
     <string name="notice_event_untitled">An event</string>
     <string name="notice_event_text">%1$s · %2$s</string>
+    <plurals name="notice_more">
+        <item quantity="one">%1$d more invitation or sharing change</item>
+        <item quantity="other">%1$d more invitations or sharing changes</item>
+    </plurals>
     <string name="channel_connection">Connection</string>
     <string name="channel_connection_description">Silent entry that keeps the live connection to your server running</string>
 
