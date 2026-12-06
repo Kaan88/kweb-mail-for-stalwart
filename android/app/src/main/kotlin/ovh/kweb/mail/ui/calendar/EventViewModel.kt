@@ -99,6 +99,24 @@ class EventViewModel(app: Application, private val session: AccountSession, priv
         }
     }
 
+    /** Completes a task, or opens it again; the screen reads it again afterwards. */
+    fun setDone(done: Boolean) {
+        if (stateFlow.value.busy) return
+        stateFlow.update { it.copy(busy = true, message = null) }
+        viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { session.core.setTaskDone(eventId, done) }
+                stateFlow.update { it.copy(busy = false) }
+                load()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(Background.TAG, "completing a task failed: ${e.javaClass.simpleName}")
+                stateFlow.update { it.copy(busy = false, message = CalendarMessage.of(e, R.string.cal_task_done_failed)) }
+            }
+        }
+    }
+
     /** Deletes the whole entry, or only the occurrence that was opened. */
     fun delete(scope: DeleteScope) {
         if (stateFlow.value.busy) return

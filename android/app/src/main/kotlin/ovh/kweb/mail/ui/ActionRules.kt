@@ -54,4 +54,14 @@ object ActionRules {
      * counts To and Cc); with one recipient (or none known) it is Reply as before.
      */
     fun replyAllPrimary(setting: Boolean, recipients: Int): Boolean = setting && recipients > 1
+
+    /**
+     * Reply all is left out only when it would go to the same people as Reply: the message's one recipient (To and Cc together)
+     * is the user's own address ([own], lower case). A single recipient that is a list, or a Bcc, keeps it. Unknown ([to] null)
+     * keeps it.
+     */
+    fun replyAllOffered(to: List<String>?, own: Set<String>): Boolean {
+        if (to == null || to.size != 1) return true
+        return to[0].trim().lowercase() !in own
+    }
 }

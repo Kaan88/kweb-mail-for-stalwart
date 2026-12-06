@@ -79,7 +79,11 @@ class SearchViewModel(app: Application, private val session: AccountSession) : A
     }
 
     /** The search is about to open from [folder] (null: from nowhere in particular); the scope starts as all mail. */
+    /** The field takes the keyboard once per opening of the search, not each time the screen is composed again. */
+    var focusAsked = false
+
     fun openFrom(folder: Mailbox?, scope: List<String>) {
+        focusAsked = false
         stateFlow.update { it.copy(folder = folder, scope = if (folder == null) emptyList() else scope.ifEmpty { listOf(folder.id) }, filters = SearchFilters()) }
         loadRecents()
     }

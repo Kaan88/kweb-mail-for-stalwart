@@ -29,6 +29,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -115,7 +116,7 @@ fun EventScreen(eventId: String, recurrenceId: String?, onBack: () -> Unit, onEd
                 NoticeBar(it.resolve(LocalResources.current), error = true, action = stringResource(R.string.cal_dismiss) to vm::dismissMessage)
             }
             when {
-                detail != null -> EventDetails(detail, recurrenceId, state, onAnswer = vm::respond)
+                detail != null -> EventDetails(detail, recurrenceId, state, onAnswer = vm::respond, onSetDone = if (detail.mayWrite) vm::setDone else null)
                 state.phase == EventPhase.LOADING -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                 else -> Column(
                     Modifier.fillMaxSize().padding(32.dp),
@@ -187,6 +188,8 @@ internal fun EventDetails(
     state: EventState,
     onAnswer: (String) -> Unit,
     readOnly: Boolean = false,
+    /** Completes the task or opens it again (a task you may change); null where it is not offered. */
+    onSetDone: ((Boolean) -> Unit)? = null,
 ) {
     val locale = rememberLocale()
     val words = rememberWords()
@@ -222,6 +225,21 @@ internal fun EventDetails(
         )
         if (!readOnly && EventRules.isInvitation(detail.participants, detail.myStatus)) {
             AnswerButtons(current = detail.myStatus, busy = state.busy, onAnswer = onAnswer)
+        }
+        if (!readOnly && input.isTask && onSetDone != null) {
+            if (detail.isDone) {
+                OutlinedButton(
+                    onClick = { onSetDone(false) },
+                    enabled = !state.busy,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 12.dp),
+                ) { Text(stringResource(R.string.cal_task_mark_open)) }
+            } else {
+                Button(
+                    onClick = { onSetDone(true) },
+                    enabled = !state.busy,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 12.dp),
+                ) { Text(stringResource(R.string.cal_task_mark_done_button)) }
+            }
         }
         GroupColumn {
             rows.forEachIndexed { index, row -> InfoCard(Groups.shape(index, rows.size), row.icon, row.primary, row.secondary) }

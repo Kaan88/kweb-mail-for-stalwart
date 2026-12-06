@@ -10,7 +10,7 @@
     <string name="home_tile_unread_all">Unread</string>
     <string name="home_tile_next_event">Next event</string>
     <string name="home_tile_due_today">Due today</string>
-    <string name="home_tile_flagged">Flagged</string>
+    <string name="home_tile_flagged">Starred</string>
     <string name="home_tile_files">Recent files</string>
     <string name="home_unread_none">Nothing unread</string>
     <string name="home_event_none">Nothing planned</string>
@@ -29,7 +29,7 @@
         <item quantity="one">%d mail</item>
         <item quantity="other">%d mails</item>
     </plurals>
-    <string name="home_flagged_none">Nothing flagged</string>
+    <string name="home_flagged_none">Nothing starred</string>
     <string name="home_flagged_oldest">Oldest: %1$s</string>
     <plurals name="home_days">
         <item quantity="one">%d day</item>

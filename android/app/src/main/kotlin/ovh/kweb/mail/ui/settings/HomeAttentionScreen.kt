@@ -200,13 +200,16 @@ fun HomeAttentionScreen(onBack: () -> Unit, onOpenAssistant: () -> Unit, vm: Att
 private fun homeFoldersLine(all: List<Mailbox>, chosen: Set<String>): String {
     val covered = HomeRules.covered(all, chosen)
     if (covered.isEmpty() || (covered.size == 1 && covered[0].role == "inbox")) return stringResource(R.string.att_settings_folders_inbox)
-    return covered.joinToString(", ") { HomeRules.path(it, all) }
+    val names = covered.map { ovh.kweb.mail.ui.list.folderName(it) }
+    return names.joinToString(", ")
 }
 
 /** The account's own folders with a check each; the Inbox is kept when none is checked. */
 @Composable
 private fun HomeFoldersDialog(mailboxes: List<Mailbox>, chosen: Set<String>, onDone: (Set<String>) -> Unit, onDismiss: () -> Unit) {
-    val options = remember(mailboxes) { HomeRules.pickable(mailboxes) }
+    // The drawer's names, order and nesting.
+    val entries = remember(mailboxes) { ovh.kweb.mail.ui.list.Folders.ordered(HomeRules.pickable(mailboxes)) }
+    val options = remember(entries) { entries.map { it.mailbox } }
     val inboxId = options.firstOrNull { it.role == "inbox" }?.id
     // An empty choice means the Inbox alone, so the Inbox shows as checked then.
     var picked by remember { mutableStateOf(if (chosen.isEmpty() && inboxId != null) setOf(inboxId) else chosen) }
@@ -215,7 +218,7 @@ private fun HomeFoldersDialog(mailboxes: List<Mailbox>, chosen: Set<String>, onD
         title = { Text(stringResource(R.string.att_settings_folders)) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                options.forEach { box ->
+                entries.forEach { (box, depth) ->
                     val on = box.id in picked
                     Row(
                         Modifier
@@ -225,7 +228,7 @@ private fun HomeFoldersDialog(mailboxes: List<Mailbox>, chosen: Set<String>, onD
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Checkbox(checked = on, onCheckedChange = null)
-                        Text(HomeRules.path(box, options), modifier = Modifier.padding(start = 12.dp), style = MaterialTheme.typography.bodyLarge)
+                        Text(ovh.kweb.mail.ui.list.folderName(box), modifier = Modifier.padding(start = 12.dp + 16.dp * depth), style = MaterialTheme.typography.bodyLarge)
                     }
                 }
             }

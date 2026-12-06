@@ -97,6 +97,10 @@ fun ChatScreen(
     val promptTemplates by vm.promptTemplates.collectAsStateWithLifecycle()
     val templateError by vm.templateError.collectAsStateWithLifecycle()
     // The text being saved as a template (from the input or an earlier prompt), or null.
+    val snackbarHost = remember { androidx.compose.material3.SnackbarHostState() }
+    val undoScope = rememberCoroutineScope()
+    val deletedText = stringResource(R.string.chat_earlier_deleted)
+    val undoText = stringResource(R.string.action_undo)
     var savingText by rememberSaveable { mutableStateOf<String?>(null) }
     // The explanation before automatic changes go on: "" from the menu, the card's id from "Accept, and accept the rest".
     var explaining by rememberSaveable { mutableStateOf<String?>(null) }
@@ -205,12 +209,33 @@ fun ChatScreen(
         EarlierChatsSheet(
             chats = history,
             onOpen = { id -> earlierOpen = false; vm.openEarlier(id) },
-            onDelete = vm::deleteEarlier,
+            onDelete = { id ->
+                earlierOpen = false
+                if (vm.deleteEarlier(id)) {
+                    undoScope.launch {
+                        snackbarHost.currentSnackbarData?.dismiss()
+                        val result = try {
+                            snackbarHost.showSnackbar(
+                                message = deletedText,
+                                actionLabel = undoText,
+                                duration = androidx.compose.material3.SnackbarDuration.Short,
+                            )
+                        } catch (e: kotlinx.coroutines.CancellationException) {
+                            // The snackbar can no longer answer (the screen left): the delete is made now.
+                            vm.commitDelete(id)
+                            throw e
+                        }
+                        // The snackbar's own end decides (also when TalkBack keeps it longer).
+                        if (result == androidx.compose.material3.SnackbarResult.ActionPerformed) vm.undoDeleteEarlier(id) else vm.commitDelete(id)
+                    }
+                }
+            },
             onDismiss = { earlierOpen = false },
         )
     }
 
     Scaffold(
+        snackbarHost = { androidx.compose.material3.SnackbarHost(snackbarHost) },
         topBar = {
             TopAppBar(
                 title = { Text(stringResource(R.string.chat_title)) },
@@ -245,7 +270,7 @@ fun ChatScreen(
                             if (state.gate == ChatGate.READY && state.actionsOn) {
                                 DropdownMenuItem(
                                     text = { Text(stringResource(if (state.auto) R.string.chat_auto_off else R.string.chat_auto_on)) },
-                                    leadingIcon = { Icon(Icons.Filled.Check, contentDescription = null) },
+                                    leadingIcon = if (state.auto) ({ Icon(Icons.Filled.Check, contentDescription = null) }) else null,
                                     onClick = {
                                         menuOpen = false
                                         if (state.auto) vm.setAuto(false) else explaining = ""

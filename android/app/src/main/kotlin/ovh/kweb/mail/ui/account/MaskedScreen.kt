@@ -93,6 +93,12 @@ fun MaskedScreen(onBack: () -> Unit, vm: MaskedViewModel = viewModel()) {
                 navigationIcon = {
                     IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back)) }
                 },
+                actions = {
+                    // The add action is at the top, not at the end of a long list.
+                    IconButton(onClick = c::openSheet, enabled = state.phase == MaskedPhase.READY && !state.atLimit && !state.busy) {
+                        Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.masked_new))
+                    }
+                },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
             )
         },
@@ -139,14 +145,6 @@ private fun MaskedList(state: MaskedState, c: MaskedController, copy: (String) -
             }
         }
         val full = state.atLimit
-        Button(
-            onClick = c::openSheet,
-            enabled = !full && !state.busy,
-            modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = 14.dp),
-        ) {
-            Icon(Icons.Filled.Add, contentDescription = null)
-            Text(stringResource(R.string.masked_new), modifier = Modifier.padding(start = 8.dp))
-        }
         Text(
             if (full && limit != null) pluralStringResource(R.plurals.masked_limit_line, limit, limit) else stringResource(R.string.masked_receive_only),
             modifier = Modifier.padding(start = 32.dp, end = 32.dp, top = 12.dp),

@@ -61,4 +61,14 @@ class ActionRulesTest {
         assertFalse(ActionRules.replyAllPrimary(setting = true, recipients = 0))
         assertFalse(ActionRules.replyAllPrimary(setting = false, recipients = 4))
     }
+
+    @Test fun replyAllIsLeftOutOnlyWhenTheOneRecipientIsTheUser() {
+        val own = setOf("me@kweb.ovh")
+        assertFalse(ActionRules.replyAllOffered(listOf("Me@kweb.ovh"), own))
+        // A list or a Bcc copy: the one visible recipient is not the user's.
+        assertTrue(ActionRules.replyAllOffered(listOf("list@example.org"), own))
+        assertTrue(ActionRules.replyAllOffered(listOf("me@kweb.ovh", "x@example.org"), own))
+        assertTrue(ActionRules.replyAllOffered(emptyList(), own))
+        assertTrue(ActionRules.replyAllOffered(null, own))
+    }
 }

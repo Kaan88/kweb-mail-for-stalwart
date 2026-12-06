@@ -166,6 +166,9 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
     /** A leave is waiting for the uploads and the final save: [close] must still save the draft. */
     private var leaving = false
 
+    /** "Discard draft" is running: [close] must throw the draft away, not save it. */
+    private var discarding = false
+
     /** The uploads in progress. They are kept so that leaving can wait for them and not lose their files. */
     private val uploads = ConcurrentHashMap.newKeySet<Job>()
 
@@ -716,6 +719,40 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
         }
     }
 
+    /** Whether there is anything the user wrote or added: a discard then asks first. */
+    val hasContent: Boolean
+        get() = state.let {
+            it.subject.isNotBlank() || it.body.isNotBlank() || it.to.isNotEmpty() || it.cc.isNotEmpty() || it.bcc.isNotEmpty() ||
+                it.toText.isNotBlank() || it.ccText.isNotBlank() || it.bccText.isNotBlank() || it.attachments.isNotEmpty() || it.attaching.isNotEmpty()
+        }
+
+    /**
+     * "Discard draft": waits for the uploads, then removes the draft through the core's own call (local row, files and the
+     * server's copy), and leaves. Nothing is saved after it; a failure keeps the screen with its error and nothing is lost.
+     */
+    fun discardAndLeave() {
+        val s = state
+        if (!s.ready || done || s.sending) return
+        saveJob?.cancel()
+        update { it.copy(sending = true, error = null, canLeaveAnyway = false) }
+        discarding = true
+        val mine = epoch
+        // The files being uploaded are not wanted any more: stop them rather than wait for them.
+        uploads.toList().forEach { it.cancel() }
+        viewModelScope.launch {
+            val ok = discard()
+            if (mine != epoch) return@launch
+            if (ok) {
+                done = true
+                eventChannel.send(ComposeEvent.Leave)
+            } else {
+                discarding = false
+                val text = getApplication<Application>().getString(R.string.compose_discard_failed)
+                update { it.copy(sending = false, error = text) }
+            }
+        }
+    }
+
     /** Saving did not work and the user chose to go on leaving. */
     fun leaveAnyway() {
         done = true
@@ -945,7 +982,14 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
         val s = state
         saveJob?.cancel()
         suggestJob?.cancel()
-        if (s.ready && !done && (!s.sending || leaving)) {
+        if (discarding && !done) {
+            // Closed in the middle of a discard (the account was switched, the app went away): the draft is still thrown
+            // away, off the screen's lifetime, and never saved again.
+            val id = draftId
+            val core = acct.core
+            val gate = lock
+            lastSaveScope.launch { runCatching { gate.withLock { withContext(Dispatchers.IO) { core.discardDraft(id) } } } }
+        } else if (s.ready && !done && (!s.sending || leaving)) {
             commitAll()
             val draft = assemble()
             if (draft != null) {
@@ -959,6 +1003,7 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
             }
         }
         leaving = false
+        discarding = false
         started = false
         done = true
         epoch++

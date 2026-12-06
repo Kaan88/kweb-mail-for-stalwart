@@ -44,6 +44,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AlertDialogDefaults
 import androidx.compose.material3.Button
@@ -413,6 +415,16 @@ fun ComposeScreen(draftId: String, prefillTo: Address?, onLeave: () -> Unit, onS
         if (ready && s.to.isEmpty()) runCatching { toFocus.requestFocus() }
     }
     BackHandler { if (s.ready) vm.leave() else onLeave() }
+    var confirmDiscard by rememberSaveable { mutableStateOf(false) }
+    if (confirmDiscard) {
+        AlertDialog(
+            onDismissRequest = { confirmDiscard = false },
+            title = { Text(stringResource(R.string.compose_discard_title)) },
+            text = { Text(stringResource(R.string.compose_discard_text)) },
+            confirmButton = { TextButton(onClick = { confirmDiscard = false; vm.discardAndLeave() }) { Text(stringResource(R.string.compose_discard)) } },
+            dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Text(stringResource(R.string.compose_discard_keep)) } },
+        )
+    }
 
     Scaffold(
         topBar = {
@@ -436,6 +448,8 @@ fun ComposeScreen(draftId: String, prefillTo: Address?, onLeave: () -> Unit, onS
                     ?.takeIf { s.ready && !s.sending && s.kind == ComposeRules.Kind.Reply && AssistantRules.Kind.DRAFT in offered }
                     ?.let { id -> { draftReply(id) } },
                 onAskLanguage = { askingLanguage = true },
+                canDiscard = s.ready && !s.sending,
+                onDiscard = { if (vm.hasContent) confirmDiscard = true else vm.discardAndLeave() },
             )
         },
         snackbarHost = { SnackbarHost(snackbar) },
@@ -729,6 +743,8 @@ private fun TopBar(
     onAssist: (RewriteStyle) -> Unit,
     onAskLanguage: () -> Unit,
     onDraftReply: (() -> Unit)?,
+    canDiscard: Boolean,
+    onDiscard: () -> Unit,
 ) {
     Row(
         Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.background).statusBarsPadding().padding(horizontal = 8.dp, vertical = 6.dp),
@@ -761,6 +777,19 @@ private fun TopBar(
             Text(stringResource(R.string.compose_send), style = MaterialTheme.typography.labelLarge)
         }
         SendLaterMenu(enabled = canSend, onChoose = onSendLater)
+        var more by remember { mutableStateOf(false) }
+        Box {
+            IconButton(onClick = { more = true }, enabled = canDiscard) {
+                Icon(Icons.Filled.MoreVert, contentDescription = stringResource(R.string.compose_more))
+            }
+            DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
+                DropdownMenuItem(
+                    text = { Text(stringResource(R.string.compose_discard)) },
+                    leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null) },
+                    onClick = { more = false; onDiscard() },
+                )
+            }
+        }
     }
 }
 

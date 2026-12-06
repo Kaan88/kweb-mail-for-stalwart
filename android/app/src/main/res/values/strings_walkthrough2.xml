@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="chat_earlier_deleted">Chat deleted</string>
+    <string name="compose_more">More</string>
+    <string name="compose_discard">Discard draft</string>
+    <string name="compose_discard_title">Discard this draft?</string>
+    <string name="compose_discard_text">The draft is deleted from this phone and from the server.</string>
+    <string name="compose_discard_keep">Keep editing</string>
+    <string name="compose_discard_failed">The draft could not be discarded. It is still saved.</string>
+    <string name="cal_task_mark_done_button">Mark done</string>
+    <string name="cal_task_done_failed">The task could not be changed.</string>
+    <string name="home_caught_up_at">Caught up: nothing new when the summary ran at %1$s</string>
+    <string name="home_summary_at">Last summary at %1$s</string>
+</resources>
