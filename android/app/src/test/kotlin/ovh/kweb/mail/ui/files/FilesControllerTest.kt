@@ -202,6 +202,18 @@ class FilesControllerTest {
         assertTrue(!c.state.value.atSpaceChoice)
     }
 
+    @Test fun aPartOfThePathGoesBackToThatFolder() {
+        shown()
+        c.open(folder("a", "A"))
+        await("folder") { c.state.value.listing?.folder?.id == "a" }
+        c.goToDepth(0)
+        await("top") { c.state.value.listing?.folder == null && c.state.value.listing != null }
+        assertEquals(emptyList<FileEntry>(), c.state.value.trail)
+        // The place already shown is not a way back.
+        c.goToDepth(0)
+        assertEquals(emptyList<FileEntry>(), c.state.value.trail)
+    }
+
     @Test fun openingAFolderAndGoingUp() {
         shown()
         c.open(folder("a", "A"))

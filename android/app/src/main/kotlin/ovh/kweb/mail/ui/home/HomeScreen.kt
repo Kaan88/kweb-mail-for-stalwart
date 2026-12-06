@@ -177,8 +177,10 @@ fun HomeScreen(
         },
         containerColor = MaterialTheme.colorScheme.background,
     ) { padding ->
+        val scroll = rememberScrollState()
+        ovh.kweb.mail.ui.ReselectToTop(ovh.kweb.mail.ui.Route.Home) { scroll.animateScrollTo(0) }
         Column(
-            Modifier.padding(padding).fillMaxSize().verticalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, bottom = 16.dp),
+            Modifier.padding(padding).fillMaxSize().verticalScroll(scroll).padding(start = 12.dp, end = 12.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             val chips = (tiles.delivery && state.problem != null) || (tiles.away && state.away) || catchUpOffered

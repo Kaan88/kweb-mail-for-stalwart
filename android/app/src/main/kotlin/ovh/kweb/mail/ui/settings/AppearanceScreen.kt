@@ -76,7 +76,7 @@ fun AppearanceScreen(onBack: () -> Unit) {
         Column(Modifier.padding(padding).fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
             SectionTitle(stringResource(R.string.appearance_colour))
             ColourGrid(offered, choice) { ThemeState.choose(context, it) }
-            if (ThemeChoice.Wallpaper in offered) {
+            if (choice == ThemeChoice.Wallpaper) {
                 Text(
                     stringResource(R.string.theme_wallpaper_hint),
                     style = MaterialTheme.typography.bodySmall,

@@ -25,6 +25,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -267,14 +270,29 @@ fun FilesScreen(bottomBar: @Composable () -> Unit, appSnackbar: SnackbarHostStat
             state.upload?.let { UploadBar(it, onStop = c::stopUpload) }
             val space = state.space
             if (state.query == null && space != null && state.trail.isNotEmpty() && state.trailConfirmed) {
-                Text(
-                    FileRules.pathLine(spaceLabel(space), state.trail),
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 4.dp),
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.StartEllipsis,
-                )
+                // Each part is a place to go back to; the last one is where the user is. The line scrolls sideways, showing its end.
+                val crumbs = FileRules.crumbs(spaceLabel(space), state.trail)
+                val crumbScroll = rememberScrollState()
+                LaunchedEffect(crumbs.size) { crumbScroll.scrollTo(crumbScroll.maxValue) }
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(crumbScroll).padding(horizontal = 24.dp),
+                ) {
+                    crumbs.forEachIndexed { i, crumb ->
+                        val last = i == crumbs.lastIndex
+                        Text(
+                            crumb.label,
+                            modifier = Modifier
+                                .then(if (last) Modifier else Modifier.clickable { c.goToDepth(crumb.depth) })
+                                .padding(vertical = 8.dp),
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (last) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                        )
+                        if (!last) {
+                            Text(" / ", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
+                        }
+                    }
+                }
             }
             Body(
                 state = state,
@@ -405,11 +423,20 @@ private fun Body(
     val resources = LocalResources.current
     val query = state.query
     val spaces = state.spaces
+    // A tap on the Files tab while it is shown takes whichever list is on screen back to its top.
+    val searchList = androidx.compose.foundation.lazy.rememberLazyListState()
+    val spacesList = androidx.compose.foundation.lazy.rememberLazyListState()
+    val folderList = androidx.compose.foundation.lazy.rememberLazyListState()
+    ovh.kweb.mail.ui.ReselectToTop(ovh.kweb.mail.ui.Route.Files) {
+        searchList.animateScrollToItem(0)
+        spacesList.animateScrollToItem(0)
+        folderList.animateScrollToItem(0)
+    }
     when {
         // Searching: the answer to the typed text.
         query != null -> {
             val results = state.results
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 96.dp)) {
+            LazyColumn(Modifier.fillMaxSize(), state = searchList, contentPadding = PaddingValues(bottom = 96.dp)) {
                 when {
                     state.searchError != null -> item(key = "error") {
                         Centered {
@@ -431,7 +458,7 @@ private fun Body(
             if (state.error != null) FailedBlock(state.error.resolve(resources), onRetry = c::refresh) else Box(Modifier.fillMaxSize(), Alignment.Center) { CircularProgressIndicator() }
         }
         spaces.isEmpty() -> Box(Modifier.fillMaxSize().padding(32.dp), Alignment.Center) { Hint(stringResource(R.string.files_no_storage)) }
-        state.space == null -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 8.dp, bottom = 96.dp)) {
+        state.space == null -> LazyColumn(Modifier.fillMaxSize(), state = spacesList, contentPadding = PaddingValues(top = 8.dp, bottom = 96.dp)) {
             itemsIndexed(spaces, key = { _, s -> "s/${s.accountId}" }) { index, space ->
                 GroupRow(
                     index,
@@ -451,7 +478,7 @@ private fun Body(
                     NoticeBar(state.error.resolve(resources), error = true, action = stringResource(R.string.retry) to c::refresh)
                 }
                 PullToRefreshBox(isRefreshing = state.refreshing, onRefresh = c::refresh, modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = 4.dp, bottom = 96.dp)) {
+                    LazyColumn(Modifier.fillMaxSize(), state = folderList, contentPadding = PaddingValues(top = 4.dp, bottom = 96.dp)) {
                         when {
                             listing == null && state.error != null -> item(key = "failed") {
                                 Centered {

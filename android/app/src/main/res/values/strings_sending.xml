@@ -82,6 +82,9 @@
     <string name="quota_used_of">%1$s of %2$s used</string>
     <string name="quota_no_limit">%1$s used · No limit</string>
     <string name="settings_app">This app</string>
+    <string name="settings_general">General</string>
+    <string name="account_management_title">Account management</string>
+    <string name="account_management_detail">Name, sign out, security, administration</string>
     <string name="settings_delivery_detail">Notifications and the connection</string>
     <string name="settings_signing_out">Signing out…</string>
 </resources>

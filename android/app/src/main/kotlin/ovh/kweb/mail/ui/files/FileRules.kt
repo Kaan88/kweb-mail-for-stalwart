@@ -271,6 +271,13 @@ object FileRules {
     /** The line under the top bar: the space and the folders down to the one shown. */
     fun pathLine(spaceName: String, trail: List<FileEntry>): String = (listOf(spaceName) + trail.map { it.name }).joinToString(" / ")
 
+    /** One part of the path line: its text and how many folders of the trail lead to it (0 is the space itself). */
+    data class Crumb(val label: String, val depth: Int)
+
+    /** The parts of [pathLine], each one a place the user can go back to; the last one is where they are. */
+    fun crumbs(spaceName: String, trail: List<FileEntry>): List<Crumb> =
+        listOf(Crumb(spaceName, 0)) + trail.mapIndexed { i, folder -> Crumb(folder.name, i + 1) }
+
     /** What the user may do with the name they typed: it counts when it is not blank. */
     fun cleanName(text: String): String = text.trim()
 }

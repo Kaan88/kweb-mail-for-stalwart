@@ -214,6 +214,15 @@ class FileRulesTest {
 
     @Test fun anUnknownSizeIsNotTooLarge() = assertFalse(FileRules.tooLarge(-1L, 10uL))
 
+    @Test fun everyPartOfThePathIsAPlaceToGoBackTo() {
+        val trail = listOf(entry(name = "Docs", kind = FileKind.FOLDER), entry(name = "Sub", kind = FileKind.FOLDER))
+        assertEquals(
+            listOf(FileRules.Crumb("My files", 0), FileRules.Crumb("Docs", 1), FileRules.Crumb("Sub", 2)),
+            FileRules.crumbs("My files", trail),
+        )
+        assertEquals(listOf(FileRules.Crumb("My files", 0)), FileRules.crumbs("My files", emptyList()))
+    }
+
     @Test fun thePathLineJoinsSpaceAndFolders() {
         val trail = listOf(entry(name = "Docs", kind = FileKind.FOLDER), entry(name = "Sub", kind = FileKind.FOLDER))
         assertEquals("My files / Docs / Sub", FileRules.pathLine("My files", trail))

@@ -33,6 +33,13 @@ object ThreadRules {
     }
 
     /**
+     * Whether the subject heading (item 0 of the list) has scrolled out, so that the top bar shows the subject on one line
+     * instead. [offset] is how far the first visible item is scrolled, [headingHeight] what the heading and its margin take.
+     */
+    fun subjectInBar(firstVisibleIndex: Int, offset: Int, headingHeight: Int): Boolean =
+        firstVisibleIndex >= 1 || offset >= headingHeight
+
+    /**
      * The landing target after a read of the thread: chosen at the first read ([first]) and then kept, as the unread state
      * changes once the thread is opened; except that the message the route names wins as soon as it has arrived.
      */

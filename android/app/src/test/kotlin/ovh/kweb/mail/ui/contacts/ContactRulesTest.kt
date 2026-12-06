@@ -72,6 +72,11 @@ class ContactRulesTest {
     @Test fun theQuietLineHasAddressAndOrganization() =
         assertEquals("a@example.org · School", ContactRules.subtitle(row("1", "A", "a@example.org", "School")))
 
+    @Test fun theQuietLineDoesNotRepeatAnAddressThatIsTheName() {
+        assertEquals("School", ContactRules.subtitle(row("1", "a@example.org", "a@example.org", "School")))
+        assertEquals("", ContactRules.subtitle(row("1", "A@Example.org", "a@example.org", "")))
+    }
+
     @Test fun theQuietLineSkipsWhatIsMissing() {
         assertEquals("School", ContactRules.subtitle(row("1", "A", "", " School ")))
         assertEquals("a@example.org", ContactRules.subtitle(row("1", "A", "a@example.org", "")))

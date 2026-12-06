@@ -26,6 +26,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -99,14 +100,10 @@ class CardActions(
     val onReply: () -> Unit,
     val onReplyAll: () -> Unit,
     val onForward: () -> Unit,
-    /** "Summarize" in the message's menu; null when the assistant does not offer it. */
-    val onSummarize: (() -> Unit)? = null,
     /** "Draft a reply" in the message's menu; null when the assistant does not offer it. */
     val onDraftReply: (() -> Unit)? = null,
     /** "Reply ideas" in the message's menu; null when the assistant does not offer it. */
     val onReplyIdeas: (() -> Unit)? = null,
-    /** "Find to-dos and dates" in the message's menu; null when the assistant does not offer it. */
-    val onFindDates: (() -> Unit)? = null,
     /** "Explain" in the message's menu; null when the assistant does not offer it. */
     val onExplain: (() -> Unit)? = null,
     /** "Filter mail like this" in the message's menu; null where it does not apply (a shared folder). */
@@ -351,6 +348,8 @@ private fun MessageMenu(actions: CardActions) {
                 leadingIcon = { Icon(painterResource(R.drawable.ic_forward), contentDescription = null) },
                 onClick = { open = false; actions.onForward() },
             )
+            // Three kinds of item, set apart: answering, handling the sender and the mail, and the assistant's own.
+            HorizontalDivider()
             actions.onFilterLike?.let { filter ->
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.filters_menu_item)) },
@@ -372,13 +371,7 @@ private fun MessageMenu(actions: CardActions) {
                     onClick = { open = false; labels() },
                 )
             }
-            actions.onSummarize?.let { summarize ->
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.assistant_summarize)) },
-                    leadingIcon = { Icon(painterResource(R.drawable.ic_assistant), contentDescription = null) },
-                    onClick = { open = false; summarize() },
-                )
-            }
+            if (actions.onDraftReply != null || actions.onReplyIdeas != null || actions.onExplain != null) HorizontalDivider()
             actions.onDraftReply?.let { draft ->
                 DropdownMenuItem(
                     text = { Text(stringResource(R.string.assistant_draft_reply)) },
@@ -391,13 +384,6 @@ private fun MessageMenu(actions: CardActions) {
                     text = { Text(stringResource(R.string.assistant_reply_ideas)) },
                     leadingIcon = { Icon(painterResource(R.drawable.ic_assistant), contentDescription = null) },
                     onClick = { open = false; ideas() },
-                )
-            }
-            actions.onFindDates?.let { find ->
-                DropdownMenuItem(
-                    text = { Text(stringResource(R.string.assistant_find_dates)) },
-                    leadingIcon = { Icon(painterResource(R.drawable.ic_assistant), contentDescription = null) },
-                    onClick = { open = false; find() },
                 )
             }
             actions.onExplain?.let { explain ->

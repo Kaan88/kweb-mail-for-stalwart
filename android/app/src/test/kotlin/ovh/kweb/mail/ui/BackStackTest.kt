@@ -16,6 +16,14 @@ class BackStackTest {
         assertEquals(stack + Route.Thread("t", null, "m"), shown)
     }
 
+    @Test fun aTapOnTheTabThatIsShownIsAReselect() {
+        assertEquals(true, BackStack.isReselect(BackStack.initial, Route.MailList))
+        assertEquals(false, BackStack.isReselect(BackStack.initial, Route.Calendar))
+        assertEquals(true, BackStack.isReselect(BackStack.switchTo(Route.Files), Route.Files))
+        assertEquals(false, BackStack.isReselect(BackStack.initial + thread, Route.MailList))
+        assertEquals(true, BackStack.isReselect(BackStack.switchTo(Route.Calendar, homeOn = true), Route.Calendar))
+    }
+
     @Test fun startsAtTheMailList() = assertEquals(listOf(Route.MailList), BackStack.initial)
 
     @Test fun pushAddsOnTop() = assertEquals(listOf(Route.MailList, Route.Search), BackStack.push(BackStack.initial, Route.Search))

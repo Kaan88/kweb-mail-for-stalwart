@@ -117,6 +117,9 @@ sealed interface Route {
     /** The saved sentence templates of the account, reached from Settings. */
     data object Templates : Route
 
+    /** The account's own tools (name, sign out, masked addresses, security, administration), reached from Settings. */
+    data object AccountManagement : Route
+
     /** The assistant's prompt templates of the account, reached from the chat's prompt picker and the assistant's settings. */
     data object PromptTemplates : Route
 
@@ -206,6 +209,9 @@ object BackStack {
         root == Route.MailList -> initial
         else -> initial + root
     }
+
+    /** Whether a tap on the bottom bar entry of [root] is on the screen already shown (then its list goes to the top). */
+    fun isReselect(stack: List<Route>, root: Route): Boolean = isRoot(root) && stack.lastOrNull() == root
 
     /** The four screens the bottom bar leads to; only they show it. */
     fun isRoot(route: Route): Boolean = route == Route.MailList || route == Route.Home || route == Route.Calendar || route == Route.Contacts || route == Route.Files

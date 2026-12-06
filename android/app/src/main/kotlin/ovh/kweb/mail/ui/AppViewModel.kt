@@ -61,6 +61,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** An intent for another account that would have thrown away what is typed: the offer to switch. */
     val offers: Flow<SwitchOffer> get() = offerChannel.receiveAsFlow()
 
+    private val reselectFlow = kotlinx.coroutines.flow.MutableSharedFlow<Route>(extraBufferCapacity = 1)
+
+    /** A tap on the bottom bar entry of the screen that is already shown: its list scrolls to the top. */
+    val reselected: Flow<Route> get() = reselectFlow
+
     private val listCommandFlow = MutableStateFlow<ListCommand?>(null)
 
     /** What the mail list of [ListCommand.accountId] is to do next (a notification tap names a folder). Kept until that list takes it. */
@@ -272,6 +277,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** The root screen a tab of the bottom bar leads to. Each side keeps its own state in its view model. */
     fun switchTo(root: Route) {
         if (SessionState.signedIn.value != true) return
+        // The tab that is already shown: its list goes back to the top.
+        if (BackStack.isReselect(stackFlow.value, root)) {
+            reselectFlow.tryEmit(root)
+            return
+        }
         stackFlow.value = BackStack.switchTo(root, HomeSetting.enabled.value)
     }
 

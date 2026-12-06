@@ -113,7 +113,7 @@
     <!-- Theme picker -->
     <string name="theme_title">Theme</string>
     <string name="theme_wallpaper">From my wallpaper</string>
-    <string name="theme_wallpaper_hint">Colors follow the phone\'s wallpaper</string>
+    <string name="theme_wallpaper_hint">Colours follow the phone\'s wallpaper</string>
     <string name="theme_ward">Ward crimson</string>
     <string name="theme_lavender">Lavender</string>
     <string name="theme_moss">Moss</string>
