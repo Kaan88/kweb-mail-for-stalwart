@@ -20,6 +20,7 @@ import ovh.kweb.mail.R
 import ovh.kweb.mail.accounts.AccountSession
 import ovh.kweb.mail.background.Background
 import ovh.kweb.mail.ui.SessionState
+import ovh.kweb.mail.ui.UiPrefs
 import uniffi.kweb_core.AttentionPlace
 import uniffi.kweb_core.AttentionSettings
 import uniffi.kweb_core.Finding
@@ -96,7 +97,6 @@ class AttentionViewModel(app: Application, private val session: AccountSession) 
                     Triple(settings, found, service)
                 }
                 if (asked != generation) return@launch
-                HomeSetting.set(settings.home)
                 stateFlow.value = AttentionState(loaded = true, findings = found, settings = settings, at = at, service = service)
             } catch (e: CancellationException) {
                 throw e
@@ -194,11 +194,19 @@ class AttentionViewModel(app: Application, private val session: AccountSession) 
         }
     }
 
+    /**
+     * The Home switch: one choice for the whole app, kept in the app's own memory (not in this account's core, whose old value
+     * only settled it once). Saving other settings never touches it.
+     */
+    fun setHomeTab(on: Boolean) {
+        UiPrefs(getApplication()).homeTab = on
+        HomeSetting.set(on)
+    }
+
     /** Saves the settings (the screen shows the new ones at once; when the core refuses, the old ones come back). */
     fun saveSettings(settings: AttentionSettings) {
         val old = stateFlow.value.settings
         stateFlow.update { it.copy(settings = settings) }
-        HomeSetting.set(settings.home)
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) { session.core.attentionSetSettings(settings) }
@@ -209,7 +217,6 @@ class AttentionViewModel(app: Application, private val session: AccountSession) 
                 Log.w(Background.TAG, "saving the attention settings failed: ${e.javaClass.simpleName}")
                 if (old != null) {
                     stateFlow.update { it.copy(settings = old) }
-                    HomeSetting.set(old.home)
                 }
                 notice(R.string.att_settings_failed)
             }

@@ -61,6 +61,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import ovh.kweb.mail.R
+import ovh.kweb.mail.ui.accounts.AccountScopeHeader
 import ovh.kweb.mail.devcal.DeviceCalendarRules
 import ovh.kweb.mail.devcal.DeviceRun
 import ovh.kweb.mail.ui.list.Groups
@@ -109,7 +110,7 @@ fun DeviceCalendarScreen(onBack: () -> Unit, vm: DeviceCalendarViewModel = viewM
         containerColor = MaterialTheme.colorScheme.background,
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-            state.account?.let { Title(stringResource(R.string.devcal_for, it)) }
+            AccountScopeHeader()
             Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 RowBox(
                     Groups.shape(0, 1),

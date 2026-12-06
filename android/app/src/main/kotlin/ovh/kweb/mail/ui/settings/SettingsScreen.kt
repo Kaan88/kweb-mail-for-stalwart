@@ -61,6 +61,14 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.intl.Locale as ComposeLocale
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
+import ovh.kweb.mail.ui.accounts.AccountSheet
+import ovh.kweb.mail.ui.accounts.AccountsUi
+import ovh.kweb.mail.ui.list.Avatar
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -135,71 +143,11 @@ fun SettingsScreen(
         containerColor = MaterialTheme.colorScheme.background,
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-            // Everyday settings first, then what is rarely touched; the account's own tools are one row near the end.
-            SectionTitle(stringResource(R.string.settings_general))
-            Group {
-                SettingsRow(
-                    Groups.shape(0, 6),
-                    stringResource(R.string.appearance_title),
-                    stringResource(R.string.appearance_detail, stringResource(themeName(theme)), stringResource(themeModeName(themeMode))),
-                    icon = { Icon(painterResource(R.drawable.ic_palette), contentDescription = null) },
-                    onClick = onOpenAppearance,
-                )
-                SettingsRow(
-                    Groups.shape(1, 6),
-                    stringResource(R.string.reading_title),
-                    stringResource(R.string.reading_settings_detail),
-                    icon = { Icon(painterResource(R.drawable.ic_article), contentDescription = null) },
-                    onClick = onOpenReading,
-                )
-                SettingsRow(
-                    Groups.shape(2, 6),
-                    stringResource(R.string.actions_title),
-                    stringResource(R.string.actions_settings_detail),
-                    icon = { Icon(painterResource(R.drawable.ic_archive), contentDescription = null) },
-                    onClick = onOpenActions,
-                )
-                SettingsRow(
-                    Groups.shape(3, 6),
-                    stringResource(R.string.templates_title),
-                    stringResource(R.string.templates_detail),
-                    icon = { Icon(painterResource(R.drawable.ic_notes), contentDescription = null) },
-                    onClick = onOpenTemplates,
-                )
-                SettingsRow(
-                    Groups.shape(4, 6),
-                    stringResource(R.string.att_settings_title),
-                    stringResource(R.string.att_settings_detail),
-                    icon = { Icon(painterResource(R.drawable.ic_home), contentDescription = null) },
-                    onClick = onOpenHomeAttention,
-                )
-                SettingsRow(
-                    Groups.shape(5, 6),
-                    stringResource(R.string.devcal_title),
-                    stringResource(R.string.devcal_settings_detail),
-                    icon = { Icon(painterResource(R.drawable.ic_calendar), contentDescription = null) },
-                    onClick = onOpenDeviceCalendar,
-                )
-            }
+            // Whose settings these are comes first; then what belongs to this account; then what belongs to the app.
+            val accounts = LocalAccountsUi.current
+            AccountHeader(accounts)
 
-            SectionTitle(stringResource(R.string.notifications_title))
-            Group {
-                SettingsRow(
-                    Groups.shape(0, 2),
-                    stringResource(R.string.notifications_title),
-                    stringResource(R.string.notifications_settings_detail),
-                    icon = { Icon(Icons.Filled.Notifications, contentDescription = null) },
-                    onClick = onOpenNotifications,
-                )
-                SettingsRow(
-                    Groups.shape(1, 2),
-                    stringResource(R.string.delivery_check_title),
-                    stringResource(R.string.settings_delivery_detail),
-                    icon = { Icon(painterResource(R.drawable.ic_sync), contentDescription = null) },
-                    onClick = onOpenDeliveryCheck,
-                )
-            }
-
+            GroupHeading(stringResource(R.string.settings_group_account))
             SectionTitle(stringResource(R.string.settings_mail))
             Group {
                 SettingsRow(
@@ -246,6 +194,35 @@ fun SettingsScreen(
                 )
             }
 
+            SectionTitle(stringResource(R.string.notifications_title))
+            Group {
+                SettingsRow(
+                    Groups.shape(0, 2),
+                    stringResource(R.string.notifications_title),
+                    stringResource(R.string.notifications_settings_detail),
+                    icon = { Icon(Icons.Filled.Notifications, contentDescription = null) },
+                    onClick = onOpenNotifications,
+                )
+                SettingsRow(
+                    Groups.shape(1, 2),
+                    stringResource(R.string.delivery_check_title),
+                    stringResource(R.string.settings_delivery_detail),
+                    icon = { Icon(painterResource(R.drawable.ic_sync), contentDescription = null) },
+                    onClick = onOpenDeliveryCheck,
+                )
+            }
+
+            SectionTitle(stringResource(R.string.tab_calendar))
+            Group {
+                SettingsRow(
+                    Groups.shape(0, 1),
+                    stringResource(R.string.devcal_title),
+                    stringResource(R.string.devcal_settings_detail),
+                    icon = { Icon(painterResource(R.drawable.ic_calendar), contentDescription = null) },
+                    onClick = onOpenDeviceCalendar,
+                )
+            }
+
             SectionTitle(stringResource(R.string.settings_storage))
             StorageGroup(state.storage)
             Group(Modifier.padding(top = 8.dp)) {
@@ -266,19 +243,61 @@ fun SettingsScreen(
             }
 
             // The account's own tools (name, sign out, masked addresses, security, administration) are on one screen of their own.
-            val accounts = LocalAccountsUi.current.rows
-            val shown = accounts.firstOrNull { it.active }
-            val several = AccountRows.showsAccountNames(accounts.size)
+            val shown = accounts.rows.firstOrNull { it.active }
+            val several = AccountRows.showsAccountNames(accounts.rows.size)
             Group(Modifier.padding(top = 20.dp)) {
                 SettingsRow(
-                    Groups.shape(0, 2),
+                    Groups.shape(0, 1),
                     stringResource(R.string.account_management_title),
                     if (several && shown != null) shown.label else stringResource(R.string.account_management_detail),
                     icon = { Icon(Icons.Filled.Settings, contentDescription = null) },
                     onClick = onOpenAccountManagement,
                 )
+            }
+
+            GroupHeading(stringResource(R.string.settings_group_app))
+            SectionTitle(stringResource(R.string.settings_general))
+            Group {
                 SettingsRow(
-                    Groups.shape(1, 2),
+                    Groups.shape(0, 5),
+                    stringResource(R.string.appearance_title),
+                    stringResource(R.string.appearance_detail, stringResource(themeName(theme)), stringResource(themeModeName(themeMode))),
+                    icon = { Icon(painterResource(R.drawable.ic_palette), contentDescription = null) },
+                    onClick = onOpenAppearance,
+                )
+                SettingsRow(
+                    Groups.shape(1, 5),
+                    stringResource(R.string.reading_title),
+                    stringResource(R.string.reading_settings_detail),
+                    icon = { Icon(painterResource(R.drawable.ic_article), contentDescription = null) },
+                    onClick = onOpenReading,
+                )
+                SettingsRow(
+                    Groups.shape(2, 5),
+                    stringResource(R.string.actions_title),
+                    stringResource(R.string.actions_settings_detail),
+                    icon = { Icon(painterResource(R.drawable.ic_archive), contentDescription = null) },
+                    onClick = onOpenActions,
+                )
+                SettingsRow(
+                    Groups.shape(3, 5),
+                    stringResource(R.string.templates_title),
+                    stringResource(R.string.templates_detail),
+                    icon = { Icon(painterResource(R.drawable.ic_notes), contentDescription = null) },
+                    onClick = onOpenTemplates,
+                )
+                SettingsRow(
+                    Groups.shape(4, 5),
+                    stringResource(R.string.att_settings_title),
+                    stringResource(R.string.att_settings_detail),
+                    icon = { Icon(painterResource(R.drawable.ic_home), contentDescription = null) },
+                    onClick = onOpenHomeAttention,
+                )
+            }
+
+            Group(Modifier.padding(top = 20.dp)) {
+                SettingsRow(
+                    Groups.shape(0, 1),
                     stringResource(R.string.about_title),
                     stringResource(R.string.about_settings_detail, BuildConfig.VERSION_NAME),
                     icon = { Icon(Icons.Filled.Info, contentDescription = null) },
@@ -516,6 +535,50 @@ internal fun SettingsRow(
         }
         if (trailing != null) trailing()
     }
+}
+
+/**
+ * The top of Settings: whose settings these are. The shown account's round letter, name and address; a tap opens the list of
+ * accounts to switch (or to add one). With several accounts a chevron says so.
+ */
+@Composable
+private fun AccountHeader(ui: AccountsUi) {
+    val active = ui.rows.firstOrNull { it.active } ?: return
+    var open by rememberSaveable { mutableStateOf(false) }
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(24.dp))
+            .background(colors.surfaceContainerLow)
+            .clickable(onClickLabel = stringResource(R.string.settings_account_header_hint)) { open = true }
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Avatar(active.initial, size = 48.dp, strong = true, tone = active.tone)
+        Column(Modifier.weight(1f)) {
+            Text(active.label, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            AccountRows.secondLine(active)?.let {
+                Text(it, style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        Icon(Icons.Filled.KeyboardArrowDown, contentDescription = null, tint = colors.onSurfaceVariant)
+    }
+    // Without the sheet's own Settings row: this already is Settings.
+    if (open) AccountSheet(title = stringResource(R.string.accounts_title), onDismiss = { open = false }, ui = AccountsUi(ui.rows, ui.onSwitch, ui.onAdd))
+}
+
+/** "This account" or "App": a larger heading over the sections that belong to one or the other. */
+@Composable
+private fun GroupHeading(text: String) {
+    Text(
+        text,
+        modifier = Modifier.fillMaxWidth().padding(start = 28.dp, end = 20.dp, top = 28.dp, bottom = 0.dp).semantics { heading() },
+        style = MaterialTheme.typography.titleLarge,
+        color = MaterialTheme.colorScheme.primary,
+    )
 }
 
 @Composable

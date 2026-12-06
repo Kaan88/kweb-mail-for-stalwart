@@ -40,6 +40,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ovh.kweb.mail.R
+import ovh.kweb.mail.ui.accounts.AccountScopeHeader
 import ovh.kweb.mail.ui.ReadingRules
 import ovh.kweb.mail.ui.UiPrefs
 import ovh.kweb.mail.ui.accounts.LocalAccountSession
@@ -92,6 +93,8 @@ fun ReadingScreen(onBack: () -> Unit, onOpenSenders: () -> Unit) {
         containerColor = MaterialTheme.colorScheme.background,
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+            // The picture choice and its allowed senders are this account's; the rest of the screen is the app's.
+            AccountScopeHeader()
             SectionTitle(stringResource(R.string.reading_pictures))
             Group {
                 SettingsRow(

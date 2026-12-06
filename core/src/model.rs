@@ -196,6 +196,12 @@ impl SearchFilter {
         words(wanted).iter().all(|w| have.contains(w))
     }
 
+    /// Whether a condition besides the folder narrows the search (a sender, attachments, a date, unread). Such a
+    /// search needs no words: the chips alone ask for "unread mail with attachments from last week".
+    pub fn narrows(&self) -> bool {
+        self.sender().is_some() || self.has_attachment || self.after_secs.is_some() || self.unread_only
+    }
+
     /// The sender part, trimmed; None when blank or when it has no word in it (only punctuation,
     /// which the server's search would not find anything with either).
     pub fn sender(&self) -> Option<&str> {

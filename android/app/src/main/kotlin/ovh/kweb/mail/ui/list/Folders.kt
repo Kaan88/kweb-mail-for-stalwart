@@ -10,13 +10,23 @@ object Folders {
     val ROLE_ORDER = listOf("inbox", "drafts", "sent", "archive", "junk", "trash")
 
     /**
-     * The folders as the drawer lists them: those with a role first, in [ROLE_ORDER], then the
-     * rest as a tree by `parentId`, siblings by sort order and then name. A folder under a role
-     * folder is listed right below it. A folder whose parent is missing counts as a top-level one.
+     * The folders as the pickers and the folder screen list them: those with a role first, in [ROLE_ORDER], then the
+     * rest as a tree by `parentId`, siblings by sort order and then name. A folder under a role folder is listed right
+     * below it. A folder whose parent is missing counts as a top-level one.
      */
-    fun ordered(mailboxes: List<Mailbox>): List<FolderEntry> {
+    fun ordered(mailboxes: List<Mailbox>): List<FolderEntry> = order(mailboxes, systemTogether = false)
+
+    /**
+     * The drawer's order: like [ordered], but the system folders stay together at the top. A folder under one (the Inbox's
+     * own subfolders, say) is not listed under it: it starts a tree of its own after them.
+     */
+    fun drawerOrdered(mailboxes: List<Mailbox>): List<FolderEntry> = order(mailboxes, systemTogether = true)
+
+    private fun order(mailboxes: List<Mailbox>, systemTogether: Boolean): List<FolderEntry> {
         val ids = mailboxes.map { it.id }.toSet()
-        val byParent = mailboxes.groupBy { it.parentId?.takeIf { parent -> parent in ids } }
+        val roleIds = if (systemTogether) mailboxes.filter { it.role in ROLE_ORDER }.map { it.id }.toSet() else emptySet()
+        // With the system folders together, the parent of a folder below one does not count: it is the top of a tree of its own.
+        val byParent = mailboxes.groupBy { it.parentId?.takeIf { parent -> parent in ids && parent !in roleIds } }
         val roleFolders = mailboxes.filter { it.role in ROLE_ORDER }
             .sortedWith(compareBy<Mailbox> { ROLE_ORDER.indexOf(it.role) }.then(SIBLINGS))
         val out = mutableListOf<FolderEntry>()
@@ -28,7 +38,7 @@ object Folders {
             byParent[mailbox.id].orEmpty().filter { it.role !in ROLE_ORDER }.sortedWith(SIBLINGS).forEach { add(it, depth + 1) }
         }
 
-        roleFolders.forEach { add(it, 0) }
+        roleFolders.forEach { if (systemTogether) { if (seen.add(it.id)) out += FolderEntry(it, 0) } else add(it, 0) }
         byParent[null].orEmpty().filter { it.role !in ROLE_ORDER }.sortedWith(SIBLINGS).forEach { add(it, 0) }
         // Folders in a parent cycle are not reachable from any top-level one; do not lose them.
         mailboxes.filter { it.id !in seen }.sortedWith(SIBLINGS).forEach { add(it, 0) }

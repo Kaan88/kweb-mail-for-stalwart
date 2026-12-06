@@ -15,13 +15,10 @@ object SelectionRules {
     fun tap(selecting: Boolean): Tap = if (selecting) Tap.TOGGLE else Tap.OPEN
 
     /**
-     * Set by the list while conversation view is off: its rows are single messages, several of which can be of one thread, so a
-     * row is known by its message id then. Conversation view (the default) knows a row by its thread id.
+     * A row's key. With [byMessage] (conversation view off, or a label's list) its rows are single messages, several of which can
+     * be of one thread, so a row is known by its message id; otherwise (the default) by its thread id. The list's state says which.
      */
-    @Volatile
-    var byMessage: Boolean = false
-
-    fun key(row: ThreadRow): String = if (byMessage) row.newest.id else row.newest.threadId
+    fun key(row: ThreadRow, byMessage: Boolean = false): String = if (byMessage) row.newest.id else row.newest.threadId
 
     /** [id] chosen if it was not, let go of if it was. */
     fun toggle(selected: Set<String>, id: String): Set<String> = if (id in selected) selected - id else selected + id
@@ -34,12 +31,14 @@ object SelectionRules {
     }
 
     /** Every loaded row. */
-    fun all(rows: List<ThreadRow>): Set<String> = rows.mapTo(LinkedHashSet()) { key(it) }
+    fun all(rows: List<ThreadRow>, byMessage: Boolean = false): Set<String> = rows.mapTo(LinkedHashSet()) { key(it, byMessage) }
 
-    fun allSelected(rows: List<ThreadRow>, selected: Set<String>): Boolean = rows.isNotEmpty() && rows.all { key(it) in selected }
+    fun allSelected(rows: List<ThreadRow>, selected: Set<String>, byMessage: Boolean = false): Boolean =
+        rows.isNotEmpty() && rows.all { key(it, byMessage) in selected }
 
     /** The chosen rows, in the list's order. */
-    fun rowsOf(rows: List<ThreadRow>, selected: Set<String>): List<ThreadRow> = if (selected.isEmpty()) emptyList() else rows.filter { key(it) in selected }
+    fun rowsOf(rows: List<ThreadRow>, selected: Set<String>, byMessage: Boolean = false): List<ThreadRow> =
+        if (selected.isEmpty()) emptyList() else rows.filter { key(it, byMessage) in selected }
 
     /** The messages of the chosen rows, each once: what an action is given. */
     fun messageIds(chosen: List<ThreadRow>): List<String> = chosen.flatMap { it.messageIds }.distinct()

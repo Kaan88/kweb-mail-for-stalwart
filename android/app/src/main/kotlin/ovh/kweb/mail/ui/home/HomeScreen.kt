@@ -186,6 +186,13 @@ fun HomeScreen(
             Modifier.padding(padding).fillMaxSize().verticalScroll(scroll).padding(start = 12.dp, end = 12.dp, bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            if (!state.loaded) {
+                // Right after the account changed: nothing is known yet, so nothing may say "0" or "nothing".
+                Box(Modifier.fillMaxWidth().padding(top = 96.dp), contentAlignment = Alignment.Center) {
+                    androidx.compose.material3.CircularProgressIndicator()
+                }
+                return@Column
+            }
             val chips = (tiles.delivery && state.problem != null) || (tiles.away && state.away) || catchUpOffered
             if (chips) {
                 Row(Modifier.padding(horizontal = 2.dp).padding(bottom = 2.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

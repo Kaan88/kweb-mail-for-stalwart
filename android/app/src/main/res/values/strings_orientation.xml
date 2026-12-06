@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="list_more">More</string>
+    <string name="settings_group_account">This account</string>
+    <string name="settings_group_app">App</string>
+    <string name="settings_account_header_hint">Switch account</string>
+</resources>

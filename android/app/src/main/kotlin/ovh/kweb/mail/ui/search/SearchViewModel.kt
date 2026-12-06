@@ -74,8 +74,9 @@ class SearchViewModel(app: Application, private val session: AccountSession) : A
 
     /** Forget the query, the results, the chips and the folder (the Search screen was left for good). */
     fun clear() {
-        onQueryChange("")
+        // The chips go first: with one still on, an empty query would be a chip-only search.
         stateFlow.update { it.copy(filters = SearchFilters(), folder = null, scope = emptyList()) }
+        onQueryChange("")
     }
 
     /** The search is about to open from [folder] (null: from nowhere in particular); the scope starts as all mail. */
@@ -138,7 +139,15 @@ class SearchViewModel(app: Application, private val session: AccountSession) : A
     fun setFilters(filters: SearchFilters) {
         stateFlow.update { it.copy(filters = filters) }
         val query = stateFlow.value.query
-        if (SearchRules.isSearchable(query)) start(query, debounce = false)
+        if (SearchRules.canSearch(query, filters)) {
+            start(query, debounce = false)
+        } else {
+            // The last chip was lifted and there are no words: nothing is asked for any more.
+            job?.cancel()
+            job = null
+            snippets.clear()
+            stateFlow.update { it.copy(results = SearchResults.Idle) }
+        }
     }
 
     /** Brings the rows on screen up to date with the cache: read, flagged or moved mail changes, gone mail drops out. */
@@ -161,7 +170,7 @@ class SearchViewModel(app: Application, private val session: AccountSession) : A
     }
 
     fun onQueryChange(query: String) {
-        if (!SearchRules.isSearchable(query)) {
+        if (!SearchRules.canSearch(query, stateFlow.value.filters)) {
             job?.cancel()
             snippets.clear()
             job = null
@@ -195,7 +204,7 @@ class SearchViewModel(app: Application, private val session: AccountSession) : A
                 if (folders != null) dropGoneFolders(folders)
                 val now = stateFlow.value
                 val narrow = SearchRules.coreFilter(now.filters, now.scope, System.currentTimeMillis() / 1000)
-                val found = withContext(Dispatchers.IO) { session.core.searchWith(query.trim(), narrow, SearchRules.LIMIT) }
+                val found = withContext(Dispatchers.IO) { session.core.searchWith(SearchRules.words(query), narrow, SearchRules.LIMIT) }
                 SearchResults.Found(found.messages, found.fromCache)
             } catch (e: CancellationException) {
                 throw e
@@ -213,7 +222,7 @@ class SearchViewModel(app: Application, private val session: AccountSession) : A
                 labels.refreshLabels()
                 labels.load(ids)
                 // After the list is up, and only for the words that were searched.
-                snippets.request(query.trim(), ids)
+                if (SearchRules.isSearchable(query)) snippets.request(query.trim(), ids)
             }
         }
     }

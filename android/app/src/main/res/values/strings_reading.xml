@@ -96,7 +96,7 @@
 
     <!-- Search -->
     <string name="search_clear">Clear</string>
-    <string name="search_idle">Type at least two letters.</string>
+    <string name="search_idle">Type at least two letters, or choose a filter.</string>
     <string name="search_none">No mail matches.</string>
     <string name="search_none_in_folder">Nothing in %1$s matches.</string>
     <string name="search_none_filtered">No mail matches these words and filters.</string>

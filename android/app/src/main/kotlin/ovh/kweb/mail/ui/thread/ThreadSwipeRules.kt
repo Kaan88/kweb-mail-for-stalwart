@@ -58,6 +58,18 @@ object ThreadSwipeRules {
     /** The conversations of the mail list now. Nothing for a folder whose rows open for editing (Drafts) or before it is read. */
     fun listing(state: MailListState): Listing {
         val current = state.current ?: return Listing.EMPTY
+        if (state.selectedLabelId != null) {
+            // A label's mail is in any folder (one row per message): each opens from its own folder; there is no older mail to fetch.
+            if (!state.loaded) return Listing.EMPTY
+            // A draft opens for editing, not as a page; two messages of one thread are one page (the first row's folder).
+            val pages = state.rows
+                .mapNotNull { row ->
+                    val folder = row.newest.mailboxIds.firstOrNull() ?: return@mapNotNull null
+                    if (ListRules.opensCompose(state.mailboxes.firstOrNull { it.id == folder }?.role)) null else row.newest.threadId to folder
+                }
+                .distinctBy { it.first }
+            return Listing(pages.map { it.first }, state.rows.size >= state.limit, current.id, pages.toMap())
+        }
         if (!state.loaded || ListRules.opensCompose(current.role)) return Listing.EMPTY
         // The same test as the list's own loading of more: more of the cache, or older mail the server may still have.
         val more = state.rows.size >= state.limit || !(state.olderStopped || state.olderPaused)

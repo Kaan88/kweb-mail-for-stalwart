@@ -178,26 +178,25 @@ private fun FilterRow(state: SearchState, onChange: (SearchFilters) -> Unit) {
     var askFrom by remember { mutableStateOf(false) }
     var dateMenu by remember { mutableStateOf(false) }
     val folder = state.folder
+    Row(Modifier.fillMaxWidth().padding(start = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    // Where to look stays in view whatever the narrowing chips do; they scroll beside it.
+    FilterChip(
+        selected = !SearchRules.scopedToFolder(filters, state.scope),
+        onClick = { onChange(filters.copy(thisFolder = false)) },
+        label = { Text(stringResource(R.string.search_scope_all)) },
+    )
+    if (folder != null) {
+        FilterChip(
+            selected = SearchRules.scopedToFolder(filters, state.scope),
+            onClick = { onChange(filters.copy(thisFolder = true)) },
+            label = { Text(stringResource(R.string.search_scope_folder, folderName(folder)), maxLines = 1) },
+        )
+    }
     LazyRow(
-        contentPadding = PaddingValues(horizontal = 14.dp),
+        Modifier.weight(1f),
+        contentPadding = PaddingValues(end = 14.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        item(key = "all") {
-            FilterChip(
-                selected = !SearchRules.scopedToFolder(filters, state.scope),
-                onClick = { onChange(filters.copy(thisFolder = false)) },
-                label = { Text(stringResource(R.string.search_scope_all)) },
-            )
-        }
-        if (folder != null) {
-            item(key = "folder") {
-                FilterChip(
-                    selected = SearchRules.scopedToFolder(filters, state.scope),
-                    onClick = { onChange(filters.copy(thisFolder = true)) },
-                    label = { Text(stringResource(R.string.search_scope_folder, folderName(folder))) },
-                )
-            }
-        }
         item(key = "from") {
             FilterChip(
                 selected = filters.from.isNotBlank(),
@@ -245,6 +244,7 @@ private fun FilterRow(state: SearchState, onChange: (SearchFilters) -> Unit) {
                 label = { Text(stringResource(R.string.search_chip_unread)) },
             )
         }
+    }
     }
     if (askFrom) {
         var text by remember { mutableStateOf(filters.from) }

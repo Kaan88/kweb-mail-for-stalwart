@@ -64,6 +64,20 @@ class ThreadSwipeRulesTest {
         assertNull(ThreadSwipeRules.searchListing(listOf("a")).folderOf("a"))
     }
 
+    @Test fun aLabelsListOpensEachRowFromItsOwnFolderAndFetchesNoOlderMail() {
+        val boxes = listOf(box("inbox"), box("work"))
+        fun inFolder(threadId: String, folder: String) = row(threadId).let { it.copy(newest = it.newest.copy(mailboxIds = listOf(folder))) }
+        val s = MailListState(
+            current = boxes[0], mailboxes = boxes, selectedLabelId = "l1", loaded = true, limit = 50,
+            rows = listOf(inFolder("a", "work"), inFolder("b", "inbox")),
+        )
+        val listing = ThreadSwipeRules.listing(s)
+        assertEquals("work", listing.folderOf("a"))
+        assertEquals("inbox", listing.folderOf("b"))
+        assertEquals(false, listing.more)
+        assertEquals(true, ThreadSwipeRules.listing(s.copy(limit = 2)).more)
+    }
+
     @Test fun aFolderThatOpensForEditingOrIsNotReadHasNoOrder() {
         assertEquals(ThreadSwipeRules.Listing.EMPTY, ThreadSwipeRules.listing(state("a", role = "drafts")))
         assertEquals(ThreadSwipeRules.Listing.EMPTY, ThreadSwipeRules.listing(state("a", loaded = false)))

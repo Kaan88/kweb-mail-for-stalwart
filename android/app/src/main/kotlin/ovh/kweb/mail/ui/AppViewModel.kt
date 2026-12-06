@@ -121,8 +121,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         return@collect
                     }
                 }
-                // The Home tab is on or off per account; read before the screens appear so the app can open on it.
-                val homeOn = opened?.let { s -> withContext(Dispatchers.IO) { runCatching { s.core.attentionSettings().home }.getOrDefault(false) } } ?: false
+                // The Home tab is on or off for the whole app (the bar must not change with the account); read before
+                // the screens appear so the app can open on it. An older install settles it from its first account.
+                val prefs = UiPrefs(app)
+                val homeOn = prefs.homeTab ?: (opened?.let { s ->
+                    withContext(Dispatchers.IO) { runCatching { s.core.attentionSettings().home }.getOrNull() }
+                }?.also { prefs.homeTab = it } ?: false)
                 HomeSetting.set(homeOn)
                 adopt(opened, homeOn)
             }

@@ -56,6 +56,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import ovh.kweb.mail.R
+import ovh.kweb.mail.ui.accounts.AccountScopeHeader
 import ovh.kweb.mail.accounts.AccountSession
 import ovh.kweb.mail.ui.list.Groups
 import uniffi.kweb_core.ComposeTemplate
@@ -198,6 +199,7 @@ private fun TemplatesList(onBack: () -> Unit, vm: TemplatesViewModel, title: Int
     ) { padding ->
         val colors = MaterialTheme.colorScheme
         Column(Modifier.padding(padding).fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+            AccountScopeHeader()
             val list = templates.orEmpty()
             Group {
                 list.forEachIndexed { index, template ->

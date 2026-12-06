@@ -45,10 +45,12 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import ovh.kweb.mail.R
+import ovh.kweb.mail.ui.accounts.AccountScopeHeader
 import ovh.kweb.mail.ui.accounts.LocalAccountSession
 import ovh.kweb.mail.ui.assistant.AssistantRules
 import ovh.kweb.mail.ui.assistant.serviceName
 import ovh.kweb.mail.ui.attention.AttentionViewModel
+import ovh.kweb.mail.ui.attention.HomeSetting
 import ovh.kweb.mail.ui.list.Groups
 import ovh.kweb.mail.ui.theme.KwebSwitch
 import uniffi.kweb_core.AiSettings
@@ -83,6 +85,8 @@ fun HomeAttentionScreen(onBack: () -> Unit, onOpenAssistant: () -> Unit, vm: Att
     LaunchedEffect(vm) { vm.notices.collect { snackbar.showSnackbar(it.text) } }
 
     val s = state.settings
+    // One choice for the whole app (the bottom bar must not change with the account).
+    val homeOn by HomeSetting.enabled.collectAsStateWithLifecycle()
     fun change(next: AttentionSettings) = vm.saveSettings(next)
     fun tiles(t: TileSwitches) = s?.let { change(it.copy(tiles = t)) }
 
@@ -104,10 +108,12 @@ fun HomeAttentionScreen(onBack: () -> Unit, onOpenAssistant: () -> Unit, vm: Att
             Group {
                 SwitchSettingsRow(
                     Groups.shape(0, 1), stringResource(R.string.att_settings_home),
-                    stringResource(if (s.home) R.string.att_settings_home_on else R.string.att_settings_home_off), s.home,
-                ) { change(s.copy(home = it)) }
+                    stringResource(if (homeOn) R.string.att_settings_home_on else R.string.att_settings_home_off), homeOn,
+                ) { vm.setHomeTab(it) }
             }
 
+            // The tiles and what the phone looks out for are this account's; the Home tab switch above is the app's.
+            AccountScopeHeader()
             SectionTitle(stringResource(R.string.att_settings_tiles))
             val t = s.tiles
             Group {

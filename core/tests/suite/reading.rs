@@ -902,3 +902,21 @@ fn reading_calls_need_a_signed_in_account() {
     assert!(matches!(core.threads("mb".into(), ListFilter::All, 1, 0), Err(Error::SignInNeeded { .. })));
     assert!(matches!(core.thread_messages("t".into()), Err(Error::SignInNeeded { .. })));
 }
+
+#[test]
+fn chips_alone_search_without_words_and_no_chip_asks_for_nothing() {
+    let rig = Rig::synced(|s| {
+        s.add_attachment(E3, "invoice.pdf", "application/pdf", b"%PDF", None, false);
+    });
+    // No words and no chip (a folder is not a chip): nothing is asked for.
+    assert!(found_ids(&rig.core, "", SearchFilter::default()).is_empty());
+    assert!(found_ids(&rig.core, "  ", SearchFilter::in_mailbox(Some(INBOX_ID))).is_empty());
+    // A chip is a search by itself.
+    assert_eq!(found_ids(&rig.core, "", SearchFilter { has_attachment: true, ..Default::default() }), [E3]);
+    // The same over the cache when the server cannot be reached.
+    rig.server.set_down(true);
+    let r =
+        rig.core.search_with(String::new(), SearchFilter { has_attachment: true, ..Default::default() }, 20).unwrap();
+    assert!(r.from_cache);
+    assert_eq!(r.messages.into_iter().map(|m| m.id).collect::<Vec<_>>(), [E3]);
+}

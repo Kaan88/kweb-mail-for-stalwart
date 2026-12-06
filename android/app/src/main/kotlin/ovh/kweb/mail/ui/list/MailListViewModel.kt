@@ -45,6 +45,8 @@ data class MailListState(
     val mailboxes: List<Mailbox> = emptyList(),
     /** The folder the user picked; null means the Inbox. */
     val selectedId: String? = null,
+    /** The label shown like a folder (its mail from every folder); null: a folder is shown. [current] is then the Inbox, only for the rules that need a folder. */
+    val selectedLabelId: String? = null,
     /** The folder shown: [selectedId] if it exists, else the Inbox. Null before the first sync. */
     val current: Mailbox? = null,
     /** The folders the user keeps showing with the folders below them (kept in the core, per account). */
@@ -84,6 +86,8 @@ data class MailListState(
     val holding: PendingSend? = null,
     /** The conversations chosen for an action (their thread ids, see [SelectionRules]); empty when nothing is being chosen. */
     val selection: Set<String> = emptySet(),
+    /** The rows are single messages (conversation view off, or a label's list), so a row is known by its message id ([SelectionRules.key]). */
+    val byMessage: Boolean = false,
 )
 
 /** What the screen shows once, as a snackbar. */
@@ -107,7 +111,15 @@ sealed interface ListEvent {
     data class Text(val message: UiMessage) : ListEvent
 
     /** [messageIds] were reported as spam ([wasSpam] true) or taken back; undoing does the opposite. */
-    data class UndoSpam(val textRes: Int, val messageIds: List<String>, val wasSpam: Boolean, val fromId: String?, val fromRole: String?) : ListEvent
+    data class UndoSpam(
+        val textRes: Int,
+        val messageIds: List<String>,
+        val wasSpam: Boolean,
+        val fromId: String?,
+        val fromRole: String?,
+        /** In a label's list the mail comes from any folder: the folder each message was reported from (Inbox mail is left out; the core's undo is right for it). */
+        val homes: Map<String, String> = emptyMap(),
+    ) : ListEvent
 
     /** Open the compose screen on this draft (a new one, an answer, or one taken back by Undo). */
     data class OpenDraft(val draftId: String) : ListEvent
@@ -171,6 +183,24 @@ class MailListViewModel(app: Application, private val session: AccountSession) :
         reload()
     }
 
+    private val sharedFlow = MutableStateFlow<Boolean?>(null)
+
+    /** Whether other users share anything with this account: null until the server was asked (then the drawer keeps the entry). */
+    val sharedPresent: StateFlow<Boolean?> get() = sharedFlow
+
+    /** Asks the server whether anything is shared with this account (when the drawer opens, at most once in a while). */
+    fun refreshShared() {
+        val now = System.currentTimeMillis()
+        if (now - sharedAskedAt < SHARED_ASK_EVERY_MILLIS) return
+        sharedAskedAt = now
+        viewModelScope.launch {
+            val any = withContext(Dispatchers.IO) { runCatching { session.core.sharedAccounts().isNotEmpty() }.getOrNull() } ?: return@launch
+            sharedFlow.value = any
+        }
+    }
+
+    private var sharedAskedAt = 0L
+
     /** Counts the held messages (asks the server): called when the drawer opens. A failed read leaves the old number. */
     fun refreshScheduled() {
         scheduledJob?.cancel()
@@ -187,9 +217,17 @@ class MailListViewModel(app: Application, private val session: AccountSession) :
         reload()
     }
 
+    /** Shows the mail that carries [labelId] in this list, as a folder (same top bar, chips, selection and Compose). */
+    fun selectLabel(labelId: String) {
+        labelAsk = true
+        stateFlow.update { it.fresh(selectedId = null, filter = ListFilter.ALL).copy(selectedLabelId = labelId, fromHome = false) }
+        listState.requestScrollToItem(0)
+        reload()
+    }
+
     fun selectFilter(filter: ListFilter) {
         if (stateFlow.value.filter == filter) return
-        stateFlow.update { it.fresh(selectedId = it.selectedId, filter = filter).copy(fromHome = false) }
+        stateFlow.update { it.fresh(selectedId = it.selectedId, filter = filter).copy(selectedLabelId = it.selectedLabelId, fromHome = false) }
         listState.requestScrollToItem(0)
         reload()
     }
@@ -197,6 +235,7 @@ class MailListViewModel(app: Application, private val session: AccountSession) :
     /** Pull to refresh: ask the live connection for a pass, or queue a check when it is not up. */
     fun refresh() {
         if (stateFlow.value.refreshing) return
+        labelAsk = true
         stateFlow.update { it.copy(refreshing = true, olderStopped = false, emptyPages = 0, olderPaused = false) }
         viewModelScope.launch {
             withContext(Dispatchers.IO) { pokeOrCheck() }
@@ -219,6 +258,8 @@ class MailListViewModel(app: Application, private val session: AccountSession) :
             reload()
             return
         }
+        // A label's mail is a list the server gave once: there is no older mail to fetch for it.
+        if (s.selectedLabelId != null) return
         if (s.olderStopped || s.olderPaused) return
         fetchOlder(s)
     }
@@ -249,7 +290,7 @@ class MailListViewModel(app: Application, private val session: AccountSession) :
             }
         }
         val now = stateFlow.value
-        if (!now.sameQuestion(before.copy(limit = now.limit)) || now.current == null) return false
+        if (!now.sameQuestion(before.copy(limit = now.limit)) || now.current == null || now.selectedLabelId != null) return false
         if (!now.loadingOlder && !now.olderStopped && !now.olderPaused) fetchOlder(now)
         // fetchOlder marks the list as loading at once; its end is the end of this wait.
         stateFlow.first { !it.loadingOlder }
@@ -260,7 +301,7 @@ class MailListViewModel(app: Application, private val session: AccountSession) :
     fun loadOlderNow() {
         stateFlow.update { it.copy(emptyPages = 0, olderPaused = false) }
         val s = stateFlow.value
-        if (s.current != null && s.loaded && !s.loadingOlder && !s.olderStopped) fetchOlder(s)
+        if (s.current != null && s.selectedLabelId == null && s.loaded && !s.loadingOlder && !s.olderStopped) fetchOlder(s)
     }
 
     /** The user moved the list: automatic fetching may go on. */
@@ -357,16 +398,16 @@ class MailListViewModel(app: Application, private val session: AccountSession) :
     /** Chooses [threadId], or lets go of it; choosing the first one starts the selection and letting go of the last ends it. */
     fun toggleSelected(threadId: String) {
         stateFlow.update { s ->
-            if (s.rows.none { SelectionRules.key(it) == threadId }) s else s.copy(selection = SelectionRules.toggle(s.selection, threadId))
+            if (s.rows.none { SelectionRules.key(it, s.byMessage) == threadId }) s else s.copy(selection = SelectionRules.toggle(s.selection, threadId))
         }
     }
 
-    fun selectAll() = stateFlow.update { it.copy(selection = SelectionRules.all(it.rows)) }
+    fun selectAll() = stateFlow.update { it.copy(selection = SelectionRules.all(it.rows, it.byMessage)) }
 
     fun clearSelection() = stateFlow.update { if (it.selection.isEmpty()) it else it.copy(selection = emptySet()) }
 
     /** The chosen rows in the list's order, as they are now. */
-    private fun chosen(): List<ThreadRow> = stateFlow.value.let { SelectionRules.rowsOf(it.rows, it.selection) }
+    private fun chosen(): List<ThreadRow> = stateFlow.value.let { SelectionRules.rowsOf(it.rows, it.selection, it.byMessage) }
 
     /** Archives the chosen conversations, with one Undo for all. The selection ends. */
     fun archiveSelected() {
@@ -421,9 +462,10 @@ class MailListViewModel(app: Application, private val session: AccountSession) :
         val ids = SelectionRules.messageIds(rows)
         val from = stateFlow.value.current
         val isSpam = !SpamRules.isNotSpamEntry(from?.role)
+        val homes = spamHomes(rows)
         reportSpam(ids, isSpam) {
             eventChannel.send(
-                ListEvent.UndoSpam(if (isSpam) R.string.spam_reported else R.string.spam_cleared, ids, isSpam, from?.id, from?.role),
+                ListEvent.UndoSpam(if (isSpam) R.string.spam_reported else R.string.spam_cleared, ids, isSpam, from?.id, from?.role, homes),
             )
         }
     }
@@ -451,17 +493,34 @@ class MailListViewModel(app: Application, private val session: AccountSession) :
     fun spam(row: ThreadRow) {
         val from = stateFlow.value.current
         val isSpam = !SpamRules.isNotSpamEntry(from?.role)
+        val homes = spamHomes(listOf(row))
         reportSpam(row.messageIds, isSpam) {
             eventChannel.send(
-                ListEvent.UndoSpam(if (isSpam) R.string.spam_reported else R.string.spam_cleared, row.messageIds, isSpam, from?.id, from?.role),
+                ListEvent.UndoSpam(if (isSpam) R.string.spam_reported else R.string.spam_cleared, row.messageIds, isSpam, from?.id, from?.role, homes),
             )
         }
     }
 
     /** Puts the mail back where the report was made from (see [SpamRules.undoGoesTo]). */
     fun undoSpam(event: ListEvent.UndoSpam) {
+        if (event.homes.isNotEmpty()) {
+            // A label's mail: each message goes back to the folder it was reported from (Inbox mail by the core's own undo).
+            val rest = event.messageIds.filter { it !in event.homes }
+            val moves = event.messageIds.filter { it in event.homes }.groupBy { event.homes.getValue(it) }.flatMap { (folder, ids) -> MailActions.move(ids, folder) }
+            if (moves.isNotEmpty()) submit(moves)
+            if (rest.isNotEmpty()) reportSpam(rest, !event.wasSpam)
+            return
+        }
         val to = SpamRules.undoGoesTo(event.wasSpam, event.fromId, event.fromRole)
         if (to == null) reportSpam(event.messageIds, !event.wasSpam) else submit(MailActions.move(event.messageIds, to))
+    }
+
+    /** In a label's list: the folder each reported message is in, except Inbox mail (see [ListEvent.UndoSpam.homes]); empty in a folder's list. */
+    private fun spamHomes(rows: List<ThreadRow>): Map<String, String> {
+        val s = stateFlow.value
+        if (s.selectedLabelId == null) return emptyMap()
+        val inbox = s.mailboxes.firstOrNull { it.role == "inbox" }?.id
+        return rows.flatMap { row -> row.messageIds.mapNotNull { id -> row.newest.mailboxIds.firstOrNull()?.takeIf { it != inbox }?.let { id to it } } }.toMap()
     }
 
     private fun reportSpam(ids: List<String>, isSpam: Boolean, onDone: suspend () -> Unit = {}) {
@@ -604,7 +663,10 @@ class MailListViewModel(app: Application, private val session: AccountSession) :
         val s = stateFlow.value
         val from = s.current ?: return
         // In a combined list a conversation may be in a subfolder: Undo puts it back there, not into the folder the list is for.
-        val homes = if (SubfolderRules.isCombined(s.scope)) {
+        val homes = if (s.selectedLabelId != null) {
+            // A label's mail is in any folder: Undo puts each message back where it was.
+            rows.flatMap { row -> row.messageIds.map { it to (row.newest.mailboxIds.firstOrNull() ?: from.id) } }.toMap()
+        } else if (SubfolderRules.isCombined(s.scope)) {
             rows.flatMap { row -> row.messageIds.map { it to SubfolderRules.openFrom(row, from.id, s.mailboxes, s.scope) } }.toMap()
         } else {
             emptyMap()
@@ -691,7 +753,7 @@ class MailListViewModel(app: Application, private val session: AccountSession) :
     private class OutboxRead(val failedDraftId: String?, val waiting: Int, val holding: PendingSend?, val pendingIds: Set<String>)
 
     private fun MailListState.sameQuestion(asked: MailListState) =
-        selectedId == asked.selectedId && filter == asked.filter && limit == asked.limit &&
+        selectedId == asked.selectedId && selectedLabelId == asked.selectedLabelId && filter == asked.filter && limit == asked.limit &&
             generation == asked.generation
 
     /** The state with what was read from the cache; unchanged when [read] is null. */
@@ -703,7 +765,8 @@ class MailListViewModel(app: Application, private val session: AccountSession) :
         subfolderIds = read.subfolderIds,
         rows = read.rows,
         // What was chosen and is not in the list any more (synced away, acted on elsewhere) is dropped.
-        selection = SelectionRules.prune(selection, read.rows.map { SelectionRules.key(it) }),
+        selection = SelectionRules.prune(selection, read.rows.map { SelectionRules.key(it, read.byMessage) }),
+        byMessage = read.byMessage,
         loaded = true,
         synced = read.mailboxes.isNotEmpty(),
     )
@@ -715,6 +778,7 @@ class MailListViewModel(app: Application, private val session: AccountSession) :
         val scope: List<String>,
         val subfolderIds: Set<String>,
         val rows: List<ThreadRow>,
+        val byMessage: Boolean,
     )
 
     private fun read(asked: MailListState): Read {
@@ -724,12 +788,14 @@ class MailListViewModel(app: Application, private val session: AccountSession) :
         // The choice is the core's, so it holds every time the folder opens. A folder that lost its subfolders meanwhile is just itself.
         val subfolderIds = core.foldersWithSubfolders().toSet()
         val scope = current?.let { SubfolderRules.scope(mailboxes, it.id, it.id in subfolderIds) }.orEmpty()
-        SelectionRules.byMessage = !ovh.kweb.mail.ui.UiPrefs(getApplication()).conversationView
+        // A label's rows are single messages (two of one thread are two rows), as with conversation view off.
+        val byMessage = !ovh.kweb.mail.ui.UiPrefs(getApplication()).conversationView || asked.selectedLabelId != null
         val rows = current?.let {
-            if (SelectionRules.byMessage) return@let messageRows(core, scope.ifEmpty { listOf(it.id) }, asked)
+            if (asked.selectedLabelId != null) return@let labelRows(core, asked.selectedLabelId, mailboxes, asked)
+            if (byMessage) return@let messageRows(core, scope.ifEmpty { listOf(it.id) }, asked)
             if (scope.size > 1) core.threadsIn(scope, asked.filter, asked.limit.toUInt(), 0u) else core.threads(it.id, asked.filter, asked.limit.toUInt(), 0u)
         }.orEmpty()
-        return Read(core.account()?.username.orEmpty(), mailboxes, current, scope, subfolderIds, rows)
+        return Read(core.account()?.username.orEmpty(), mailboxes, current, scope, subfolderIds, rows, byMessage)
     }
 
     /**
@@ -750,20 +816,48 @@ class MailListViewModel(app: Application, private val session: AccountSession) :
             }
             .sortedByDescending { it.receivedAt }
             .take(asked.limit)
-            .map { m ->
-                ThreadRow(
-                    newest = m,
-                    messageIds = listOf(m.id),
-                    unreadCount = if (m.isUnread) 1u else 0u,
-                    isFlagged = m.isFlagged,
-                    hasAttachment = m.hasAttachment,
-                    senders = listOf(m.fromName.ifBlank { m.fromEmail }),
-                )
-            }
+            .map(::singleRow)
+    }
+
+    private fun singleRow(m: uniffi.kweb_core.MessageHeader) = ThreadRow(
+        newest = m,
+        messageIds = listOf(m.id),
+        unreadCount = if (m.isUnread) 1u else 0u,
+        isFlagged = m.isFlagged,
+        hasAttachment = m.hasAttachment,
+        senders = listOf(m.fromName.ifBlank { m.fromEmail }),
+    )
+
+    /** The next read of a label asks the server (a pull to refresh, or the label was just chosen); the others read the cache. */
+    @Volatile private var labelAsk = false
+    private var labelShown: Pair<String, List<String>>? = null
+
+    /**
+     * The mail of a label, one row per message, newest first: the server's list when [labelAsk], else the messages last shown
+     * read again from the cache (so mail that lost the label, or left for Trash or Spam, drops out). A failed ask keeps the old list.
+     */
+    private fun labelRows(core: uniffi.kweb_core.Core, labelId: String, mailboxes: List<Mailbox>, asked: MailListState): List<ThreadRow> {
+        val extras = ovh.kweb.mail.ui.mailextras.CoreMailExtrasBackend { core }
+        var ids = labelShown?.takeIf { it.first == labelId }?.second
+        if (ids == null || labelAsk) {
+            labelAsk = false
+            val fresh = runCatching { extras.labelMessages(labelId, LABEL_WINDOW) }.getOrNull()
+            if (fresh != null) ids = fresh.messages.map { it.id }
+        }
+        ids = ids.orEmpty()
+        labelShown = labelId to ids
+        val messages = ids.mapNotNull { core.message(it) }
+        val carrying = ovh.kweb.mail.ui.mailextras.LabelRules.stillCarrying(
+            messages.map { it.id },
+            ovh.kweb.mail.ui.mailextras.LabelRules.index(messages.map { it.id }, extras.messageLabels(messages.map { it.id })),
+            labelId,
+        ).toSet()
+        return LabelListRules.rows(messages.filter { it.id in carrying }, mailboxes, asked.filter).take(asked.limit).map(::singleRow)
     }
 
     private fun MailListState.fresh(selectedId: String?, filter: ListFilter) = copy(
         selectedId = selectedId,
+        selectedLabelId = null,
         scope = emptyList(),
         filter = filter,
         rows = emptyList(),
@@ -780,6 +874,8 @@ class MailListViewModel(app: Application, private val session: AccountSession) :
     companion object {
         const val PAGE = 50
         private const val MESSAGE_FILTER_WINDOW = 2000
+        private const val LABEL_WINDOW = 200u
+        private const val SHARED_ASK_EVERY_MILLIS = 10 * 60 * 1000L
         const val MAX_EMPTY_PAGES = 2
         private const val REFRESH_INDICATOR_MILLIS = 1_200L
     }
