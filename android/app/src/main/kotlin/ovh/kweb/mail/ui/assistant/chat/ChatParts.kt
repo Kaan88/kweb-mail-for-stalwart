@@ -15,7 +15,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.text.selection.SelectionContainer
+import ovh.kweb.mail.ui.assistant.markdown.MarkdownText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -31,6 +31,11 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import ovh.kweb.mail.ui.assistant.rememberCopy
+import ovh.kweb.mail.ui.assistant.markdown.Markdown
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
@@ -95,8 +100,14 @@ internal fun TheirsText(item: ChatItem.Theirs) {
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         if (item.text.isNotEmpty()) {
-            SelectionContainer {
-                Text(item.text, color = colors.onSurface, style = MaterialTheme.typography.bodyLarge)
+            MarkdownText(item.text, color = colors.onSurface)
+            // Copy gives the words without the marks, once the answer is complete; they are made off the main thread.
+            if (!item.streaming) {
+                val plain by produceState("", item.text) { value = withContext(Dispatchers.Default) { Markdown.plain(item.text) } }
+                val copy = rememberCopy(plain)
+                TextButton(onClick = copy.action, enabled = plain.isNotEmpty()) {
+                    Text(stringResource(if (copy.done) R.string.assistant_copied else R.string.assistant_copy))
+                }
             }
         }
         if (item.stopped) {

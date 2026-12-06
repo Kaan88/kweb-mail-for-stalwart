@@ -17,6 +17,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
+import ovh.kweb.mail.ui.assistant.markdown.Markdown
+import ovh.kweb.mail.ui.assistant.markdown.MarkdownText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -130,7 +132,8 @@ private fun Body(session: AssistSession, vm: AssistantViewModel, onReplace: ((St
     val done = phase == AssistPhase.Done
     val ideas = remember(session.ideas) { InsightRules.ideaRows(session.ideas) }
     if (session.text.isNotEmpty() && InsightRules.showsAnswer(session.kind, done, ideas.size)) {
-        AnswerText(session.text, streaming = phase == AssistPhase.Running)
+        // A draft or a rewrite goes into a mail as it is, so it is shown as it is; the other answers show their Markdown.
+        AnswerText(session.text, streaming = phase == AssistPhase.Running, markdown = session.kind != Kind.DRAFT && session.kind != Kind.REWRITE)
     }
     if (done && session.kind == Kind.IDEAS && ideas.isNotEmpty()) {
         val state by vm.state.collectAsStateWithLifecycle()
@@ -221,7 +224,8 @@ private fun PresetChips(chosen: Set<ReplyPresetRules.Choice>, locale: java.util.
 /** Under an answer that is only read: Close, and Copy as the main action. */
 @Composable
 private fun CopyOrClose(text: String, vm: AssistantViewModel) {
-    val copy = rememberCopy(text)
+    // Copy gives the words without the marks.
+    val copy = rememberCopy(remember(text) { Markdown.plain(text) })
     Buttons(
         secondary = stringResource(R.string.assistant_close) to vm::close,
         main = stringResource(if (copy.done) R.string.assistant_copied else R.string.assistant_copy) to copy.action,
@@ -300,14 +304,19 @@ private fun InsightRow(shape: Shape, title: String, detail: String?, enabled: Bo
 
 /** The answer, selectable, in a box that scrolls and follows the text while it streams. */
 @Composable
-private fun AnswerText(text: String, streaming: Boolean) {
+private fun AnswerText(text: String, streaming: Boolean, markdown: Boolean) {
     val scroll = rememberScrollState()
-    LaunchedEffect(text, streaming) {
+    // The box grows after the text is laid out: follow the end whenever it grows while the answer arrives.
+    LaunchedEffect(scroll.maxValue, streaming) {
         if (streaming) scroll.scrollTo(scroll.maxValue)
     }
     Column(Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(scroll)) {
-        SelectionContainer {
-            Text(text, style = MaterialTheme.typography.bodyLarge)
+        if (markdown) {
+            MarkdownText(text)
+        } else {
+            SelectionContainer {
+                Text(text, style = MaterialTheme.typography.bodyLarge)
+            }
         }
     }
 }
@@ -339,11 +348,11 @@ private fun Buttons(
     }
 }
 
-private class CopyState(val done: Boolean, val action: () -> Unit)
+internal class CopyState(val done: Boolean, val action: () -> Unit)
 
 /** Puts [text] on the clipboard; [CopyState.done] turns true afterwards so the button can say so. */
 @Composable
-private fun rememberCopy(text: String): CopyState {
+internal fun rememberCopy(text: String): CopyState {
     val clipboard = LocalClipboard.current
     val scope = rememberCoroutineScope()
     var done by remember(text) { mutableStateOf(false) }
