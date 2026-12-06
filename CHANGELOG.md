@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.3.5
+
+- Signed and encrypted mail: S/MIME certificates are checked up to the phone's authorities, a revocation check runs on your tap, and OpenPGP security keys work over NFC and USB.
+- Calendar and Tasks: long-press to choose several entries, then mark done or not done, move the date or delete with Undo; deleting a meeting you organise sends cancellations.
+- The event editor tells the guests of a changed meeting, after asking and naming them.
+- Assistant: a context size per service (Small, Normal, Large), long mails read in parts, free time and event and task search. From the chat it can mark tasks done, change due dates and delete tasks; change or delete events, also one occurrence, with updates to guests; answer invitations, report spam, block a sender, unsubscribe and move mail to Trash; make drafts and contacts. Each is a card you tap, with Undo.
+
 ## 0.3.4
 
 - Second navigation review: TalkBack names on the main buttons, a Starred tile that counts right, Home tiles that open the right thing with Back returning to Home, Discard draft in compose, a search that opens the keyboard once, and your place kept in a conversation after the assistant.

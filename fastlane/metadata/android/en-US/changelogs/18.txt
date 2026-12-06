@@ -1,0 +1,3 @@
+- Signed and encrypted mail: certificate chains, revocation check on a tap, OpenPGP security keys over NFC and USB.
+- Calendar and Tasks: choose several entries to mark done, move or delete with Undo; the editor tells guests of a changed meeting.
+- Assistant: bigger context, long mails in parts, free time; tasks, events, invitations, spam, block, unsubscribe, Trash, drafts and contacts from the chat, each a card you tap, with Undo.
