@@ -7,9 +7,41 @@ Simple to use, with everything there when you need it.</p>
 
 <p align="center"><a href="https://github.com/Kaan88/kweb-mail-for-stalwart/releases/latest"><b>Download the latest release</b></a></p>
 
+<p align="center">
+<img src="fastlane/metadata/android/en-US/images/phoneScreenshots/1.png" width="200" alt="Mail list">
+<img src="fastlane/metadata/android/en-US/images/phoneScreenshots/2.png" width="200" alt="A conversation">
+<img src="fastlane/metadata/android/en-US/images/phoneScreenshots/3.png" width="200" alt="Folders and labels">
+<img src="fastlane/metadata/android/en-US/images/phoneScreenshots/4.png" width="200" alt="Search with highlights">
+<img src="fastlane/metadata/android/en-US/images/phoneScreenshots/5.png" width="200" alt="Writing a mail">
+</p>
+<p align="center">
+<img src="fastlane/metadata/android/en-US/images/phoneScreenshots/6.png" width="200" alt="Calendar agenda">
+<img src="fastlane/metadata/android/en-US/images/phoneScreenshots/7.png" width="200" alt="Home">
+<img src="fastlane/metadata/android/en-US/images/phoneScreenshots/8.png" width="200" alt="Files">
+<img src="fastlane/metadata/android/en-US/images/phoneScreenshots/9.png" width="200" alt="Assistant chat">
+<img src="fastlane/metadata/android/en-US/images/phoneScreenshots/10.png" width="200" alt="Settings">
+</p>
+<p align="center">
+<img src="fastlane/metadata/android/en-US/images/phoneScreenshots/11.png" width="200" alt="Server administration">
+<img src="fastlane/metadata/android/en-US/images/phoneScreenshots/12.png" width="200" alt="Mail list, dark">
+<img src="fastlane/metadata/android/en-US/images/phoneScreenshots/13.png" width="200" alt="Home, dark">
+<img src="fastlane/metadata/android/en-US/images/phoneScreenshots/14.png" width="200" alt="Calendar, dark">
+</p>
+
+<p align="center"><sub>Screenshots use made-up test data on a local server.</sub></p>
+
 ---
 
-Made for Stalwart 1.1 and later. It speaks JMAP only: no IMAP, POP3 or SMTP. Other JMAP servers are not tested and may not work. Android 10 or later.
+Made for Stalwart 1.1 and later. It speaks JMAP only: no IMAP, POP3 or SMTP. Android 10 or later.
+
+## Why a Stalwart-first client
+
+Stalwart is built around JMAP, and this app speaks nothing else. That is what sets it apart from a general mail app:
+
+- **One connection, one sign-in.** Mail, calendar, contacts, files, filters and the away message all come over the same JMAP connection and the same sign-in, with no extra accounts to set up for each part.
+- **Notifications that follow the server.** A new mail shows within seconds, and the notification is gone within seconds when you read, archive or delete the mail anywhere else.
+- **Stalwart's own features, in the app.** Files (JMAP FileNode); sharing of mail folders, calendars and address books; mail filters as Sieve, in the same format as Bulwark webmail; masked addresses; account security (password, two-step codes, app passwords, API keys, passkeys); server administration with an API key (accounts, mail queue, logs and more); and the Enterprise areas on a licensed server.
+- **Google push straight from the server.** An option per account, with no relay and no Firebase of ours in between.
 
 ## What it does
 
@@ -37,11 +69,12 @@ Made for Stalwart 1.1 and later. It speaks JMAP only: no IMAP, POP3 or SMTP. Oth
 
 **An assistant, if you want one**
 - Bring your own AI service: any that speaks the OpenAI protocol (OpenAI, OpenRouter, Gemini, Mistral, DeepSeek, Groq, or a model on your own machine), several side by side. Off by default.
-- Summaries, reply ideas, to-dos and dates, a chat that can look things up in your mail, and Catch me up.
+- Summaries, reply ideas, to-dos and dates, a chat that can look things up in your mail, and Summarize mail with AI.
 - Nothing is sent without your agreement to that service and model, and no change is made without your tap unless you switch that on for one chat.
 
 **Also**
-- Several accounts, themes and colours, server administration with an API key, Enterprise features on a licensed server.
+- Several accounts, themes and colours.
+- Server administration, if you are the administrator and bring an API key: accounts, mail queue, logs, blocked addresses and more. Masked addresses and account security for every user. Enterprise features on a licensed server.
 - Updates: a weekly check against this page, a download on Wi-Fi, and Android's own prompt to install. You see what changed first.
 
 ## Privacy
