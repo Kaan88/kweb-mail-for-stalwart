@@ -8,6 +8,12 @@
     <string name="cal_today">Today</string>
     <string name="cal_add">New event</string>
     <string name="cal_new_entry">New entry</string>
+    <string name="cal_jump_open">Choose a date</string>
+    <string name="cal_jump_previous">Previous month</string>
+    <string name="cal_jump_next">Next month</string>
+    <string name="cal_jump_close">Close</string>
+    <string name="cal_day_has_entries">has entries</string>
+    <string name="cal_day_selected">selected</string>
     <string name="cal_previous_week">Previous week</string>
     <string name="cal_next_week">Next week</string>
     <string name="cal_offline">Offline: showing what this phone has</string>

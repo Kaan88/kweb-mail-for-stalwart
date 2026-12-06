@@ -224,6 +224,22 @@ class CalendarViewModel(app: Application, private val session: AccountSession) :
         select(today)
     }
 
+    /** The days of [month] that have entries, asked of the core (the agenda holds only a few weeks); null when it cannot say. */
+    suspend fun datesWithEntries(month: java.time.YearMonth): Set<LocalDate>? {
+        val zone = stateFlow.value.zone
+        val window = JumpRules.monthWindow(month)
+        return try {
+            val (from, to) = AgendaWindow.seconds(window, zone)
+            val agenda = withContext(Dispatchers.IO) { session.core.agenda(from, to, zone.id) }
+            // Offline the answer is only what the phone has: say nothing, the dots the agenda holds stay.
+            if (agenda.fromCache) null else JumpRules.datesWithEntries(agenda.entries, zone, window.from, window.to)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            null
+        }
+    }
+
     fun moveWeek(weeks: Int) = select(WeekRules.shift(stateFlow.value.selected, weeks))
 
     /** Ticks a task off or on. The box changes at once; when the server refuses it changes back. */

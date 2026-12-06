@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -54,6 +55,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -158,6 +160,27 @@ fun CalendarScreen(
             onService = onService,
         )
     }
+    var jumpOpen by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(tasksMode) { if (tasksMode) jumpOpen = false }
+    val datesWithEntries = remember(state.rows) { JumpRules.datesOfRows(state.rows) }
+    if (jumpOpen && !tasksMode) {
+        JumpDialog(
+            selected = state.selected,
+            today = state.today,
+            locale = locale,
+            known = datesWithEntries,
+            load = vm::datesWithEntries,
+            onToday = {
+                jumpOpen = false
+                vm.goToToday()
+            },
+            onPick = {
+                jumpOpen = false
+                vm.select(it)
+            },
+            onDismiss = { jumpOpen = false },
+        )
+    }
     val sparkle: ovh.kweb.mail.ui.attention.SparkleRunViewModel = viewModel()
     ovh.kweb.mail.ui.attention.SparkleEvents(sparkle, attention, snackbar, onOpenDraft = attentionNav.openCompose)
     LaunchedEffect(vm) {
@@ -179,6 +202,7 @@ fun CalendarScreen(
                     title = if (tasksMode) stringResource(R.string.cal_tasks_title) else WeekRules.title(state.selected, locale),
                     todaySelected = state.selected == state.today,
                     onToday = vm::goToToday,
+                    onTitle = { jumpOpen = true },
                     showToday = !tasksMode,
                     sparks = findings.size,
                     onSpark = {
@@ -192,6 +216,7 @@ fun CalendarScreen(
                         selected = state.selected,
                         today = state.today,
                         locale = locale,
+                        withEntries = datesWithEntries,
                         onSelect = vm::select,
                         onWeek = vm::moveWeek,
                     )
@@ -319,18 +344,28 @@ private fun androidx.compose.foundation.lazy.LazyItemScope.Centered(content: @Co
 }
 
 @Composable
-private fun TitleRow(title: String, todaySelected: Boolean, onToday: () -> Unit, showToday: Boolean, sparks: Int, onSpark: () -> Unit) {
+private fun TitleRow(title: String, todaySelected: Boolean, onToday: () -> Unit, onTitle: () -> Unit, showToday: Boolean, sparks: Int, onSpark: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().padding(start = 24.dp, end = 4.dp, top = 8.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(
-            title,
-            modifier = Modifier.weight(1f).semantics { heading() },
-            style = if (sparks > 0) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall,
-            maxLines = 1,
-            overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-        )
+        Row(
+            Modifier
+                .weight(1f)
+                .then(if (showToday) Modifier.clip(RoundedCornerShape(12.dp)).clickable(role = Role.Button, onClickLabel = stringResource(R.string.cal_jump_open), onClick = onTitle) else Modifier),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                title,
+                modifier = Modifier.weight(1f, fill = false).semantics { heading() },
+                style = if (sparks > 0) MaterialTheme.typography.titleLarge else MaterialTheme.typography.headlineSmall,
+                maxLines = 1,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+            )
+            if (showToday) {
+                Icon(Icons.Filled.ArrowDropDown, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
         SparkleButton(sparks, onSpark, modifier = Modifier.padding(end = 10.dp))
         if (showToday) {
             FilterChip(
@@ -357,7 +392,7 @@ private fun ModeChips(mode: CalendarMode, onMode: (CalendarMode) -> Unit) {
 
 /** The seven days of the selected week. A swipe or the arrows change the week; today is the filled circle when it is selected, a ring otherwise. */
 @Composable
-private fun WeekStrip(selected: LocalDate, today: LocalDate, locale: Locale, onSelect: (LocalDate) -> Unit, onWeek: (Int) -> Unit) {
+private fun WeekStrip(selected: LocalDate, today: LocalDate, locale: Locale, withEntries: Set<LocalDate>, onSelect: (LocalDate) -> Unit, onWeek: (Int) -> Unit) {
     val first = remember(locale) { WeekRules.firstDayOfWeek(locale) }
     val days = WeekRules.days(selected, first)
     val threshold = with(LocalDensity.current) { 48.dp.toPx() }
@@ -380,17 +415,20 @@ private fun WeekStrip(selected: LocalDate, today: LocalDate, locale: Locale, onS
             },
     ) {
         for (day in days) {
-            DayCell(day, isSelected = day == selected, isToday = day == today, locale = locale, onClick = { onSelect(day) }, modifier = Modifier.weight(1f))
+            DayCell(day, isSelected = day == selected, isToday = day == today, hasEntries = day in withEntries, locale = locale, onClick = { onSelect(day) }, modifier = Modifier.weight(1f))
         }
     }
 }
 
 @Composable
-private fun DayCell(day: LocalDate, isSelected: Boolean, isToday: Boolean, locale: Locale, onClick: () -> Unit, modifier: Modifier) {
+private fun DayCell(day: LocalDate, isSelected: Boolean, isToday: Boolean, hasEntries: Boolean, locale: Locale, onClick: () -> Unit, modifier: Modifier) {
     val colors = MaterialTheme.colorScheme
-    val description = remember(day, locale) { "${WeekRules.fullName(day.dayOfWeek, locale)} ${day.dayOfMonth}" }
+    val description = dayDescription(day, isSelected, isToday, hasEntries, locale)
     Column(
-        modifier.clickable(role = Role.Button, onClick = onClick).semantics(mergeDescendants = true) { contentDescription = description },
+        modifier.clickable(role = Role.Button, onClick = onClick).semantics(mergeDescendants = true) {
+            contentDescription = description
+            selected = isSelected
+        },
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
@@ -410,7 +448,27 @@ private fun DayCell(day: LocalDate, isSelected: Boolean, isToday: Boolean, local
                 style = MaterialTheme.typography.bodyMedium,
             )
         }
+        EntryDot(hasEntries)
     }
+}
+
+/** What a screen reader says for a day: the full date with its year, then "today", "selected" and "has entries" where they apply. */
+@Composable
+internal fun dayDescription(day: LocalDate, isSelected: Boolean, isToday: Boolean, hasEntries: Boolean, locale: Locale): String {
+    val date = remember(day, locale) { JumpRules.fullDate(day, locale) }
+    val parts = listOfNotNull(
+        date,
+        if (isToday) stringResource(R.string.cal_today) else null,
+        if (isSelected) stringResource(R.string.cal_day_selected) else null,
+        if (hasEntries) stringResource(R.string.cal_day_has_entries) else null,
+    )
+    return parts.joinToString(", ")
+}
+
+/** The small dot under a day that has entries; the space stays when it has none, so the strip does not jump. */
+@Composable
+internal fun EntryDot(visible: Boolean) {
+    Box(Modifier.size(5.dp).then(if (visible) Modifier.clip(CircleShape).background(MaterialTheme.colorScheme.primary) else Modifier))
 }
 
 @Composable
