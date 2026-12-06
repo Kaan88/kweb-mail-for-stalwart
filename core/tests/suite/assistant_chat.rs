@@ -1242,3 +1242,53 @@ fn the_away_message_a_label_and_a_folder_are_made_on_approval_and_taken_back() {
     rig.core.ai_undo(folder).unwrap();
     assert!(!rig.server.mailbox_list().iter().any(|m| m.1 == "Taxes"));
 }
+
+/// Filters that run, made through the chat: the name of their script.
+fn running_filters(rig: &Rig) -> String {
+    let turn = one_tool(rig, "add_filter", filter_args(json!([{ "type": "mark_read" }])));
+    rig.core.ai_apply(turn.proposals[0].id.clone()).unwrap();
+    let name = rig.core.filters_state().unwrap().script_name;
+    assert_eq!(rig.server.sieve_active(), Some(name.clone()));
+    name
+}
+
+#[test]
+fn the_away_message_from_the_chat_keeps_the_filters_running_and_its_undo_too() {
+    let rig = ready();
+    rig.sync();
+    let script = running_filters(&rig);
+    let turn = one_tool(&rig, "set_away_message", json!({ "text": "Back on Monday." }));
+    assert_eq!(turn.proposals[0].risk, AiRisk::Confirm, "its text is mailed to everyone who writes");
+    let away = turn.proposals[0].id.clone();
+    rig.core.ai_apply(away.clone()).unwrap();
+    // As on Stalwart: the filters run again and the away message runs through their include
+    // (the server then reports it off).
+    assert_eq!(rig.server.vacation()["textBody"], "Back on Monday.");
+    assert_eq!(rig.server.sieve_active(), Some(script.clone()), "the filters run beside the away message");
+    assert!(rig.core.filters_state().unwrap().vacation_included);
+    rig.core.ai_undo(away).unwrap();
+    assert_ne!(rig.server.vacation()["isEnabled"], true);
+    assert_eq!(rig.server.sieve_active(), Some(script));
+}
+
+#[test]
+fn the_away_message_is_refused_where_the_filters_could_not_run_beside_it() {
+    let rig = ready();
+    rig.sync();
+    running_filters(&rig);
+    rig.server.set_sieve_extensions(&["body", "fileinto", "imap4flags", "vacation"]);
+    let turn = one_tool(&rig, "set_away_message", json!({ "text": "Back on Monday." }));
+    let said = refused(rig.core.ai_apply(turn.proposals[0].id.clone()));
+    assert_eq!(said, kweb_core::filters::bulwark::store::AWAY_STOPS_FILTERS);
+    assert_ne!(rig.server.vacation()["isEnabled"], true, "nothing was written");
+}
+
+#[test]
+fn an_old_filter_script_without_a_new_one_stops_the_chat() {
+    let rig = ready();
+    rig.server.put_sieve_script("kweb-filters", "require \"fileinto\";\n# by hand\nkeep;\n", true);
+    let turn = one_tool(&rig, "add_filter", filter_args(json!([{ "type": "star" }])));
+    assert!(turn.proposals.is_empty());
+    assert!(result_of(&rig, "c1").contains("old filters"), "{}", result_of(&rig, "c1"));
+    assert_eq!(rig.server.sieve_active().as_deref(), Some("kweb-filters"));
+}

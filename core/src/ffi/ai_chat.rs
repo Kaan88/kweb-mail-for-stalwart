@@ -258,14 +258,24 @@ impl Writer for CoreWriter<'_> {
         Ok(Some(FiltersDone { before, after }))
     }
 
-    fn set_away(&self, away: &AwayMessage) -> Result<()> {
+    fn set_away(&self, away: &AwayMessage, strict: bool) -> Result<()> {
         self.check()?;
-        self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move { conn.set_away_message(away).await })
+        let result = self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move {
+            filter_store::away_keeping_filters(&conn, away, strict).await
+        });
+        // The filter screen reads again before its next write.
+        self.core.lock().filters_state = None;
+        result.map(|_| ())
     }
 
-    fn create_label(&self, name: &str) -> Result<String> {
+    fn away(&self) -> Result<AwayMessage> {
         self.check()?;
-        Ok(self.core.create_label(name.to_string())?.id)
+        self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move { conn.away_message().await })
+    }
+
+    fn create_label(&self, name: &str, id: &str) -> Result<String> {
+        self.check()?;
+        Ok(self.core.create_label_with_id(name, id)?.id)
     }
 
     fn remove_new_label(&self, id: &str) -> Result<()> {

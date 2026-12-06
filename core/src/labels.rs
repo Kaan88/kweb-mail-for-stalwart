@@ -27,7 +27,7 @@ pub const NAME_MAX_CHARS: usize = 60;
 const KEYWORD_MAX_BYTES: usize = 128;
 const PREFIX: &str = "kweb-";
 /// The keyword prefix of a label written by Bulwark (and by a filter rule's label action).
-const FOREIGN_PREFIX: &str = "$label:";
+pub const FOREIGN_PREFIX: &str = "$label:";
 /// The most bytes of a name that is hex-encoded: two hex digits each, behind the prefix.
 const ENCODED_NAME_MAX_BYTES: usize = (KEYWORD_MAX_BYTES - PREFIX.len()) / 2;
 

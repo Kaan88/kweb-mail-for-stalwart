@@ -244,7 +244,7 @@ private fun OpenCard(card: ChatItem.Card, words: ChatWords, onApprove: () -> Uni
             FilledTonalButton(onClick = onDecline, enabled = !applying, shape = CircleShape, modifier = Modifier.weight(1f).height(52.dp)) {
                 Text(stringResource(R.string.chat_decline), style = MaterialTheme.typography.labelLarge)
             }
-            Button(onClick = onApprove, enabled = !applying, shape = CircleShape, modifier = Modifier.weight(1f).height(52.dp)) {
+            Button(onClick = onApprove, enabled = !applying && ChatRules.canApprove(change), shape = CircleShape, modifier = Modifier.weight(1f).height(52.dp)) {
                 Text(stringResource(R.string.chat_approve), style = MaterialTheme.typography.labelLarge)
             }
         }
@@ -315,7 +315,8 @@ private fun DetailFields(change: AiChange, words: ChatWords) {
     val locale = rememberLocale()
     val lines = remember(change, locale, words) { ChatRules.detailLines(change, words, locale, ZoneId.systemDefault()) }
     if (lines.isEmpty()) return
-    Column(Modifier.fillMaxWidth().heightIn(max = 360.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    // Never a small scroll box: the whole text is read before it is approved (the chat's list scrolls).
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         lines.forEach { line ->
             Column {
                 Text(
@@ -327,6 +328,7 @@ private fun DetailFields(change: AiChange, words: ChatWords) {
                             ChatRules.DetailField.CONDITION -> R.string.chat_detail_condition
                             ChatRules.DetailField.ACTION -> R.string.chat_detail_action
                             ChatRules.DetailField.STOP -> R.string.chat_detail_stop
+                            ChatRules.DetailField.SPAM -> R.string.chat_detail_spam
                             ChatRules.DetailField.PERIOD -> R.string.chat_detail_period
                             ChatRules.DetailField.BEFORE -> R.string.chat_detail_before
                             ChatRules.DetailField.SUBJECT -> R.string.chat_detail_subject

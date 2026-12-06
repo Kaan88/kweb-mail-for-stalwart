@@ -53,6 +53,12 @@ interface ChatWords {
 
     /** Where a new folder goes when it has no parent. */
     fun topLevel(): String
+
+    /** The warning of an away message card: its text goes to everyone who writes. */
+    fun awayWarning(): String
+
+    /** The warning of a rule that matches all mail or stops the rules after it. */
+    fun ruleWarning(): String
 }
 
 /** The chat's wording from the string resources. */
@@ -142,4 +148,8 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
     override fun awayEnd(): String = resources.getString(R.string.chat_away_no_end)
 
     override fun topLevel(): String = resources.getString(R.string.chat_folder_top_level)
+
+    override fun awayWarning(): String = resources.getString(R.string.chat_away_warning)
+
+    override fun ruleWarning(): String = resources.getString(R.string.chat_rule_warning)
 }

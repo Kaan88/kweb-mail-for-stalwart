@@ -28,7 +28,7 @@ use crate::{
     folders,
     jmap::local_unix,
     labels,
-    model::{AiApplied, AiChange, AwayMessage, Mailbox},
+    model::{AiApplied, AiChange, AwayMessage, Label, Mailbox},
     Error, Result,
 };
 
@@ -53,7 +53,8 @@ const MOST_CONDITIONS: usize = 20;
 const MOST_ACTIONS: usize = 10;
 const VALUE_CHARS: usize = 500;
 const SUBJECT_CHARS: usize = 200;
-const AWAY_TEXT_CHARS: usize = 4_000;
+/// The away text the chat may write (it is mailed to everyone who writes).
+const AWAY_TEXT_CHARS: usize = 1_000;
 const LOCAL_FORMAT: &str = "%Y-%m-%dT%H:%M:%S";
 
 const NOT_SAFE: &str = "the assistant cannot make a filter rule that forwards, redirects, rejects, discards or \
@@ -74,6 +75,37 @@ const BAD_DATE: &str = "a date must be a local date such as 2026-12-20 or a date
 const ALREADY_OFF: &str = "the away message is already off";
 const LABEL_TAKEN: &str = "there is a label with that name already; use list_labels";
 const MOVE_KEPT_OUT: &str = "a filter rule of the assistant cannot put mail into Trash, Junk or Drafts";
+const OPENS_LATER: &str = "changing or switching off this rule could let a later rule that forwards, rejects or \
+     deletes mail act on more mail, so the assistant does not; the user can, in Settings > Filters";
+const BLOCKED_OLD: &str = "the app's old filters are on the server and have to be brought over in Settings > Filters \
+     first";
+const NO_LINKS: &str = "the away message the assistant suggests cannot hold links or addresses to open (http, www, \
+     mailto); the user can add them in Settings";
+const NOT_A_FILTER_LABEL: &str =
+    "a filter can only set a label whose id starts with $label: (list_labels says which); \
+     suggest one with create_label first";
+const AWAY_CHANGED: &str = "the away message changed since; change it in Settings";
+/// What the user reads when a filter write failed at the tap: nothing of the rule or the server.
+const NOT_SAVED: &str = "the filters could not be saved; the server did not accept this change";
+const OFFLINE_AT_TAP: &str = "the server cannot be reached right now";
+/// The sentences of this file that may reach the user unchanged.
+const OWN: [&str; 15] = [
+    NOT_SAFE,
+    NOT_SAFE_NOW,
+    NO_RULE,
+    CHANGED,
+    CHANGED_SINCE,
+    BLOCKED_OPAQUE,
+    BLOCKED_MIGRATION,
+    BLOCKED_VACATION,
+    MOVE_KEPT_OUT,
+    OPENS_LATER,
+    BLOCKED_OLD,
+    AWAY_CHANGED,
+    NOT_SAVED,
+    OFFLINE_AT_TAP,
+    crate::filters::bulwark::store::AWAY_STOPS_FILTERS,
+];
 
 fn refuse<T>(sentence: &str) -> Result<T> {
     Err(Error::invalid(sentence))
@@ -85,6 +117,8 @@ pub fn filter_rules(view: &View) -> FilterRules {
         Some(BLOCKED_OPAQUE)
     } else if view.migration_pending {
         Some(BLOCKED_MIGRATION)
+    } else if view.kind == Kind::None && view.old_script_present {
+        Some(BLOCKED_OLD)
     } else if view.vacation_conflict {
         Some(BLOCKED_VACATION)
     } else {
@@ -102,8 +136,23 @@ fn role(folder: &Mailbox) -> Option<String> {
     folder.role.as_deref().map(|r| r.trim().to_ascii_lowercase())
 }
 
-fn kept_out(folder: &Mailbox) -> bool {
+fn own_role_kept_out(folder: &Mailbox) -> bool {
     matches!(role(folder).as_deref(), Some("trash" | "junk" | "drafts"))
+}
+
+/// Trash, Junk or Drafts, or a folder inside one of them.
+fn kept_out_in(folders: &[Mailbox], folder: &Mailbox) -> bool {
+    let mut at = folder;
+    for _ in 0..32 {
+        if own_role_kept_out(at) {
+            return true;
+        }
+        match at.parent_id.as_deref().and_then(|p| folders.iter().find(|f| f.id == p)) {
+            Some(parent) => at = parent,
+            None => return false,
+        }
+    }
+    true
 }
 
 /// The names from the top joined by "/", as the script names a folder.
@@ -136,8 +185,8 @@ pub fn is_safe(rule: &Rule, folders: &[Mailbox]) -> bool {
         let path = s(a, "value").unwrap_or("").trim();
         let by_path = folders.iter().find(|f| path_of(folders, &f.id).is_some_and(|p| p.eq_ignore_ascii_case(path)));
         let inbox_named = path.eq_ignore_ascii_case("inbox");
-        !by_id.is_some_and(kept_out)
-            && !by_path.is_some_and(kept_out)
+        !by_id.is_some_and(|f| kept_out_in(folders, f))
+            && !by_path.is_some_and(|f| kept_out_in(folders, f))
             && (inbox_named || !["trash", "junk", "spam", "drafts"].iter().any(|n| path.eq_ignore_ascii_case(n)))
     })
 }
@@ -198,18 +247,21 @@ fn action(item: &Value, folders: &[Mailbox]) -> Result<J> {
         "move" | "copy" => {
             let id = id_arg(item, "folder_id")?;
             let folder = folders.iter().find(|f| f.id == id).ok_or_else(|| Error::invalid(NO_FOLDER))?;
-            if kept_out(folder) {
+            if kept_out_in(folders, folder) {
                 return refuse(MOVE_KEPT_OUT);
             }
             let path = path_of(folders, &id).ok_or_else(|| Error::invalid(NO_FOLDER))?;
             pairs(&[("type", J::str(kind)), ("value", J::str(&path)), ("mailboxId", J::str(&id))])
         }
         "add_label" => {
-            let label = text_arg(item, "label")?.unwrap_or("");
-            if label.chars().count() > VALUE_CHARS {
+            let id = id_arg(item, "label_id")?;
+            let Some(value) = id.strip_prefix(labels::FOREIGN_PREFIX).filter(|v| !v.is_empty()) else {
+                return refuse(NOT_A_FILTER_LABEL);
+            };
+            if value.chars().count() > VALUE_CHARS {
                 return refuse("the label is too long");
             }
-            pairs(&[("type", J::str(kind)), ("value", J::str(label))])
+            pairs(&[("type", J::str(kind)), ("value", J::str(value))])
         }
         _ => pairs(&[("type", J::str(kind))]),
     })
@@ -217,7 +269,7 @@ fn action(item: &Value, folders: &[Mailbox]) -> Result<J> {
 
 /// A rule from the arguments of add_filter or change_filter. `old` is the rule a change replaces:
 /// its id, switch, period, spam choice and the keys the app does not know stay.
-fn rule_from_args(args: &Value, folders: &[Mailbox], old: Option<&Rule>) -> Result<Rule> {
+fn rule_from_args(args: &Value, folders: &[Mailbox], labels: &[Label], old: Option<&Rule>) -> Result<Rule> {
     let name = one_line(args, "name", 200)?;
     if name.is_empty() {
         return refuse("the argument 'name' is missing");
@@ -236,6 +288,15 @@ fn rule_from_args(args: &Value, folders: &[Mailbox], old: Option<&Rule>) -> Resu
     };
     let conditions = list("conditions", MOST_CONDITIONS)?.iter().map(condition).collect::<Result<Vec<_>>>()?;
     let actions = list("actions", MOST_ACTIONS)?.iter().map(|a| action(a, folders)).collect::<Result<Vec<_>>>()?;
+    // Only a label the user has: one label, not a second one made by the filter.
+    for a in &actions {
+        if s(a, "type") == Some("add_label") {
+            let id = format!("{}{}", labels::FOREIGN_PREFIX, s(a, "value").unwrap_or(""));
+            if !labels.iter().any(|l| l.id == id) {
+                return refuse(NOT_A_FILTER_LABEL);
+            }
+        }
+    }
     let mut rule = Rule {
         id: old.map_or(String::new(), |o| o.id.clone()),
         name,
@@ -271,6 +332,71 @@ fn check_one(rule: &Rule, folders: &[Mailbox]) -> Result<()> {
     match is_safe(rule, folders) {
         true => Ok(()),
         false => refuse(NOT_SAFE),
+    }
+}
+
+/// The rule keeps later rules from mail it matches.
+fn stops(rule: &Rule) -> bool {
+    rule.enabled && (rule.stop_processing || rule.actions.iter().any(|a| s(a, "type") == Some("stop")))
+}
+
+/// Whether changing or switching off the rule at `at` could let a later rule that is not safe act
+/// on more mail: the rule stops later rules, and one of them that is on is not safe.
+fn opens_later(rules: &[Rule], at: usize, folders: &[Mailbox]) -> bool {
+    stops(&rules[at]) && rules[at + 1..].iter().any(|r| r.enabled && !is_safe(r, folders))
+}
+
+/// A rule that every mail matches, or one that stops later rules: its card asks to be read with care.
+pub fn is_wide(rule: &Rule) -> bool {
+    rule.stop_processing
+        || rule.actions.iter().any(|a| s(a, "type") == Some("stop"))
+        || rule.conditions.iter().any(|c| s(c, "field") == Some("all"))
+}
+
+/// The risk of a card of this file: Confirm for the away message (its text is mailed to everyone who
+/// writes) and for a rule that matches all mail or stops later rules; Change otherwise.
+pub fn risk(change: &AiChange) -> crate::model::AiRisk {
+    use crate::model::AiRisk;
+    let wide = |json: &str| rule_of_json(json).is_ok_and(|r| is_wide(&r));
+    match change {
+        AiChange::SetAway { .. } => AiRisk::Confirm,
+        AiChange::AddFilter { rule_json } | AiChange::ChangeFilter { rule_json, .. } if wide(rule_json) => {
+            AiRisk::Confirm
+        }
+        AiChange::ToggleFilter { rule_json, on: true, .. } if wide(rule_json) => AiRisk::Confirm,
+        _ => AiRisk::Change,
+    }
+}
+
+/// An error at the tap as the user reads it: this file's sentences pass, anything else (a rule's
+/// name, the server's reason) becomes a fixed sentence.
+fn at_tap(e: Error) -> Error {
+    match e {
+        Error::Invalid { msg } if OWN.contains(&msg.as_str()) => Error::Invalid { msg },
+        Error::Invalid { .. } => Error::invalid(NOT_SAVED),
+        Error::Temporary { msg }
+            if OWN.contains(&msg.as_str()) || msg == crate::filters::bulwark::store::FILTERS_NOT_BACK =>
+        {
+            Error::Temporary { msg }
+        }
+        Error::Temporary { .. } => Error::temporary(OFFLINE_AT_TAP),
+        other => other,
+    }
+}
+
+fn links_in(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    ["http://", "https://", "www.", "mailto:"].iter().any(|l| lower.contains(l))
+}
+
+/// The id a label the chat creates gets: `$label:<name>` when the name is plain (lower-case
+/// letters, digits, - and _), so a filter can set the same label; otherwise the app's own form.
+pub fn label_id_for(name: &str) -> String {
+    let plain =
+        !name.is_empty() && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
+    match plain {
+        true => format!("{}{name}", labels::FOREIGN_PREFIX),
+        false => labels::keyword_for(name),
     }
 }
 
@@ -330,7 +456,7 @@ pub(super) fn propose(
             if rules.rules.len() >= MAX_RULES {
                 return refuse("there are too many filter rules already");
             }
-            let rule = rule_from_args(args, &look.folders()?, None)?;
+            let rule = rule_from_args(args, &look.folders()?, &look.labels()?, None)?;
             Ok(AiChange::AddFilter { rule_json: rule_json(&rule) })
         }
         K::ChangeFilter => {
@@ -340,7 +466,11 @@ pub(super) fn propose(
             if !is_safe(old, &folders) {
                 return refuse(NOT_SAFE_NOW);
             }
-            let rule = rule_from_args(args, &folders, Some(old))?;
+            let at = rules.rules.iter().position(|r| r.id == old.id).unwrap_or(0);
+            if opens_later(&rules.rules, at, &folders) {
+                return refuse(OPENS_LATER);
+            }
+            let rule = rule_from_args(args, &folders, &look.labels()?, Some(old))?;
             Ok(AiChange::ChangeFilter {
                 rule_id: old.id.clone(),
                 before_json: rule_json(old),
@@ -350,10 +480,15 @@ pub(super) fn propose(
         K::ToggleFilter => {
             let rules = usable(look)?;
             let old = find(&rules, &id_arg(args, "rule_id")?)?;
-            if !is_safe(old, &look.folders()?) {
+            let folders = look.folders()?;
+            if !is_safe(old, &folders) {
                 return refuse(NOT_SAFE_NOW);
             }
             let Some(on) = bool_arg(args, "on")? else { return refuse("the argument 'on' is missing") };
+            let at = rules.rules.iter().position(|r| r.id == old.id).unwrap_or(0);
+            if !on && opens_later(&rules.rules, at, &folders) {
+                return refuse(OPENS_LATER);
+            }
             if old.enabled == on {
                 return refuse(if on { "that rule is already on" } else { "that rule is already off" });
             }
@@ -367,7 +502,10 @@ pub(super) fn propose(
                 return refuse("the argument 'text' is missing");
             }
             if text.chars().count() > AWAY_TEXT_CHARS {
-                return refuse("the text is too long; write at most 4,000 characters");
+                return refuse("the text is too long; write at most 1,000 characters");
+            }
+            if links_in(&text) || links_in(&subject) {
+                return refuse(NO_LINKS);
             }
             let from = moment(env, args, "from", false)?;
             let until = moment(env, args, "until", true)?;
@@ -387,9 +525,9 @@ pub(super) fn propose(
         },
         K::CreateLabel => {
             let name = labels::check_name(text_arg(args, "name")?.unwrap_or(""))?;
-            let id = labels::keyword_for(&name);
+            let (id, plain) = (label_id_for(&name), labels::keyword_for(&name));
             let lower = name.to_lowercase();
-            if look.labels()?.iter().any(|l| l.id == id || l.name.to_lowercase() == lower) {
+            if look.labels()?.iter().any(|l| l.id == id || l.id == plain || l.name.to_lowercase() == lower) {
                 return refuse(LABEL_TAKEN);
             }
             Ok(AiChange::CreateLabel { name })
@@ -398,10 +536,7 @@ pub(super) fn propose(
             let folders = look.folders()?;
             let parent = optional_id(args, "parent_id")?;
             let parent_name = match &parent {
-                Some(id) => {
-                    let folder = folders.iter().find(|f| &f.id == id).ok_or_else(|| Error::invalid(NO_FOLDER))?;
-                    folder.name.clone()
-                }
+                Some(id) => path_of(&folders, id).ok_or_else(|| Error::invalid(NO_FOLDER))?,
                 None => String::new(),
             };
             let name = folders::check_create(&folders, text_arg(args, "name")?.unwrap_or(""), parent.as_deref())?;
@@ -432,10 +567,15 @@ fn edited(change: &AiChange, now: &FilterRules, folders: &[Mailbox]) -> Result<O
     }
     let mut rules = now.rules.clone();
     match change {
-        AiChange::AddFilter { rule_json } => {
-            let mut rule = rule_of_json(rule_json)?;
+        AiChange::AddFilter { rule_json: card } => {
+            let mut rule = rule_of_json(card)?;
             rule.id = String::new();
             check_one(&rule, folders)?;
+            // Tried again after an answer that did not come: the rule is there already.
+            let blank = |r: &Rule| rule_json(&Rule { id: String::new(), ..r.clone() });
+            if rules.last().is_some_and(|last| blank(last) == blank(&rule)) {
+                return Ok(None);
+            }
             if rules.len() >= MAX_RULES {
                 return refuse("there are too many filter rules already");
             }
@@ -449,6 +589,9 @@ fn edited(change: &AiChange, now: &FilterRules, folders: &[Mailbox]) -> Result<O
             if rule_json(&rules[at]) != *before_json || !is_safe(&rules[at], folders) {
                 return refuse(CHANGED);
             }
+            if opens_later(&rules, at, folders) {
+                return refuse(OPENS_LATER);
+            }
             let rule = rule_of_json(wanted)?;
             if &rule.id != rule_id {
                 return refuse(CHANGED);
@@ -456,13 +599,20 @@ fn edited(change: &AiChange, now: &FilterRules, folders: &[Mailbox]) -> Result<O
             check_one(&rule, folders)?;
             rules[at] = rule;
         }
-        AiChange::ToggleFilter { rule_id, on, .. } => {
+        AiChange::ToggleFilter { rule_id, on, rule_json: shown } => {
             let at = rules.iter().position(|r| &r.id == rule_id).ok_or_else(|| Error::invalid(NO_RULE))?;
             if rules[at].enabled == *on {
                 return Ok(None);
             }
+            // The rule must still be the one the card showed.
+            if rule_json(&rules[at]) != *shown {
+                return refuse(CHANGED);
+            }
             if !is_safe(&rules[at], folders) {
                 return refuse(NOT_SAFE_NOW);
+            }
+            if !*on && opens_later(&rules, at, folders) {
+                return refuse(OPENS_LATER);
             }
             rules[at].enabled = *on;
         }
@@ -489,7 +639,7 @@ pub(super) fn apply(look: &Look<'_>, writer: &dyn Writer, change: &AiChange) -> 
                     done(Some(Undo::Filters { before: rules_to_json(&before), after: rules_to_json(&after) }))
                 }
                 Ok(Some(FiltersDone { after: None, .. })) => done(None),
-                Err(e) => failed(e),
+                Err(e) => failed(at_tap(e)),
             }
         }
         AiChange::SetAway { .. } | AiChange::EndAway => {
@@ -505,12 +655,14 @@ pub(super) fn apply(look: &Look<'_>, writer: &dyn Writer, change: &AiChange) -> 
             if target == before {
                 return done(None);
             }
-            match writer.set_away(&target) {
-                Ok(()) => done(Some(Undo::Away(before))),
-                Err(e) => failed(e),
+            // Strict: refused before anything is written when the filters that run could not run beside it.
+            match writer.set_away(&target, true) {
+                Ok(()) => done(Some(Undo::Away { before, set: target })),
+                Err(e @ Error::Invalid { .. }) => failed(e),
+                Err(e) => failed(at_tap(e)),
             }
         }
-        AiChange::CreateLabel { name } => match writer.create_label(name) {
+        AiChange::CreateLabel { name } => match writer.create_label(name, &label_id_for(name)) {
             Ok(id) => done(Some(Undo::NewLabel { id })),
             Err(e) => failed(e),
         },
@@ -536,6 +688,20 @@ pub fn undo_filters(writer: &dyn Writer, before: &str, after: &str) -> Result<()
             }
         })
         .map(|_| ())
+        .map_err(at_tap)
+}
+
+/// Puts the away message back as it was, only while the server still has what the card set; the
+/// filters that ran are kept running.
+pub fn undo_away(writer: &dyn Writer, before: &AwayMessage, set: &AwayMessage) -> Result<()> {
+    // Not the switch: on Stalwart filters that run the away message through their include report it
+    // off although it answers.
+    let now = writer.away().map_err(at_tap)?;
+    let same = |a: &AwayMessage| (a.from, a.until, a.subject.trim().to_string(), a.text.trim().to_string());
+    if same(&now) != same(set) {
+        return refuse(AWAY_CHANGED);
+    }
+    writer.set_away(before, false)
 }
 
 #[cfg(test)]
@@ -597,6 +763,12 @@ mod tests {
         })
     }
 
+    fn folder_in(id: &str, name: &str, parent: &str) -> Mailbox {
+        let mut f = super::super::tools::fake::folder(id, name, None);
+        f.parent_id = Some(parent.into());
+        f
+    }
+
     fn calls(fake: &Fake) -> Vec<Call> {
         fake.calls.borrow().clone()
     }
@@ -616,10 +788,13 @@ mod tests {
     fn a_new_rule_is_shown_whole_and_written_only_on_apply() {
         let fake = Fake::new();
         with_rules(&fake, &[SORT]);
+        fake.labels.borrow_mut().push(Label { id: "$label:news".into(), name: "news".into() });
         let change = suggest(
             &fake,
             K::AddFilter,
-            add_args(json!([{ "type": "move", "folder_id": "work" }, { "type": "add_label", "label": "news" }])),
+            add_args(
+                json!([{ "type": "move", "folder_id": "work" }, { "type": "add_label", "label_id": "$label:news" }]),
+            ),
         );
         let AiChange::AddFilter { rule_json } = &change else { panic!("{change:?}") };
         let shown = rule(rule_json);
@@ -628,7 +803,10 @@ mod tests {
             ("Newsletters", false, true, true)
         );
         assert_eq!(shown.actions[0], J::parse(r#"{"type":"move","value":"Work","mailboxId":"work"}"#).unwrap());
+        assert_eq!(shown.actions[1], J::parse(r#"{"type":"add_label","value":"news"}"#).unwrap());
         assert!(calls(&fake).is_empty(), "a suggestion writes nothing");
+        // It stops later rules: its card asks to be read with care.
+        assert_eq!(changes::risk(&change), AiRisk::Confirm);
 
         let applied = changes::apply(&fake, &fake, &change);
         assert!(applied.result.as_ref().unwrap().can_undo);
@@ -636,6 +814,10 @@ mod tests {
         assert_eq!(rules.len(), 2);
         assert_eq!(rules[1].name, "Newsletters");
         assert!(!rules[1].id.is_empty());
+        // Tried again (an answer that did not come): the rule is there already, nothing is added.
+        let calls_before = calls(&fake).len();
+        assert!(!changes::apply(&fake, &fake, &change).result.unwrap().can_undo);
+        assert_eq!((written(&fake).len(), calls(&fake).len()), (2, calls_before));
 
         changes::undo(&fake, &applied.undo.unwrap()).unwrap();
         assert_eq!(written(&fake), vec![rule(SORT)]);
@@ -652,8 +834,17 @@ mod tests {
             let said = refused(&fake, K::AddFilter, add_args(json!([{ "type": "move", "folder_id": folder }])));
             assert_eq!(said, MOVE_KEPT_OUT, "{folder}");
         }
-        let spaced = refused(&fake, K::AddFilter, add_args(json!([{ "type": "add_label", "label": "two words" }])));
-        assert!(spaced.contains("space"), "{spaced}");
+        // A label only by an id a filter can set, of a label the user has.
+        for id in ["todo", "$label:", "$label:nope"] {
+            let said = refused(&fake, K::AddFilter, add_args(json!([{ "type": "add_label", "label_id": id }])));
+            assert_eq!(said, NOT_A_FILTER_LABEL, "{id}");
+        }
+        // Not inside Trash either.
+        let mut inside = folder_in("deep", "Old", "bin");
+        inside.role = None;
+        fake.folders.borrow_mut().push(inside);
+        let said = refused(&fake, K::AddFilter, add_args(json!([{ "type": "copy", "folder_id": "deep" }])));
+        assert_eq!(said, MOVE_KEPT_OUT);
         assert_eq!(refused(&fake, K::AddFilter, add_args(json!([{ "type": "copy", "folder_id": "nope" }]))), NO_FOLDER);
         assert!(refused(&fake, K::AddFilter, add_args(json!([]))).contains("'actions'"));
         // A card that was changed on its way back is checked again at the tap.
@@ -746,7 +937,7 @@ mod tests {
         let end = suggest(&fake, K::EndAway, json!({}));
         let applied = changes::apply(&fake, &fake, &end);
         assert!(!fake.away.borrow().is_enabled);
-        assert!(matches!(applied.undo, Some(Undo::Away(ref a)) if a.is_enabled));
+        assert!(matches!(applied.undo, Some(Undo::Away { ref before, .. }) if before.is_enabled));
 
         assert_eq!(refused(&fake, K::SetAway, json!({ "text": " " })), "the argument 'text' is missing");
         assert_eq!(refused(&fake, K::SetAway, json!({ "text": "x", "until": "2020-01-01" })), "'until' is in the past");
@@ -807,11 +998,67 @@ mod tests {
         assert!(chat.automatic());
         for change in kinds {
             assert!(is_own(&change));
-            assert_eq!(changes::risk(&change), AiRisk::Change);
             assert!(!changes::automatic(&change, AiRisk::Change), "{change:?}");
+            assert!(!changes::automatic(&change, changes::risk(&change)), "{change:?}");
             let proposal = AiProposal { id: "1".into(), risk: AiRisk::Change, change };
             assert!(!chat.applies_itself(&proposal), "{proposal:?}");
         }
         assert!(calls(&fake).is_empty());
+    }
+
+    #[test]
+    fn a_rule_that_stops_unsafe_later_rules_is_not_loosened() {
+        let fake = Fake::new();
+        let stopper = SORT.replace("\"stopProcessing\":false", "\"stopProcessing\":true");
+        let forwards_on = FORWARDS.replace("\"enabled\":false", "\"enabled\":true");
+        with_rules(&fake, &[&stopper, &forwards_on]);
+        assert_eq!(refused(&fake, K::ToggleFilter, json!({ "rule_id": "a1", "on": false })), OPENS_LATER);
+        assert_eq!(refused(&fake, K::ChangeFilter, any_mail_star("a1")), OPENS_LATER);
+        // With the later rule off, it may.
+        with_rules(&fake, &[&stopper, FORWARDS]);
+        let off = suggest(&fake, K::ToggleFilter, json!({ "rule_id": "a1", "on": false }));
+        // ... unless the later rule was switched on meanwhile: checked again at the tap.
+        with_rules(&fake, &[&stopper, &forwards_on]);
+        assert_eq!(message_of(&changes::apply(&fake, &fake, &off).result), OPENS_LATER);
+        // A switch whose rule changed since the card is refused.
+        with_rules(&fake, &[SORT]);
+        let off = suggest(&fake, K::ToggleFilter, json!({ "rule_id": "a1", "on": false }));
+        fake.filters.borrow_mut().as_mut().unwrap().rules[0].name = "Renamed".into();
+        assert_eq!(message_of(&changes::apply(&fake, &fake, &off).result), CHANGED);
+        assert!(calls(&fake).is_empty());
+    }
+
+    #[test]
+    fn the_away_card_asks_with_care_and_holds_no_links() {
+        let fake = Fake::new();
+        let away = suggest(&fake, K::SetAway, json!({ "text": "Away until Monday." }));
+        assert_eq!(changes::risk(&away), AiRisk::Confirm);
+        for text in ["See https://x.test", "www.x.test", "mail mailto:a@x.test", "HTTP://X"] {
+            assert_eq!(refused(&fake, K::SetAway, json!({ "text": text })), NO_LINKS, "{text}");
+        }
+        assert_eq!(refused(&fake, K::SetAway, json!({ "text": "x", "subject": "see www.x.test" })), NO_LINKS);
+        assert!(refused(&fake, K::SetAway, json!({ "text": "x".repeat(1_001) })).contains("1,000"));
+        // Undo only while the server still has what the card set.
+        let applied = changes::apply(&fake, &fake, &away);
+        fake.away.borrow_mut().text = "Changed elsewhere.".into();
+        let undone = changes::undo(&fake, applied.undo.as_ref().unwrap());
+        assert!(matches!(undone, Err(Error::Invalid { ref msg }) if msg == AWAY_CHANGED), "{undone:?}");
+    }
+
+    #[test]
+    fn a_label_of_the_chat_is_one_a_filter_can_set_and_errors_at_the_tap_say_nothing_of_the_rule() {
+        assert_eq!(label_id_for("receipts"), "$label:receipts");
+        assert_eq!(label_id_for("Receipts"), labels::keyword_for("Receipts"));
+        let fake = Fake::new();
+        let label = suggest(&fake, K::CreateLabel, json!({ "name": "receipts" }));
+        changes::apply(&fake, &fake, &label).result.unwrap();
+        assert!(fake.labels.borrow().iter().any(|l| l.id == "$label:receipts"));
+        // Now a filter can set it.
+        suggest(&fake, K::AddFilter, add_args(json!([{ "type": "add_label", "label_id": "$label:receipts" }])));
+
+        let secret = Error::invalid("The rule \"Newsletters\" needs the Sieve extension \"copy\"");
+        assert_eq!(at_tap(secret).to_string(), Error::invalid(NOT_SAVED).to_string());
+        assert_eq!(at_tap(Error::temporary("503 from host")).to_string(), Error::temporary(OFFLINE_AT_TAP).to_string());
+        assert_eq!(at_tap(Error::invalid(CHANGED)).to_string(), Error::invalid(CHANGED).to_string());
     }
 }

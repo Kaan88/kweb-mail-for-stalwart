@@ -250,7 +250,8 @@ fn description(kind: AiToolKind) -> &'static str {
         AiToolKind::AddFilter => {
             "Suggests a new mail filter rule, added after the others. Conditions test from, to, cc, subject, \
              header, body, size or attachment (or 'all' for every mail); actions are only move, copy (to a \
-             folder by its id from list_folders), mark_read, star, add_label (a label name without spaces), \
+             folder by its id from list_folders), mark_read, star, add_label (a label id from list_labels that \
+             starts with $label:), \
              keep and stop. A rule cannot forward, redirect, reject, discard or delete mail. The user sees \
              the whole rule on a card and decides; nothing changes until the user approves it."
         }
@@ -447,7 +448,7 @@ fn filter_schema(kind: AiToolKind) -> Value {
                 "properties": {
                     "type": { "type": "string", "enum": ["move", "copy", "mark_read", "star", "add_label", "keep", "stop"] },
                     "folder_id": text("For move and copy: the id of a folder, from list_folders."),
-                    "label": text("For add_label: a label name without spaces."),
+                    "label_id": text("For add_label: the id of a label from list_labels that starts with $label: (create_label makes such a label)."),
                 },
                 "required": ["type"],
             },
@@ -938,7 +939,10 @@ fn list_labels(look: &Look<'_>) -> Result<Vec<String>> {
         return Ok(vec!["The user has no labels.".into()]);
     }
     let mut lines = vec![format!("{} labels.", labels.len())];
-    lines.extend(labels.iter().map(|l| format!("id={} | {}", field(&l.id, ID_CHARS), field(&l.name, LINE_TEXT_CHARS))));
+    lines.extend(labels.iter().map(|l| {
+        let filters = if l.id.starts_with(crate::labels::FOREIGN_PREFIX) { " | a filter can set it" } else { "" };
+        format!("id={} | {}{filters}", field(&l.id, ID_CHARS), field(&l.name, LINE_TEXT_CHARS))
+    }));
     Ok(lines)
 }
 
@@ -1542,7 +1546,10 @@ pub(crate) mod fake {
             *self.filters.borrow_mut() = Some(abilities::FilterRules { rules: rules.clone(), blocked: now.blocked });
             Ok(Some(abilities::FiltersDone { before: now.rules, after: Some(rules) }))
         }
-        fn set_away(&self, away: &AwayMessage) -> Result<()> {
+        fn away(&self) -> Result<AwayMessage> {
+            Ok(self.away.borrow().clone())
+        }
+        fn set_away(&self, away: &AwayMessage, _strict: bool) -> Result<()> {
             if self.fail_write.get() {
                 return Err(Error::temporary("offline"));
             }
@@ -1550,9 +1557,9 @@ pub(crate) mod fake {
             *self.away.borrow_mut() = away.clone();
             Ok(())
         }
-        fn create_label(&self, name: &str) -> Result<String> {
+        fn create_label(&self, name: &str, id: &str) -> Result<String> {
             self.calls.borrow_mut().push(Call::NewLabel(name.to_string()));
-            let id = crate::labels::keyword_for(name);
+            let id = id.to_string();
             self.labels.borrow_mut().push(Label { id: id.clone(), name: name.to_string() });
             Ok(id)
         }

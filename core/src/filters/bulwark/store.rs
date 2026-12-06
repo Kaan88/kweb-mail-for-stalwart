@@ -536,3 +536,45 @@ pub async fn migrate_old(conn: &Connection, base: Option<&str>) -> Result<Loaded
     conn.sieve_destroy(&old.id, &state).await?;
     read_back(conn).await
 }
+
+/// Said when the away message would stop filters that cannot run beside it.
+pub const AWAY_STOPS_FILTERS: &str = "The away message and the filters cannot run together on this server. Change the \
+                                      away message in Settings.";
+/// Said when the away message was saved and the filters could not be switched on again.
+pub const FILTERS_NOT_BACK: &str = "The away message was saved, but the filters could not be switched on again. \
+                                    Switch them on in Settings > Filters.";
+
+/// Writes the away message and keeps the filters running beside it. On Stalwart switching the away
+/// message on stops the filter script that runs; when the filters ran before, they are switched on
+/// again with the away message included (as Bulwark does). `strict`: refuse before writing when
+/// the filters ran and cannot run beside an away message that is on, and fail when they could not
+/// be switched on again; otherwise that is best effort. Returns whether the filters ran before.
+pub async fn away_keeping_filters(
+    conn: &Connection,
+    message: &crate::model::AwayMessage,
+    strict: bool,
+) -> Result<bool> {
+    let before = match load(conn).await {
+        Ok(loaded) => Some(loaded),
+        Err(Error::Invalid { msg }) if msg == NO_FILTERS => None,
+        Err(e) if strict => return Err(e),
+        Err(_) => None,
+    };
+    let active = before.as_ref().is_some_and(|l| l.view.active);
+    let can_run =
+        before.as_ref().is_some_and(|l| l.view.caps.include && matches!(l.view.kind, Kind::Rules | Kind::Empty));
+    if strict && active && message.is_enabled && !can_run {
+        return Err(Error::invalid(AWAY_STOPS_FILTERS));
+    }
+    conn.set_away_message(message).await?;
+    if active {
+        let again = async {
+            let now = load(conn).await?;
+            set_enabled(conn, Some(&now.state), true).await.map(|_| ())
+        };
+        if again.await.is_err() && strict {
+            return Err(Error::temporary(FILTERS_NOT_BACK));
+        }
+    }
+    Ok(active)
+}

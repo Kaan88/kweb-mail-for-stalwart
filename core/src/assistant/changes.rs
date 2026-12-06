@@ -43,10 +43,13 @@ pub trait Writer {
         &self,
         edit: &dyn Fn(&abilities::FilterRules) -> Result<Option<Vec<crate::filters::bulwark::Rule>>>,
     ) -> Result<Option<abilities::FiltersDone>>;
-    /// Writes the away message as given.
-    fn set_away(&self, away: &AwayMessage) -> Result<()>;
-    /// Makes a label and returns its id.
-    fn create_label(&self, name: &str) -> Result<String>;
+    /// Writes the away message as given and keeps the filters that ran running beside it. `strict`:
+    /// refuse before writing when they could not, and fail when they could not be switched on again.
+    fn set_away(&self, away: &AwayMessage, strict: bool) -> Result<()>;
+    /// The away message as the server has it now.
+    fn away(&self) -> Result<AwayMessage>;
+    /// Makes a label named `name` with the keyword `id` and returns its id.
+    fn create_label(&self, name: &str, id: &str) -> Result<String>;
     /// Removes a label the assistant made; refused while mail carries it.
     fn remove_new_label(&self, id: &str) -> Result<()>;
     /// Makes a folder and returns its id.
@@ -72,8 +75,11 @@ pub enum Undo {
         before: String,
         after: String,
     },
-    /// The away message as it was.
-    Away(AwayMessage),
+    /// The away message as it was, while the server still has what was set.
+    Away {
+        before: AwayMessage,
+        set: AwayMessage,
+    },
     NewLabel {
         id: String,
     },
@@ -393,6 +399,9 @@ fn messages_of(change: &AiChange) -> &[AiMessageRef] {
 
 /// Confirm above 10 messages, else Change.
 pub fn risk(change: &AiChange) -> AiRisk {
+    if abilities::is_own(change) {
+        return abilities::risk(change);
+    }
     if messages_of(change).len() > CONFIRM_ABOVE {
         AiRisk::Confirm
     } else {
@@ -588,7 +597,7 @@ pub fn undo(writer: &dyn Writer, undo: &Undo) -> Result<()> {
         Undo::Label { ids, label_id, on } => writer.set_label(ids, label_id, *on),
         Undo::Event { id } => writer.delete_event(id),
         Undo::Filters { before, after } => abilities::undo_filters(writer, before, after),
-        Undo::Away(before) => writer.set_away(before),
+        Undo::Away { before, set } => abilities::undo_away(writer, before, set),
         Undo::NewLabel { id } => writer.remove_new_label(id),
         Undo::NewFolder { id } => writer.remove_new_folder(id),
     }

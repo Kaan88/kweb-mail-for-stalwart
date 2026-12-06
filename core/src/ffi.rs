@@ -1532,6 +1532,20 @@ impl Core {
         let message = &message;
         self.with_connection(|conn| async move { conn.set_away_message(message).await })
     }
+
+    /// [`Core::set_away_message`], and the filters that ran before run again afterwards (Stalwart
+    /// stops them when the away message is switched on; they are switched on again with the away
+    /// message included). Switching them on again is best effort: the away message is saved.
+    pub fn set_away_message_keeping_filters(&self, message: AwayMessage) -> Result<()> {
+        self.account_id()?;
+        let message = &message;
+        let result = self.with_connection(|conn| async move {
+            crate::filters::bulwark::store::away_keeping_filters(&conn, message, false).await
+        });
+        // The filter screen reads again before its next write.
+        self.lock().filters_state = None;
+        result.map(|_| ())
+    }
 }
 
 // ---- M7: the AI assistant ----
@@ -2422,9 +2436,19 @@ impl Core {
     /// Makes a label. The name is one line, not blank, at most 60 characters; a name that is
     /// already there (case ignored) is `Error::Invalid`.
     pub fn create_label(&self, name: String) -> Result<Label> {
-        let account_id = self.account_id()?;
         let name = crate::labels::check_name(&name)?;
         let id = crate::labels::keyword_for(&name);
+        self.create_label_with_id(&name, &id)
+    }
+}
+
+impl Core {
+    /// Makes a label with this name and keyword (the assistant gives `$label:` ones, which filters
+    /// can set too). The name is checked as in [`Core::create_label`].
+    pub(crate) fn create_label_with_id(&self, name: &str, id: &str) -> Result<Label> {
+        let account_id = self.account_id()?;
+        let name = crate::labels::check_name(name)?;
+        let id = id.to_string();
         let existing = self.label_list(&account_id)?;
         let lower = name.to_lowercase();
         if existing.iter().any(|l| l.id == id || l.name.to_lowercase() == lower) {
@@ -2440,7 +2464,10 @@ impl Core {
         }
         Ok(label)
     }
+}
 
+#[uniffi::export]
+impl Core {
     /// Removes the label from the list. Messages that carry it keep the keyword on the server.
     pub fn delete_label(&self, label_id: String) -> Result<()> {
         let account_id = self.account_id()?;

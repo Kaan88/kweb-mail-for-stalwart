@@ -167,6 +167,9 @@
     <string name="chat_away_from_now">Now</string>
     <string name="chat_away_no_end">Until switched off</string>
     <string name="chat_folder_top_level">Top level</string>
+    <string name="chat_detail_spam">Also for spam</string>
+    <string name="chat_away_warning">This text is sent automatically to everyone who writes to you.</string>
+    <string name="chat_rule_warning">This rule acts on all mail, or stops the rules after it.</string>
     <string name="chat_undone">Undone</string>
     <string name="chat_declined">Not done</string>
     <string name="chat_apply_failed">That could not be done.</string>

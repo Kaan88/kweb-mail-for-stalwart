@@ -111,6 +111,10 @@ class ChatRulesTest {
         override fun awayEnd() = "Until switched off"
 
         override fun topLevel() = "Top level"
+
+        override fun awayWarning() = "Sent to everyone"
+
+        override fun ruleWarning() = "Wide rule"
     }
 
     private fun settings(enabled: Boolean = true, consented: Boolean = true, allowChat: Boolean = true, chatConsented: Boolean = true) = AiSettings(
@@ -631,6 +635,18 @@ class ChatRulesTest {
         val lines = ChatRules.detailLines(changed, Words, Locale.UK, java.time.ZoneId.of("UTC"))
         assertEquals(DetailLine(DetailField.NAME, "Letters"), lines.first())
         assertEquals(DetailField.BEFORE, lines.last().field)
+    }
+
+    @Test
+    fun a_card_that_cannot_be_read_is_not_approved_and_warnings_fit_the_kind() {
+        assertFalse(ChatRules.canApprove(AiChange.AddFilter("not json")))
+        assertTrue(ChatRules.canApprove(AiChange.AddFilter(rule)))
+        val away = AiChange.SetAway(AwayMessage(isEnabled = true, from = null, until = null, subject = "", text = "Away."))
+        assertEquals("Sent to everyone", ChatRules.warning(proposal("1", away, AiRisk.CONFIRM), Words))
+        assertEquals("Wide rule", ChatRules.warning(proposal("2", AiChange.AddFilter(rule), AiRisk.CONFIRM), Words))
+        assertNull(ChatRules.warning(proposal("3", AiChange.AddFilter(rule)), Words))
+        val spam = AiChange.AddFilter(rule.replace("\"stopProcessing\":true", "\"stopProcessing\":true,\"includeSpam\":true"))
+        assertTrue(ChatRules.detailLines(spam, Words, Locale.UK, java.time.ZoneId.of("UTC")).any { it.field == DetailField.SPAM })
     }
 
     @Test

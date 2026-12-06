@@ -415,11 +415,15 @@ object ChatRules {
     }
 
     /** A rule of a card, read the way the filter editor reads it; null when it cannot be read. */
-    fun rule(json: String): RuleDraft? = Json.obj(Json.parse(json))?.let { RuleModel.fromMap(it) }
+    fun rule(json: String): RuleDraft? = try {
+        Json.obj(Json.parse(json))?.let { RuleModel.fromMap(it) }
+    } catch (_: Json.ParseError) {
+        null
+    }
 
     // ---- the fields of a filter, away or new label or folder card ----
 
-    enum class DetailField { NAME, STATE, MATCH, CONDITION, ACTION, STOP, PERIOD, BEFORE, SUBJECT, TEXT, FROM, UNTIL, IN }
+    enum class DetailField { NAME, STATE, MATCH, CONDITION, ACTION, STOP, SPAM, PERIOD, BEFORE, SUBJECT, TEXT, FROM, UNTIL, IN }
 
     data class DetailLine(val field: DetailField, val value: String)
 
@@ -461,6 +465,7 @@ object ChatRules {
         rule.conditions.forEach { add(DetailLine(DetailField.CONDITION, RuleModel.conditionText(it, fw))) }
         rule.actions.forEach { add(DetailLine(DetailField.ACTION, RuleModel.actionText(it, fw))) }
         if (rule.stop) add(DetailLine(DetailField.STOP, words.repeats()))
+        if (rule.includeSpam) add(DetailLine(DetailField.SPAM, words.repeats()))
         if (rule.periodOn) add(DetailLine(DetailField.PERIOD, listOf(rule.from, rule.until).filter { it.isNotBlank() }.joinToString(" – ")))
     }
 
@@ -476,8 +481,20 @@ object ChatRules {
     fun doneLine(change: AiChange, words: ChatWords): String = words.done(kind(change), messages(change).size, target(change))
 
     /** The warning line of a change the core classed as Confirm (many messages at once); none otherwise. */
-    fun warning(proposal: AiProposal, words: ChatWords): String? =
-        if (proposal.risk == AiRisk.CONFIRM) words.warning(messages(proposal.change).size) else null
+    fun warning(proposal: AiProposal, words: ChatWords): String? = when {
+        proposal.risk != AiRisk.CONFIRM -> null
+        proposal.change is AiChange.SetAway -> words.awayWarning()
+        isSetting(proposal.change) -> words.ruleWarning()
+        else -> words.warning(messages(proposal.change).size)
+    }
+
+    /** Approve is offered only for a card that can be shown whole: a rule that cannot be read is not approved blind. */
+    fun canApprove(change: AiChange): Boolean = when (change) {
+        is AiChange.AddFilter -> rule(change.ruleJson) != null
+        is AiChange.ChangeFilter -> rule(change.ruleJson) != null && rule(change.beforeJson) != null
+        is AiChange.ToggleFilter -> rule(change.ruleJson) != null
+        else -> true
+    }
 
     /** Whether the message list scrolls inside the card. */
     fun scrollsInside(count: Int): Boolean = count > CARD_ROWS
