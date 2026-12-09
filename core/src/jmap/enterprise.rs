@@ -267,14 +267,21 @@ impl Connection {
 
     // ---- deleted items ----
 
-    /// The `archiveDeletedItemsFor` of the data retention settings as the server sent it
-    /// (milliseconds, or null when off). `Value::Null` when the answer has nothing of the kind.
+    /// The `archiveDeletedEmailsFor` (Stalwart 1.2.3 on; `archiveDeletedItemsFor` before) of the
+    /// data retention settings as the server sent it (milliseconds, or null when off). Both names
+    /// are asked for: a server leaves out the one it does not know. `Value::Null` when the answer
+    /// has neither.
     pub async fn retention_setting(&self) -> Result<Value> {
         let args = json!({
-            "accountId": self.account_id, "ids": ["singleton"], "properties": ["archiveDeletedItemsFor"],
+            "accountId": self.account_id, "ids": ["singleton"],
+            "properties": ["archiveDeletedEmailsFor", "archiveDeletedItemsFor"],
         });
         let answer = self.manage_one("read the deleted-item settings", "x:DataRetention/get", args).await?;
-        Ok(answer["list"][0]["archiveDeletedItemsFor"].clone())
+        let item = &answer["list"][0];
+        Ok(match item.get("archiveDeletedEmailsFor") {
+            Some(v) => v.clone(),
+            None => item["archiveDeletedItemsFor"].clone(),
+        })
     }
 
     /// One page of the deleted items kept for `account`, newest first, and the server's count.
