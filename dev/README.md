@@ -43,6 +43,8 @@ Stalwart 1.1.0, plain HTTP on 127.0.0.1:18080 (not 8080, which tends to be taken
 
 The credentials are generated, mode 600, and not in the repository.
 
+A second server, Stalwart 1.2.4 on 127.0.0.1:18081, lives in `~/tools/stalwart-12/` on the Windows PC (`run.sh`, `stop.ps1`, users `tester` and `second`); `dev/notes/stalwart-1.2.md` says how it was set up and what was checked on it.
+
 ### Setting it up from nothing
 
 1. Download `stalwart-x86_64-unknown-linux-gnu.tar.gz` of the release `v1.1.0` from GitHub (`stalwartlabs/stalwart`) and unpack the `stalwart` binary into `stalwart-test/bin/`. `npm install -g --prefix ~/tools/stalwart-test/node stalwart-cli` gives the management tool; `source dev/env.sh` puts it on the PATH.
