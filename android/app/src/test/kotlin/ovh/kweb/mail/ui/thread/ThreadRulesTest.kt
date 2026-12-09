@@ -113,20 +113,30 @@ class ThreadRulesTest {
 
     @Test fun meComesFirstThenFirstNames() = assertEquals(
         "me, Ayşe",
-        ThreadRules.recipientNames(listOf(addr("Ayşe Demir", "a@x.org"), addr("Tester", "ME@x.org")), emptyList(), "me@x.org", "me"),
+        ThreadRules.recipientNames(listOf(addr("Ayşe Demir", "a@x.org"), addr("Tester", "ME@x.org")), emptyList(), setOf("me@x.org"), "me"),
+    )
+
+    @Test fun mailToAnAliasIsToMeAndSeveralOwnAddressesAreOneMe() = assertEquals(
+        "me, Ayşe",
+        ThreadRules.recipientNames(
+            listOf(addr("Ayşe Demir", "a@x.org"), addr("Work", "Work@X.org")),
+            listOf(addr("Tester", "me@x.org")),
+            setOf("me@x.org", "work@x.org"),
+            "me",
+        ),
     )
 
     @Test fun ccIsIncludedAndDuplicatesAreNot() = assertEquals(
         "Ali, b@x.org",
-        ThreadRules.recipientNames(listOf(addr("Ali Veli", "a@x.org")), listOf(addr("", "b@x.org"), addr("Ali", "A@x.org")), null, "me"),
+        ThreadRules.recipientNames(listOf(addr("Ali Veli", "a@x.org")), listOf(addr("", "b@x.org"), addr("Ali", "A@x.org")), emptySet(), "me"),
     )
 
     @Test fun manyRecipientsAreCounted() = assertEquals(
         "A, B, C +2",
-        ThreadRules.recipientNames(listOf("A", "B", "C", "D", "E").map { addr(it, "$it@x.org") }, emptyList(), null, "me"),
+        ThreadRules.recipientNames(listOf("A", "B", "C", "D", "E").map { addr(it, "$it@x.org") }, emptyList(), emptySet(), "me"),
     )
 
-    @Test fun noRecipientsIsNull() = assertNull(ThreadRules.recipientNames(emptyList(), emptyList(), null, "me"))
+    @Test fun noRecipientsIsNull() = assertNull(ThreadRules.recipientNames(emptyList(), emptyList(), emptySet(), "me"))
 
     @Test fun fullAddressHasTheNameWhenThereIsOne() {
         assertEquals("Ali <a@x.org>", ThreadRules.fullAddress(addr(" Ali ", "a@x.org")))

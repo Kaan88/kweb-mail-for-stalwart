@@ -95,11 +95,14 @@ object ThreadRules {
     }
 
     /**
-     * "Block sender" is offered for a message that has a sender address other than the user's own ([myAddress]).
-     * The core refuses the user's own addresses (it knows the identities); this only spares the obvious one.
+     * "Block sender" is offered for a message that has a sender address other than the user's own ([own]: the login and
+     * every sending identity, lower case). The core refuses the user's own addresses too; this keeps the entry away.
      */
-    fun canBlockSender(header: MessageHeader, myAddress: String?): Boolean =
-        header.fromEmail.isNotBlank() && !header.fromEmail.equals(myAddress, ignoreCase = true)
+    fun canBlockSender(header: MessageHeader, own: Set<String>): Boolean =
+        header.fromEmail.isNotBlank() && !isOwn(header.fromEmail, own)
+
+    /** Whether [email] is one of the user's own addresses ([own], lower case: the login and the identities). */
+    fun isOwn(email: String, own: Set<String>): Boolean = email.trim().lowercase() in own
 
     /** Delete on any of these removes mail for good: one of them is in Trash. */
     fun deletesForever(messages: List<MessageHeader>, targetIds: List<String>, mailboxes: List<Mailbox>): Boolean {
@@ -108,14 +111,14 @@ object ThreadRules {
     }
 
     /**
-     * The names of the line under the sender, "to me, Ayşe": [me] (the account's address, when it
-     * is one) comes out as [meLabel] and first, others by first name, at most [limit] of them and
-     * then "+n". Null when there are no recipients.
+     * The names of the line under the sender, "to me, Ayşe": the user's own addresses ([own], lower case: the login and
+     * every identity, so mail to an alias is "me" too) come out as one [meLabel], first; others by first name, at most
+     * [limit] of them and then "+n". Null when there are no recipients.
      */
-    fun recipientNames(to: List<Address>, cc: List<Address>, me: String?, meLabel: String, limit: Int = 3): String? {
-        val all = (to + cc).distinctBy { it.email.lowercase() }
-        val isMe = { a: Address -> me != null && a.email.equals(me, ignoreCase = true) }
-        val names = all.filter(isMe).map { meLabel } + all.filterNot(isMe).map { firstName(it) }
+    fun recipientNames(to: List<Address>, cc: List<Address>, own: Set<String>, meLabel: String, limit: Int = 3): String? {
+        val all = (to + cc).distinctBy { it.email.trim().lowercase() }
+        val isMe = { a: Address -> isOwn(a.email, own) }
+        val names = (if (all.any(isMe)) listOf(meLabel) else emptyList()) + all.filterNot(isMe).map { firstName(it) }
         if (names.isEmpty()) return null
         val shown = names.take(limit).joinToString(", ")
         return if (names.size > limit) "$shown +${names.size - limit}" else shown

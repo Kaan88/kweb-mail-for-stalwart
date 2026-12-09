@@ -135,7 +135,7 @@ fun MessageCard(
     expanded: Boolean,
     body: BodyState?,
     remoteAllowed: Boolean,
-    myAddress: String?,
+    ownAddresses: Set<String>,
     busyBlobId: String?,
     actions: CardActions,
     /** How far the download of the attachment named by [busyBlobId] is; null when not known (a plain spinner). */
@@ -200,7 +200,7 @@ fun MessageCard(
                 )
             }
         } else {
-            ExpandedHeader(header, sender, initial, body, myAddress, actions, labelNames, unsubscribe, crypto, refused, senderCheck)
+            ExpandedHeader(header, sender, initial, body, ownAddresses, actions, labelNames, unsubscribe, crypto, refused, senderCheck)
             Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
                 // Mail the core opened (decrypted, or taken out of opaque signed data) is shown from the core's copy alone;
                 // remote content stays off for it when the core says so, whatever the user allowed.
@@ -221,7 +221,7 @@ private fun ExpandedHeader(
     sender: String,
     initial: String,
     body: BodyState?,
-    myAddress: String?,
+    ownAddresses: Set<String>,
     actions: CardActions,
     labelNames: List<String>,
     unsubscribe: UnsubEntry?,
@@ -235,7 +235,7 @@ private fun ExpandedHeader(
     val to = loaded?.to ?: header.to
     val cc = loaded?.cc.orEmpty()
     val meLabel = stringResource(R.string.thread_me)
-    val names = remember(to, cc, myAddress, meLabel) { ThreadRules.recipientNames(to, cc, myAddress, meLabel) }
+    val names = remember(to, cc, ownAddresses, meLabel) { ThreadRules.recipientNames(to, cc, ownAddresses, meLabel) }
     // Short, as in the list; the full date and time are in the details a tap on the names opens.
     val yesterday = stringResource(R.string.list_yesterday)
     val time = remember(header.receivedAt, yesterday) {

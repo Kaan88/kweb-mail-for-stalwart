@@ -295,7 +295,7 @@ fun SharedMessageScreen(route: Route.SharedMail, onBack: () -> Unit, onCompose: 
                         expanded = true,
                         body = BodyState.Loaded(shared.body),
                         remoteAllowed = state.remoteAllowed,
-                        myAddress = null,
+                        ownAddresses = emptySet(),
                         busyBlobId = busyBlobId,
                         account = route.account,
                         actions = CardActions(

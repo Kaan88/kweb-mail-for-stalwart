@@ -62,7 +62,6 @@ data class ThreadState(
     /** Messages whose remote content the user allowed. Not remembered beyond this screen. */
     val remoteAllowed: Set<String> = emptySet(),
     val mailboxes: List<Mailbox> = emptyList(),
-    val myAddress: String? = null,
     /** The user's own addresses (the sign-in name and the identities), lower case. */
     val ownAddresses: Set<String> = emptySet(),
     /** The cache has been read at least once. */
@@ -221,7 +220,7 @@ class ThreadViewModel(app: Application, private val acct: AccountSession, privat
         val s = stateFlow.value
         for (id in s.expanded) {
             val header = s.messages.firstOrNull { it.id == id } ?: continue
-            if (s.myAddress != null && header.fromEmail.equals(s.myAddress, ignoreCase = true)) continue
+            if (ThreadRules.isOwn(header.fromEmail, s.ownAddresses)) continue
             unsubscribe.check(id)
             senders.check(id)
         }
@@ -430,7 +429,6 @@ class ThreadViewModel(app: Application, private val acct: AccountSession, privat
                     expanded = expanded,
                     scrollToId = ThreadRules.keptTarget(old.scrollToId, old.messages.isEmpty(), messages, route.messageId),
                     mailboxes = mailboxes,
-                    myAddress = me?.takeIf { '@' in it },
                     ownAddresses = own + listOfNotNull(me?.takeIf { '@' in it }?.trim()?.lowercase()),
                     loaded = true,
                     refused = refusedNow,

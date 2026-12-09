@@ -687,7 +687,7 @@ fun ThreadScreen(
                         messageCount = state.messages.size,
                         body = state.bodies[header.id],
                         remoteAllowed = header.id in state.remoteAllowed,
-                        myAddress = state.myAddress,
+                        ownAddresses = state.ownAddresses,
                         busyBlobId = busyBlobId,
                         download = activeDownload?.progress,
                         labelNames = LabelRules.namesOf(labelsState.byMessage[header.id], labelsState.labels),
@@ -723,7 +723,7 @@ fun ThreadScreen(
                             onReplyAll = { vm.startDraft(DraftKind.ReplyAll(header.id)) },
                             onForward = { vm.startDraft(DraftKind.Forward(header.id)) },
                             onFilterLike = { onFilterLike(header.id) },
-                            onBlockSender = if (ThreadRules.canBlockSender(header, state.myAddress)) {
+                            onBlockSender = if (ThreadRules.canBlockSender(header, state.ownAddresses)) {
                                 { blockingId = header.id }
                             } else {
                                 null
