@@ -117,7 +117,7 @@ CI is `.github/workflows/ci.yml` (core job, then android job that uploads the AP
 
 ## How the owner wants to work
 
-- Commit and push only when asked, and each separately. Commit messages are short and plain, with a one-line summary and a paragraph on why.
+- Commit and push finished work without asking (owner, 2026-12-06); a release only after the owner's yes. Commit messages are short and plain, with a one-line summary and a paragraph on why.
 - Answers are short and plain: say what changed, what was checked, what was not.
 - The owner's real server and mailbox are theirs. Never use them for destructive experiments; use the local test server and the emulator (see `dev/README.md`). The real phone is only for what they cannot show: delivery over hours, reboot, battery behaviour.
 - Credentials: never read, print or commit secrets. The owner keeps encrypted backups of the release keystore and the GitLab token for F-Droid in the private repository `Kaan88/secrets` (`kweb-mail-release-signing.tar.gz.enc`; `dev/README.md`, "Release"); touch them only when the owner asks. The working copy of the key is `~/tools/kweb-release/`. A file the owner keeps outside the repository with server credentials exists, and is not needed. Do not open it unless the owner confirms it is truly necessary. Test credentials for the local server live under `~/tools/stalwart-test/etc/` outside the repository; using the `tester` login of that local server is fine.
