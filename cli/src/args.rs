@@ -8,7 +8,7 @@ pub const USAGE: &str = "\
 kweb: a developer tool that drives kweb-core against a Stalwart server.
 
 Usage:
-  kweb sign-in <server-url>   sign in through the browser
+  kweb sign-in <server-url>   sign in through the browser ($KWEB_NO_BROWSER: print the address only)
   kweb status                 show the account
   kweb inbox [-n N]           sync, then show the newest N Inbox messages (default 20)
   kweb mailboxes              sync, then list mailboxes with totals and whether they notify

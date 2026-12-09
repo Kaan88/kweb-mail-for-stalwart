@@ -75,7 +75,10 @@ pub fn run(core: &Arc<Core>, command: Command) -> Result<(), String> {
 fn sign_in(core: &Core, server_url: String) -> Result<(), String> {
     let url = core.begin_sign_in(server_url).map_err(|e| e.to_string())?;
     println!("Open this address to sign in:\n{url}");
-    if let Err(e) = open_browser(&url) {
+    // KWEB_NO_BROWSER: only print the address (for a sign-in finished by a script or elsewhere).
+    if std::env::var_os("KWEB_NO_BROWSER").is_some() {
+        println!("(KWEB_NO_BROWSER is set: open the address yourself)");
+    } else if let Err(e) = open_browser(&url) {
         println!("(could not open the browser: {e}; open the address yourself)");
     }
     println!("Waiting for the browser (up to 5 minutes)...");
