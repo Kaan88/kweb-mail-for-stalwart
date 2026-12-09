@@ -187,7 +187,7 @@ sealed interface Route {
     /** Signing in again to the same account (the token was refused). */
     data object SignInAgain : Route
 
-    /** Adding another account (step A: reached from a row in Settings that only debug builds show). */
+    /** Adding another account (from Settings, the account sheet and the "Send from" sheet). */
     data object AddAccount : Route
 }
 

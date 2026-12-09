@@ -24,7 +24,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
-import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -33,6 +32,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import kotlin.coroutines.cancellation.CancellationException
@@ -70,12 +70,6 @@ object RouteMotionRules {
     }
 }
 
-/**
- * False for a screen that is not the top of the stack: shown under a back gesture or still animating away.
- * Such a screen takes no touch and its back handlers are off; a screen can also skip costly work while it is false.
- */
-val LocalRouteActive = compositionLocalOf { true }
-
 /** A screen of one account; two equal routes of different accounts are different screens. */
 private data class Shown(val account: String, val route: Route)
 
@@ -88,9 +82,10 @@ private class InertBack(override val lifecycle: Lifecycle) : OnBackPressedDispat
  * The top of the back stack, animated: pushes slide in, pops slide out, and the system back gesture
  * drags the top screen away with the one underneath visible (predictive back). The gesture is only
  * this host's when no screen's own back handler is on (a sheet, the drawer, a selection, a form that
- * asks): those are registered later, so they win and no preview shows. Only the top screen is active
- * ([LocalRouteActive]): the one under a drag and the ones animating away take no touch and their back
- * handlers are off, so they cannot take a gesture or open a second screen.
+ * asks): those are registered later, so they win and no preview shows. Only the top screen is active:
+ * the one under a drag and the ones animating away take no touch, are hidden from accessibility services
+ * (TalkBack cannot focus or click them) and their back handlers are off, so they cannot take a gesture or
+ * open a second screen.
  *
  * [onShowing] names the routes composed right now, so that their view model stores and saved state are
  * kept until the screen has really gone.
@@ -180,10 +175,10 @@ fun RouteHost(
             }
         }
         val active = shown == top.value
-        Box {
+        // A screen that is not on top is out of the accessibility tree too: a pointer blocker does not stop TalkBack's clicks.
+        Box(if (active) Modifier else Modifier.clearAndSetSemantics { }) {
             CompositionLocalProvider(
                 LocalOnBackPressedDispatcherOwner provides (if (active && realBack != null) realBack else inert),
-                LocalRouteActive provides active,
             ) { content(shown.route) }
             if (!active) {
                 // Takes every touch, so that a leaving or previewed screen cannot be tapped.
