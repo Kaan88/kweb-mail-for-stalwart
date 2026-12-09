@@ -12,6 +12,11 @@ class UiPrefs(context: Context) {
         get() = prefs.getBoolean(ASKED, false)
         set(value) = prefs.edit { putBoolean(ASKED, value) }
 
+    /** The Inbox's "notifications are off" bar was closed; it comes back only after notifications were on again. */
+    var notificationsOffBarClosed: Boolean
+        get() = prefs.getBoolean(OFF_BAR_CLOSED, false)
+        set(value) = prefs.edit { putBoolean(OFF_BAR_CLOSED, value) }
+
     /** The key of the chosen theme (`ThemeChoice.key`); null until the user picks one. */
     var theme: String?
         get() = prefs.getString(THEME, null)
@@ -222,5 +227,6 @@ class UiPrefs(context: Context) {
         const val THEME_MODE = "theme_mode"
         const val PURE_BLACK = "theme_pure_black"
         const val ASKED = "notification_permission_asked"
+        const val OFF_BAR_CLOSED = "notifications_off_bar_closed"
     }
 }

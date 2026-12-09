@@ -93,4 +93,14 @@ class DeliveryRulesTest {
         assertEquals(listOf("b"), OtherAccounts.toOffer("a", accounts).map { it.id })
         assertEquals(emptyList<String>(), OtherAccounts.toOffer("b", accounts).map { it.id })
     }
+
+    @Test fun theOffBarShowsAfterTheRequestWasAnsweredAndUntilClosed() {
+        // Not before the system's own question.
+        assertFalse(NotificationFix.showsOffBar(33, enabled = false, askedBefore = false, closed = false))
+        assertTrue(NotificationFix.showsOffBar(33, enabled = false, askedBefore = true, closed = false))
+        assertFalse(NotificationFix.showsOffBar(33, enabled = false, askedBefore = true, closed = true))
+        assertFalse(NotificationFix.showsOffBar(33, enabled = true, askedBefore = true, closed = false))
+        // Before Android 13 nothing is asked: the app's switch is off.
+        assertTrue(NotificationFix.showsOffBar(29, enabled = false, askedBefore = false, closed = false))
+    }
 }

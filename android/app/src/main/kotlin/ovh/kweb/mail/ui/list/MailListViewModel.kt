@@ -13,7 +13,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -21,6 +24,7 @@ import kotlinx.coroutines.withContext
 import ovh.kweb.mail.R
 import ovh.kweb.mail.background.Background
 import ovh.kweb.mail.background.CheckScheduler
+import ovh.kweb.mail.background.DeliveryMode
 import ovh.kweb.mail.ui.MailActions
 import ovh.kweb.mail.ui.SessionState
 import ovh.kweb.mail.ui.UiMessage
@@ -61,6 +65,8 @@ data class MailListState(
     val loaded: Boolean = false,
     /** The cache knows the mailboxes, so a first sync has happened. */
     val synced: Boolean = false,
+    /** Why the first sync could not finish, in the core's words ([FirstSyncRules]); null while it runs or once it is done. */
+    val firstSyncFailure: String? = null,
     val refreshing: Boolean = false,
     /** Older mail is being fetched from the server. */
     val loadingOlder: Boolean = false,
@@ -154,6 +160,13 @@ class MailListViewModel(app: Application, private val session: AccountSession) :
         viewModelScope.launch { reloads.receiveAsFlow().collect { load() } }
         viewModelScope.launch { session.cacheChanges.collect { reload() } }
         viewModelScope.launch { Outbox.sent(session.record.id).collect { hold(it) } }
+        // Before the first sync: whether it is running or why it could not finish.
+        viewModelScope.launch {
+            combine(session.status, stateFlow.map { it.synced }.distinctUntilChanged()) { status, synced -> status to synced }.collect { (status, synced) ->
+                val google = session.settings.deliveryMode == DeliveryMode.Google
+                stateFlow.update { it.copy(firstSyncFailure = FirstSyncRules.failure(it.firstSyncFailure, status, synced, google)) }
+            }
+        }
         viewModelScope.launch {
             SessionState.signedIn.collect { signedIn ->
                 when (signedIn) {
@@ -230,6 +243,12 @@ class MailListViewModel(app: Application, private val session: AccountSession) :
         stateFlow.update { it.fresh(selectedId = it.selectedId, filter = filter).copy(selectedLabelId = it.selectedLabelId, fromHome = false) }
         listState.requestScrollToItem(0)
         reload()
+    }
+
+    /** "Try again" under a first sync that could not finish: the failure goes until the next try says otherwise. */
+    fun retryFirstSync() {
+        stateFlow.update { it.copy(firstSyncFailure = null) }
+        refresh()
     }
 
     /** Pull to refresh: ask the live connection for a pass, or queue a check when it is not up. */

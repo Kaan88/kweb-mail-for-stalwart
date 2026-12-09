@@ -27,6 +27,12 @@
 
     <!-- Mail list -->
     <string name="inbox_first_sync">The first sync is running. Your mail will appear here in a moment.</string>
+    <string name="inbox_first_sync_failed">Your mail could not be fetched yet</string>
+    <string name="inbox_first_sync_failed_hint">Check the connection and try again. It goes on trying by itself too. The reason given: %1$s</string>
+    <string name="inbox_first_sync_retry">Try again</string>
+    <string name="list_notifications_off">Notifications are off, so new mail is not announced. Tap to fix it in the Delivery check.</string>
+    <string name="list_notifications_off_open">open the Delivery check</string>
+    <string name="list_notifications_off_close">Close this hint</string>
     <string name="action_mark_unread">Mark unread</string>
     <plurals name="unread_count">
         <item quantity="one">%d unread message</item>

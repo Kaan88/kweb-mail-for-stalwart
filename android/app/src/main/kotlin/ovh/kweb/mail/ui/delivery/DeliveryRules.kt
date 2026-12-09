@@ -68,6 +68,14 @@ object NotificationFix {
     /** The one-time request when the Inbox first opens. */
     fun shouldAskOnArrival(sdk: Int, permissionGranted: Boolean, askedBefore: Boolean): Boolean =
         sdk >= RUNTIME_PERMISSION_SDK && !permissionGranted && !askedBefore
+
+    /**
+     * The Inbox's bar that says notifications are off and leads to the Delivery check: only once the one-time request
+     * was answered (before Android 13 there is none, the app's switch in the system settings is what is off), and not
+     * after the user closed it. [enabled]: the app may post notifications at all.
+     */
+    fun showsOffBar(sdk: Int, enabled: Boolean, askedBefore: Boolean, closed: Boolean): Boolean =
+        !enabled && !closed && (sdk < RUNTIME_PERMISSION_SDK || askedBefore)
 }
 
 /** What signing out would lose: mail that never reached the server. */

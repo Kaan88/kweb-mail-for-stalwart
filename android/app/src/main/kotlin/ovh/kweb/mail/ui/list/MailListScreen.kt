@@ -80,6 +80,7 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.SwipeToDismissBox
 import androidx.compose.material3.SwipeToDismissBoxValue
+import androidx.compose.material3.Button
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
@@ -526,6 +527,8 @@ fun MailListScreen(
             },
         ) { padding ->
             Column(Modifier.padding(padding).fillMaxSize()) {
+                // Notifications were refused: one quiet bar in the Inbox leads to the Delivery check, until it is closed.
+                if (current?.role == "inbox" && state.selectedLabelId == null && !selecting) NotificationsOffBar(onOpenDeliveryCheck)
                 // A message the server refused comes first, then a quiet count of what is only waiting.
                 state.failedDraftId?.let { id -> OutboxBar(failed = true, count = 0, onClick = { onCompose(id) }) }
                 // The message held back for Undo has its own bar; the count is of the others.
@@ -544,7 +547,7 @@ fun MailListScreen(
                         verticalArrangement = Arrangement.spacedBy(3.dp),
                     ) {
                         if (state.rows.isEmpty()) {
-                            item { EmptyState(state, Modifier.fillParentMaxSize()) }
+                            item { EmptyState(state, Modifier.fillParentMaxSize(), onRetry = vm::retryFirstSync) }
                         }
                         itemsIndexed(state.rows, key = { _, row -> SelectionRules.key(row, state.byMessage) }) { index, row ->
                             key(state.swipeEpoch) {
@@ -724,6 +727,52 @@ private fun OutboxBar(failed: Boolean, count: Int, onClick: (() -> Unit)?) {
                 fontWeight = FontWeight.Bold,
                 style = MaterialTheme.typography.labelLarge,
             )
+        }
+    }
+}
+
+/**
+ * "Notifications are off" in the Inbox once the user refused them (or switched them off for the app), with a way to the
+ * Delivery check, which knows how to put them back. Closing it is remembered until notifications were on again.
+ */
+@Composable
+private fun NotificationsOffBar(onOpen: () -> Unit) {
+    val context = LocalContext.current
+    val prefs = remember(context) { UiPrefs(context) }
+    var enabled by remember { mutableStateOf(true) }
+    var asked by remember { mutableStateOf(prefs.notificationPermissionAsked) }
+    var closed by remember { mutableStateOf(prefs.notificationsOffBarClosed) }
+    // Read again on every return: the system's question, the Delivery check or the system settings may have changed it.
+    LifecycleResumeEffect(prefs) {
+        enabled = androidx.core.app.NotificationManagerCompat.from(context).areNotificationsEnabled()
+        asked = prefs.notificationPermissionAsked
+        if (enabled && prefs.notificationsOffBarClosed) prefs.notificationsOffBarClosed = false
+        closed = prefs.notificationsOffBarClosed
+        onPauseOrDispose { }
+    }
+    if (!NotificationFix.showsOffBar(Build.VERSION.SDK_INT, enabled, asked, closed)) return
+    val colors = MaterialTheme.colorScheme
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(colors.surfaceContainerHigh)
+            .clickable(onClickLabel = stringResource(R.string.list_notifications_off_open), onClick = onOpen)
+            .padding(start = 14.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            stringResource(R.string.list_notifications_off),
+            modifier = Modifier.weight(1f).padding(vertical = 10.dp),
+            color = colors.onSurfaceVariant,
+            style = MaterialTheme.typography.labelLarge,
+        )
+        IconButton(onClick = {
+            prefs.notificationsOffBarClosed = true
+            closed = true
+        }) {
+            Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.list_notifications_off_close), tint = colors.onSurfaceVariant)
         }
     }
 }
@@ -1206,10 +1255,21 @@ internal fun FolderIcon(role: String?, modifier: Modifier = Modifier, tint: andr
 }
 
 @Composable
-private fun EmptyState(state: MailListState, modifier: Modifier) {
+private fun EmptyState(state: MailListState, modifier: Modifier, onRetry: () -> Unit) {
     Box(modifier, contentAlignment = Alignment.Center) {
+        val failure = state.firstSyncFailure
         // Until the first read has finished, "empty" only means "not here yet".
-        if (state.loaded) {
+        if (state.loaded && !state.synced && state.selectedLabelId == null && failure != null) {
+            // The first sync could not finish (offline after the sign-in, the server refused): say why and offer a new try.
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                EmptyNote(
+                    R.drawable.ic_inbox,
+                    stringResource(R.string.inbox_first_sync_failed),
+                    hint = stringResource(R.string.inbox_first_sync_failed_hint, failure),
+                )
+                Button(onClick = onRetry) { Text(stringResource(R.string.inbox_first_sync_retry)) }
+            }
+        } else if (state.loaded) {
             EmptyNote(
                 if (state.selectedLabelId != null) R.drawable.ic_label else R.drawable.ic_inbox,
                 stringResource(if (state.selectedLabelId != null) R.string.labels_list_empty else R.string.list_empty),
