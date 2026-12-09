@@ -20,6 +20,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.platform.LocalResources
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
@@ -94,11 +97,14 @@ fun AppContent(app: AppViewModel = viewModel()) {
     val rows by switcher.rows.collectAsStateWithLifecycle()
     val application = LocalContext.current.applicationContext as Application
 
-    when (signedIn) {
-        null -> Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
-        false -> SignInScreen()
+    val failed by app.failed.collectAsStateWithLifecycle()
+    val active by ovh.kweb.mail.accounts.Accounts.active.collectAsStateWithLifecycle()
+    when (AccountOpening.screen(signedIn, session?.record?.id, active?.id, failed?.id)) {
+        // The accounts are being read, or the active one's session is opening (a cold start): a plain background.
+        AccountOpening.Screen.BLANK -> Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
+        AccountOpening.Screen.SIGN_IN -> SignInScreen()
         // The screens of one account: its own view models (they hold its session), dropped on a switch.
-        true -> {
+        AccountOpening.Screen.ACCOUNT, AccountOpening.Screen.BROKEN -> {
           // The snackbar and its collectors are not inside the key of the account: a message sent right after a switch must reach the screen.
           val snackbar = remember { SnackbarHostState() }
           val resources = LocalResources.current
@@ -115,9 +121,10 @@ fun AppContent(app: AppViewModel = viewModel()) {
                   if (result == SnackbarResult.ActionPerformed) offer.accept()
               }
           }
+          val broken = failed
           session.let { current ->
             if (current == null) {
-                BrokenAccount(app, snackbar)
+                if (broken != null) BrokenAccount(app, broken, snackbar)
             } else {
                 key(current.record.id) {
                     val owner = remember(current.record.id) { AccountStoreOwner(application, current, app.accountStore) }
@@ -135,20 +142,58 @@ fun AppContent(app: AppViewModel = viewModel()) {
     }
 }
 
-/** The active account's cache cannot be opened and no other account can take its place: the one thing to do is to remove it. */
+/**
+ * The active account could not be opened and no other account can take its place. It is named (login and server), may
+ * be opened again ("Try again": a passing failure, such as a full disk, goes away), or removed after a question that
+ * names it and says what goes with it.
+ */
 @Composable
-private fun BrokenAccount(app: AppViewModel, snackbar: SnackbarHostState) {
+private fun BrokenAccount(app: AppViewModel, record: ovh.kweb.mail.accounts.AccountRecord, snackbar: SnackbarHostState) {
+    val label = remember(record) { "${record.username} · ${ovh.kweb.mail.accounts.AccountLabels.host(record.serverUrl)}" }
+    var asking by remember(record.id) { mutableStateOf(false) }
     Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         androidx.compose.foundation.layout.Column(
             Modifier.align(Alignment.Center).padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
-            androidx.compose.material3.Text(stringResource(R.string.accounts_broken_title), style = MaterialTheme.typography.titleMedium)
-            androidx.compose.material3.Button(onClick = app::removeBrokenAccount, modifier = Modifier.padding(top = 16.dp)) {
+            androidx.compose.material3.Text(
+                stringResource(R.string.accounts_broken_title),
+                style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.semantics { heading() },
+            )
+            androidx.compose.material3.Text(
+                label,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.padding(top = 8.dp),
+            )
+            androidx.compose.material3.Button(onClick = app::retryOpen, modifier = Modifier.padding(top = 24.dp)) {
+                androidx.compose.material3.Text(stringResource(R.string.accounts_broken_retry))
+            }
+            androidx.compose.material3.TextButton(onClick = { asking = true }, modifier = Modifier.padding(top = 8.dp)) {
                 androidx.compose.material3.Text(stringResource(R.string.accounts_broken_remove))
             }
         }
         SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
+    }
+    if (asking) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { asking = false },
+            title = { androidx.compose.material3.Text(stringResource(R.string.accounts_remove_title, label)) },
+            text = { androidx.compose.material3.Text(stringResource(R.string.accounts_broken_remove_text)) },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    asking = false
+                    app.removeBrokenAccount(record.id)
+                }) { androidx.compose.material3.Text(stringResource(R.string.accounts_broken_remove)) }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { asking = false }) {
+                    androidx.compose.material3.Text(stringResource(R.string.cancel))
+                }
+            },
+        )
     }
 }
 

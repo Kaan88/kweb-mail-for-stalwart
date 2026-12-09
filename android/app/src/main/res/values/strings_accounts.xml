@@ -17,6 +17,8 @@
     <string name="accounts_open_failed">An account could not be opened. Showing another one.</string>
     <string name="accounts_broken_title">This account cannot be opened</string>
     <string name="accounts_broken_remove">Remove account</string>
+    <string name="accounts_broken_retry">Try again</string>
+    <string name="accounts_broken_remove_text">Everything of this account on this phone is deleted: its mail, its settings, and drafts and messages that never reached the server, which are then lost. What is on the server stays there; signing in again brings it back.</string>
     <string name="accounts_send_from">Send from</string>
     <string name="accounts_settings_account">Account</string>
     <string name="accounts_remove">Remove account</string>

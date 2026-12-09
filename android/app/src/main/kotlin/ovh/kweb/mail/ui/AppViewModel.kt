@@ -8,6 +8,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -55,6 +56,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The account whose screens are shown, with its Core; null until the accounts are read and when there is none. */
     val session: StateFlow<AccountSession?> get() = sessionFlow
+
+    private val failedFlow = MutableStateFlow<AccountRecord?>(null)
+
+    /**
+     * The active account when opening it failed and no other account could be shown instead; null while it opens and
+     * once it is open. Only this makes the app show the "cannot be opened" screen ([AccountOpening]).
+     */
+    val failed: StateFlow<AccountRecord?> get() = failedFlow
+
+    /** Bumped by "Try again": the active account is opened once more. */
+    private val openTries = MutableStateFlow(0)
 
     private val offerChannel = Channel<SwitchOffer>(Channel.BUFFERED)
 
@@ -105,21 +117,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         // The account was changed (a sign-in finished, one was removed, a notification of another was tapped).
         viewModelScope.launch {
-            Accounts.active.collect { record ->
+            combine(Accounts.active, openTries) { record, _ -> record }.collect { record ->
+                // Opening: the app shows a plain background, never the broken screen, until this attempt has an answer.
+                failedFlow.value = null
                 // Opening the session may open the cache: off the main thread.
-                val opened = record?.let { r -> withContext(Dispatchers.IO) { runCatching { Accounts.session(r.id) }.getOrNull() } }
+                val opened = record?.let { r -> withContext(Dispatchers.IO) { openSession(r.id) } }
                 if (record != null && opened == null) {
-                    // This account's cache cannot be opened: show another one, and say so. With none left, the screen offers to remove it.
+                    // This account's cache cannot be opened: show another one, and say so. With none left, the screen offers
+                    // to try again or to remove it.
                     val fallback = withContext(Dispatchers.IO) {
-                        Accounts.records.value.firstOrNull { other ->
-                            other.id != record.id && runCatching { Accounts.session(other.id) }.getOrNull() != null
-                        }
+                        Accounts.records.value.firstOrNull { other -> other.id != record.id && openSession(other.id) != null }
                     }
                     if (fallback != null) {
                         messageChannel.trySend(R.string.accounts_open_failed)
                         withContext(Dispatchers.IO) { Accounts.setActive(fallback.id) }
                         return@collect
                     }
+                    failedFlow.value = record
                 }
                 // The Home tab is on or off for the whole app (the bar must not change with the account); read before
                 // the screens appear so the app can open on it. An older install settles it from its first account.
@@ -224,10 +238,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return withTimeoutOrNull(SWITCH_WAIT_MILLIS) { sessionFlow.first { it?.record?.id == id } } != null
     }
 
-    /** The account that cannot be opened is taken off the list (its files go, nothing can be revoked). */
-    fun removeBrokenAccount() {
+    /** The session of [id], opened if need be (blocks); null when it cannot be opened, which is logged. */
+    private fun openSession(id: String): AccountSession? = try {
+        Accounts.session(id)
+    } catch (e: Exception) {
+        Log.e(Background.TAG, "opening an account failed", e)
+        null
+    }
+
+    /** "Try again" on the screen of an account that could not be opened. */
+    fun retryOpen() = openTries.update { it + 1 }
+
+    /**
+     * The account that cannot be opened ([id], the one the screen named and the user confirmed) is taken off the list:
+     * its files go, nothing can be revoked. Nothing happens when another account is shown by now.
+     */
+    fun removeBrokenAccount(id: String) {
         viewModelScope.launch {
-            val id = Accounts.active.value?.id ?: return@launch
+            if (failedFlow.value?.id != id) return@launch
             runCatching { withContext(Dispatchers.IO) { Accounts.remove(id) } }
             SessionState.set(Accounts.records.value.isNotEmpty())
         }
