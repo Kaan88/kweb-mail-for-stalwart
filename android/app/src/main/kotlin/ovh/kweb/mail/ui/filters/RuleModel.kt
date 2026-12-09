@@ -108,19 +108,24 @@ object RuleModel {
     private val SIZE = Regex("[0-9]+[KMGkmg]?")
     private const val LOCAL_EMAIL_CHARS = ".!#$%&'*+/=?^_`{|}~-"
 
-    val FIELDS = listOf("from", "to", "cc", "subject", "header", "size", "body", "attachment", "all")
+    val FIELDS = listOf("from", "to", "cc", "delivered_to", "subject", "header", "size", "body", "attachment", "all")
     val ACTIONS = listOf("move", "copy", "forward", "mark_read", "star", "add_label", "discard", "reject", "keep")
     private val TEXT_COMPARATORS = listOf("contains", "not_contains", "is", "not_is", "starts_with", "ends_with", "matches", "regex")
     private val ADDRESS_COMPARATORS = TEXT_COMPARATORS + listOf("address_is", "domain_is")
+    /** The envelope recipient ("Delivered to", Bulwark 01fa979): the whole address, its domain, or a part of it. */
+    private val DELIVERED_COMPARATORS = listOf("address_is", "domain_is", "contains")
 
     // ---- what the server allows ----
 
     fun fieldsFor(caps: FilterCapabilities, current: String? = null): List<String> =
-        FIELDS.filter { it == current || (it != "body" || caps.body) && (it != "attachment" || caps.mime) }
+        FIELDS.filter {
+            it == current || (it != "body" || caps.body) && (it != "attachment" || caps.mime) && (it != "delivered_to" || caps.envelope)
+        }
 
     fun comparatorsFor(field: String, caps: FilterCapabilities, current: String? = null): List<String> {
         val all = when (field) {
             "from", "to", "cc" -> ADDRESS_COMPARATORS
+            "delivered_to" -> DELIVERED_COMPARATORS
             "subject", "header", "body" -> TEXT_COMPARATORS
             "size" -> listOf("greater_than", "less_than")
             "attachment" -> listOf("has_any", "has_type")
@@ -378,6 +383,7 @@ object RuleModel {
             if (c.comparator == "regex" && !caps.regex) return RuleProblem.Unsupported(i)
             if (c.field == "body" && !caps.body) return RuleProblem.Unsupported(i)
             if (c.field == "attachment" && !caps.mime) return RuleProblem.Unsupported(i)
+            if (c.field == "delivered_to" && !caps.envelope) return RuleProblem.Unsupported(i)
             if (c.field == "header" && !HEADER_NAME.matches(c.headerName.trim())) return RuleProblem.BadHeader(i)
             if (!needsValue(c)) return@forEachIndexed
             val v = valueOut(c)

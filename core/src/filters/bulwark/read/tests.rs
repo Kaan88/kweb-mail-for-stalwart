@@ -13,7 +13,11 @@ fn meta() -> Metadata {
 
 fn written(external: &str, reqs: &[String]) -> String {
     let e = ext(&["fileinto", "mailbox", "mailboxid", "regex", "date", "relational"]);
-    generate(&meta(), external, &Options { external_requires: reqs, include_vacation: false, extensions: &e })
+    generate(
+        &meta(),
+        external,
+        &Options { external_requires: reqs, include_vacation: false, extensions: &e, ..Default::default() },
+    )
 }
 
 fn parsed(text: &str) -> Parsed {
@@ -35,6 +39,7 @@ fn a_script_made_by_the_generator_reads_and_writes_back_identically() {
             external_requires: &p.external_requires,
             include_vacation: p.meta.include_vacation,
             extensions: &ext(&["fileinto", "mailbox", "mailboxid", "regex", "date", "relational"]),
+            ..Default::default()
         },
     );
     assert_eq!(again, text);
@@ -49,7 +54,12 @@ fn the_external_section_and_its_requires_survive() {
     assert_eq!(p.external, external);
     assert_eq!(p.external_requires, ext(&["copy", "date", "fileinto", "mailbox", "mailboxid", "regex", "relational"]));
     let e = ext(&["fileinto", "mailbox", "mailboxid", "regex", "date", "relational"]);
-    let opts = Options { external_requires: &p.external_requires, include_vacation: false, extensions: &e };
+    let opts = Options {
+        external_requires: &p.external_requires,
+        include_vacation: false,
+        extensions: &e,
+        ..Default::default()
+    };
     assert_eq!(generate(&p.meta, &p.external, &opts), text);
 }
 
@@ -122,7 +132,7 @@ fn a_script_written_before_the_server_changed_its_extensions_is_still_ours() {
         generate(
             &meta(),
             "if true { keep; }",
-            &Options { external_requires: &[], include_vacation: false, extensions: e },
+            &Options { external_requires: &[], include_vacation: false, extensions: e, ..Default::default() },
         )
     };
     match read(&made(&before), &after) {
@@ -165,7 +175,11 @@ fn a_spam_guard_removed_by_hand_stays_opaque() {
         "spamtestplus",
         "comparator-i;ascii-numeric",
     ]);
-    let text = generate(&meta(), "", &Options { external_requires: &[], include_vacation: false, extensions: &e });
+    let text = generate(
+        &meta(),
+        "",
+        &Options { external_requires: &[], include_vacation: false, extensions: &e, ..Default::default() },
+    );
     assert!(text.contains("spamtest"));
     let edited = text.replace(", not spamtest :percent :value \"ge\" :comparator \"i;ascii-numeric\" \"50\"", "");
     assert_ne!(edited, text);

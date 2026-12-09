@@ -147,6 +147,10 @@ struct Srv {
     registrations: Vec<Value>,
     delay: Duration,
     reject: bool,
+    /// Answers to drop (as a 502) after the refresh was done: a reply lost on the way back.
+    lost_answers: u32,
+    /// The refresh token the last rotation retired, taken again as a retry (Stalwart 1.2.2).
+    previous_refresh: String,
     expires_in: u64,
     token_endpoint_override: Option<String>,
     /// What the metadata lists as `scopes_supported`; `None` leaves the field out.
@@ -202,11 +206,21 @@ async fn token(State(s): State<Shared>, body: Bytes) -> (StatusCode, Json<Value>
             }
             "refresh_token" => {
                 s.refresh_calls += 1;
-                if s.reject || field("refresh_token") != s.valid_refresh {
+                let retry = !s.previous_refresh.is_empty() && field("refresh_token") == s.previous_refresh;
+                if s.reject || (field("refresh_token") != s.valid_refresh && !retry) {
                     (StatusCode::BAD_REQUEST, json!({ "error": "invalid_grant", "error_description": "gone" }))
-                } else {
+                } else if s.lost_answers > 0 {
+                    s.lost_answers -= 1;
+                    s.previous_refresh = s.valid_refresh.clone();
                     s.rotations += 1;
                     s.valid_refresh = format!("R{}", s.rotations);
+                    (StatusCode::BAD_GATEWAY, json!({}))
+                } else {
+                    if !retry {
+                        s.previous_refresh = s.valid_refresh.clone();
+                        s.rotations += 1;
+                        s.valid_refresh = format!("R{}", s.rotations);
+                    }
                     (
                         StatusCode::OK,
                         json!({
@@ -242,6 +256,8 @@ async fn start_server() -> (String, Shared) {
         registrations: vec![],
         delay: Duration::ZERO,
         reject: false,
+        lost_answers: 0,
+        previous_refresh: String::new(),
         expires_in: 3600,
         token_endpoint_override: None,
         scopes_supported: None,
@@ -624,6 +640,19 @@ async fn a_caller_that_gives_up_mid_refresh_does_not_lose_the_rotated_token() {
     // And the renewed access token is there for the next caller, with no second refresh.
     assert_eq!(tokens.access_token().await.unwrap().token, "A2");
     assert_eq!(shared.lock().unwrap().refresh_calls, 1);
+}
+
+#[tokio::test]
+async fn a_lost_refresh_answer_is_asked_for_again_at_once() {
+    let (base, shared) = start_server().await;
+    let secrets = Arc::new(MemorySecrets::default());
+    let tokens = returning_user(&base, &shared, secrets.clone());
+    // The server rotated R1 to R2 but its answer never came: the old token is sent again within
+    // the server's grace period and the rotated one is kept.
+    shared.lock().unwrap().lost_answers = 1;
+    assert_eq!(tokens.access_token().await.unwrap().token, "A2");
+    assert_eq!(shared.lock().unwrap().refresh_calls, 2);
+    assert_eq!(stored(secrets.as_ref()).as_deref(), Some("R2"));
 }
 
 #[tokio::test]

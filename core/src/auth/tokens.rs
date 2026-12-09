@@ -12,6 +12,12 @@ use crate::{
 
 use super::{form, http, keep, secure_url, token_request, AccessToken, OAuthClient, TokenResponse};
 
+/// The waits before asking again after a refresh that failed without a word from the server.
+const RETRY_AFTER: [std::time::Duration; 2] = [std::time::Duration::from_secs(1), std::time::Duration::from_secs(3)];
+/// No retry after this long since the first try: the server's 60 s for a retry with the old
+/// token run from its rotation, and a try can take up to 30 s.
+const RETRY_WINDOW: std::time::Duration = std::time::Duration::from_secs(25);
+
 /// Cheap to clone. Owns the in-memory access token and the renewal logic.
 #[derive(Clone)]
 pub struct Tokens {
@@ -135,19 +141,29 @@ impl Inner {
             Ok(_) => return Err(Error::sign_in_needed("not signed in")),
             Err(e) => return Err(Error::temporary(format!("secret store: {e}"))),
         };
-        let token = match token_request(
-            &self.client.token_endpoint,
-            &[("grant_type", "refresh_token"), ("refresh_token", &refresh), ("client_id", &self.client.client_id)],
-        )
-        .await
-        {
-            Ok(t) => t,
-            Err(e @ Error::SignInNeeded { .. }) => {
-                // The server no longer takes this grant: drop it, so the app offers sign-in again.
-                self.forget(&mut cached);
-                return Err(e);
+        let started = Instant::now();
+        let mut retries = RETRY_AFTER.iter();
+        let token = loop {
+            let answer = token_request(
+                &self.client.token_endpoint,
+                &[("grant_type", "refresh_token"), ("refresh_token", &refresh), ("client_id", &self.client.client_id)],
+            )
+            .await;
+            match answer {
+                Ok(t) => break t,
+                Err(e @ Error::SignInNeeded { .. }) => {
+                    // The server no longer takes this grant: drop it, so the app offers sign-in again.
+                    self.forget(&mut cached);
+                    return Err(e);
+                }
+                // The answer may have been lost after the server rotated the grant. Stalwart (1.2.2
+                // on) takes the old token again as a retry only within 60 s of the rotation and
+                // revokes the grant for it later, so the retry comes now, not at the next sync.
+                Err(e) => match retries.next().filter(|_| started.elapsed() < RETRY_WINDOW) {
+                    Some(wait) => tokio::time::sleep(*wait).await,
+                    None => return Err(e),
+                },
             }
-            Err(e) => return Err(e),
         };
         // The new access token is good whatever happens to the store below.
         let t = keep(&token);

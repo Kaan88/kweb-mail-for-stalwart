@@ -238,7 +238,7 @@ impl Reader for CoreReader<'_> {
                 active: list.scripts.iter().find(|s| s.is_active).map(|s| s.id.clone()),
                 filters: name.and_then(|n| list.scripts.iter().find(|s| s.name == n).map(|s| s.id.clone())),
                 away_on,
-                vacation: list.scripts.iter().find(|s| s.name == "vacation").map(|s| s.id.clone()),
+                vacation: filter_store::server_vacation_id(&list.scripts),
             })
         })
     }
@@ -556,7 +556,7 @@ impl Writer for CoreWriter<'_> {
                 active: list.scripts.iter().find(|s| s.is_active).map(|s| s.id.clone()),
                 filters: name.and_then(|n| list.scripts.iter().find(|s| s.name == n).map(|s| s.id.clone())),
                 away_on,
-                vacation: list.scripts.iter().find(|s| s.name == "vacation").map(|s| s.id.clone()),
+                vacation: filter_store::server_vacation_id(&list.scripts),
             })
         })
     }

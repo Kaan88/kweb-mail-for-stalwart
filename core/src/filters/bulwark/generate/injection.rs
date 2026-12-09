@@ -194,7 +194,11 @@ fn nothing_a_user_types_can_add_a_statement() {
         .to_json();
         let m = Metadata::from_json(&json).unwrap();
         let include = g.below(2) == 0;
-        let out = generate(&m, "", &Options { external_requires: &[], include_vacation: include, extensions: &exts });
+        let out = generate(
+            &m,
+            "",
+            &Options { external_requires: &[], include_vacation: include, extensions: &exts, ..Default::default() },
+        );
         let comment = &out[..out.find("@metadata:end").unwrap()];
         assert!(!comment[2..].contains("*/"), "round {round}");
         let written = m.rules.iter().filter(|r| r.enabled && skip_reason(r).is_none()).count();

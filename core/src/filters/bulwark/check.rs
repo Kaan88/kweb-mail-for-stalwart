@@ -37,6 +37,8 @@ fn comparators(field: &str) -> &'static [&'static str] {
         "subject" | "header" | "body" => {
             &["contains", "not_contains", "is", "not_is", "starts_with", "ends_with", "matches", "regex"]
         }
+        // The envelope recipient (Bulwark 01fa979).
+        "delivered_to" => &["address_is", "domain_is", "contains"],
         "size" => &["greater_than", "less_than"],
         "attachment" => &["has_any", "has_type"],
         _ => &[],
@@ -95,6 +97,11 @@ pub fn check_rules(rules: &[Rule], extensions: &[String]) -> Result<(), String> 
             }
             if field == "body" && !has("body") {
                 return Err(format!("{who} looks into the message text, which this server does not support."));
+            }
+            if field == "delivered_to" && !has("envelope") {
+                return Err(format!(
+                    "{who} tests the address mail was delivered to, which this server does not support."
+                ));
             }
             if field == "attachment" && !has("mime") {
                 return Err(format!("{who} tests attachments, which this server does not support."));

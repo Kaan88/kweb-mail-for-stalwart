@@ -1,5 +1,7 @@
 //! Alerts and tenants. An alert is `{enable, condition: {match: [{if, then}], else},
-//! emailAlert: Disabled | Enabled {fromName, fromAddress, to, subject, body},
+//! emailAlert: Disabled | Enabled {fromName, fromAddress, to, subject, body} (from Stalwart 1.2.4
+//! `channel`: Disabled | Email {the same} | Sms | Telegram | Matrix | Webhook | Ntfy | Gotify |
+//! PagerDuty | WhatsApp | Slack, per `crates/registry/src/schema/structs.rs`),
 //! eventAlert: Disabled | Enabled {eventMessage}}`; the condition is an expression such as
 //! `metric('queue.count') > 5000`, which the server judges every five minutes
 //! (`dev/notes/stalwart-webui.md`, section 8). The local server had no alert; the shape is
@@ -87,11 +89,27 @@ fn condition_words(condition: &Value) -> String {
     format!("When {}", parts.join(", or when "))
 }
 
+/// The alert's email part: `emailAlert` up to Stalwart 1.2.3, the `channel` of type Email after.
+fn email_part(alert: &Value) -> Option<&Value> {
+    match (alert["emailAlert"]["@type"].as_str(), alert["channel"]["@type"].as_str()) {
+        (Some("Enabled"), _) => Some(&alert["emailAlert"]),
+        (_, Some("Email")) => Some(&alert["channel"]),
+        _ => None,
+    }
+}
+
 fn notify_words(alert: &Value) -> String {
     let mut ways: Vec<String> = Vec::new();
-    if alert["emailAlert"]["@type"].as_str() == Some("Enabled") {
-        let to = addresses(&alert["emailAlert"]["to"]);
+    if let Some(email) = email_part(alert) {
+        let to = addresses(&email["to"]);
         ways.push(if to.is_empty() { "sends an email".to_string() } else { format!("emails {}", to.join(", ")) });
+    }
+    match alert["channel"]["@type"].as_str() {
+        None | Some("Disabled" | "Email") => {}
+        Some("Sms") => ways.push("sends a text message".to_string()),
+        Some("WhatsApp") => ways.push("sends a WhatsApp message".to_string()),
+        Some("PagerDuty") => ways.push("pages through PagerDuty".to_string()),
+        Some(other) => ways.push(format!("notifies through {other}")),
     }
     if alert["eventAlert"]["@type"].as_str() == Some("Enabled") {
         ways.push("records an event on the server".to_string());
@@ -106,7 +124,7 @@ fn notify_words(alert: &Value) -> String {
 /// An alert as the app shows it. `None` for one without an id.
 pub fn alert_from(alert: &Value) -> Option<ServerAlert> {
     let id = alert["id"].as_str()?.to_string();
-    let subject = alert["emailAlert"]["subject"].as_str().map(str::trim).filter(|s| !s.is_empty());
+    let subject = email_part(alert).and_then(|e| e["subject"].as_str()).map(str::trim).filter(|s| !s.is_empty());
     Some(ServerAlert {
         name: subject.map_or_else(|| format!("Alert {id}"), str::to_string),
         is_enabled: alert["enable"].as_bool().unwrap_or(false),
@@ -153,6 +171,26 @@ mod tests {
         assert_eq!(a.name, "Alert b");
         assert!(!a.is_enabled);
         assert_eq!(a.summary, "When foo(1) holds, it records an event on the server.");
+    }
+
+    #[test]
+    fn the_channel_of_stalwart_1_2_4_is_read() {
+        let alert = json!({
+            "id": "c", "enable": true,
+            "condition": {"match": {"0": {"if": "metric('queue.count') > 5000", "then": "true"}}, "else": "false"},
+            "channel": {"@type": "Email", "to": {"ops@example.test": true}, "subject": "Queue is long", "body": "",
+                        "fromAddress": ""},
+            "eventAlert": {"@type": "Disabled"},
+        });
+        let a = alert_from(&alert).unwrap();
+        assert_eq!(a.name, "Queue is long");
+        assert_eq!(a.summary, "When the number of queued messages is above 5000, it emails ops@example.test.");
+        let slack = json!({"id": "d", "enable": true, "condition": {"match": [], "else": "true"},
+            "channel": {"@type": "Slack"}, "eventAlert": {"@type": "Enabled"}});
+        assert!(alert_from(&slack)
+            .unwrap()
+            .summary
+            .ends_with("it notifies through Slack and records an event on the server."));
     }
 
     #[test]
