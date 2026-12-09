@@ -30,7 +30,16 @@ fn head(json: &str) -> String {
 }
 
 fn run(m: &Metadata, extensions: &[&str]) -> String {
-    generate(m, "", &Options { external_requires: &[], include_vacation: false, extensions: &ext(extensions) })
+    generate(
+        m,
+        "",
+        &Options {
+            external_requires: &[],
+            include_vacation: false,
+            extensions: &ext(extensions),
+            ..Default::default()
+        },
+    )
 }
 
 #[test]
@@ -123,7 +132,11 @@ fn the_vacation_include_comes_before_the_rules() {
     let r = test_rule(FROM, MOVE, "");
     let mut m = meta(&[&r]);
     m.include_vacation = true;
-    let out = generate(&m, "", &Options { external_requires: &[], include_vacation: true, extensions: &[] });
+    let out = generate(
+        &m,
+        "",
+        &Options { external_requires: &[], include_vacation: true, extensions: &[], ..Default::default() },
+    );
     let want = format!(
         "{}\nrequire [\"fileinto\", \"include\"];\n\n# Vacation auto-reply\ninclude :personal :optional \"vacation\";\n\n# Rule: Test Rule\nif header :contains \"From\" \"test@example.com\" {{\n    fileinto \"Archive\";\n}}\n",
         head(&format!("{{\"version\":1,\"rules\":[{r}],\"includeVacation\":true}}"))
@@ -157,7 +170,11 @@ fn forwarding_from_the_vacation_card_runs_ahead_of_the_rules() {
         "spamtestplus",
         "comparator-i;ascii-numeric",
     ];
-    let out = generate(&m, "", &Options { external_requires: &[], include_vacation: true, extensions: &ext(&exts) });
+    let out = generate(
+        &m,
+        "",
+        &Options { external_requires: &[], include_vacation: true, extensions: &ext(&exts), ..Default::default() },
+    );
     let want = format!(
         "{}\nrequire [\"comparator-i;ascii-numeric\", \"imap4flags\", \"include\", \"relational\", \"spamtestplus\"];\n\n# Vacation auto-reply\ninclude :personal :optional \"vacation\";\n\n# Vacation forwarding\nif {GUARD} {{\n    redirect \"kollege@example.com\";\n    stop;\n}}\n\n# Rule: Test Rule\nif header :contains \"From\" \"autoscout24\" {{\n    addflag \"\\\\Seen\";\n}}\n",
         head(&format!(
@@ -167,7 +184,8 @@ fn forwarding_from_the_vacation_card_runs_ahead_of_the_rules() {
     assert_eq!(out, want);
     // Without the spam test on the server: `true`; keeping a copy: no stop.
     let only_include = ext(&["include"]);
-    let opts = Options { external_requires: &[], include_vacation: true, extensions: &only_include };
+    let opts =
+        Options { external_requires: &[], include_vacation: true, extensions: &only_include, ..Default::default() };
     let out = generate(&m, "", &opts);
     assert!(out.contains("# Vacation forwarding\nif true {\n    redirect \"kollege@example.com\";\n    stop;\n}\n"));
     m.vacation_forward.as_mut().unwrap().keep_copy = true;
@@ -179,8 +197,17 @@ fn forwarding_from_the_vacation_card_runs_ahead_of_the_rules() {
 fn an_audience_narrows_the_include() {
     let mut m = meta(&[]);
     m.include_vacation = true;
-    m.vacation_audience = Some(Audience { only: "external".into(), domains: vec!["a.com".into(), "b.org".into()] });
-    let out = generate(&m, "", &Options { external_requires: &[], include_vacation: true, extensions: &[] });
+    m.vacation_audience = Some(Audience {
+        only: "external".into(),
+        domains: vec!["a.com".into(), "b.org".into()],
+        active_from: None,
+        active_until: None,
+    });
+    let out = generate(
+        &m,
+        "",
+        &Options { external_requires: &[], include_vacation: true, extensions: &[], ..Default::default() },
+    );
     let want = format!(
         "{}\nrequire [\"envelope\", \"include\"];\n\n# Vacation auto-reply\nif not envelope :domain :is \"from\" [\"a.com\", \"b.org\"] {{\n    include :personal :optional \"vacation\";\n}}\n",
         head("{\"version\":2,\"rules\":[],\"includeVacation\":true,\"vacationAudience\":{\"only\":\"external\",\"domains\":[\"a.com\",\"b.org\"]}}")
@@ -312,7 +339,7 @@ fn the_external_section_is_kept_under_its_header_and_its_requires_are_merged() {
     let out = generate(
         &meta(&[&r]),
         ext_text,
-        &Options { external_requires: &reqs, include_vacation: false, extensions: &[] },
+        &Options { external_requires: &reqs, include_vacation: false, extensions: &[], ..Default::default() },
     );
     let want = format!(
         "{}\nrequire [\"copy\", \"fileinto\", \"include\"];\n\n# Rule: Test Rule\nif header :contains \"From\" \"test@example.com\" {{\n    fileinto \"Archive\";\n}}\n\n# --- External rules (managed outside Bulwark) ---\n# rule:[X]\nif header :contains \"Subject\" \"y\" {{\n    fileinto :copy \"Z\";\n}}\n",

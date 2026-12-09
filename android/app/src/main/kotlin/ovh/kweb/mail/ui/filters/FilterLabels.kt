@@ -8,6 +8,7 @@ import ovh.kweb.mail.R
 internal object FilterLabels {
     private val FIELDS = mapOf(
         "from" to R.string.filters_field_from, "to" to R.string.filters_field_to, "cc" to R.string.filters_field_cc,
+        "delivered_to" to R.string.filters_field_delivered_to,
         "subject" to R.string.filters_field_subject, "header" to R.string.filters_field_header, "size" to R.string.filters_field_size,
         "body" to R.string.filters_field_body, "attachment" to R.string.filters_field_attachment, "all" to R.string.filters_field_all,
     )

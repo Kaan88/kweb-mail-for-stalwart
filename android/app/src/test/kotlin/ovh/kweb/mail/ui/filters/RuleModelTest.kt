@@ -19,7 +19,8 @@ internal fun caps(
     period: Boolean = true,
     spamguard: Boolean = true,
     redirectLimit: UInt? = null,
-) = FilterCapabilities(regex, body, mime, period, true, spamguard, true, redirectLimit, 0u, null)
+    envelope: Boolean = true,
+) = FilterCapabilities(regex, body, mime, period, true, spamguard, true, envelope, redirectLimit, 0u, null)
 
 internal fun coreState(
     rulesJson: String = "[]",
@@ -204,6 +205,10 @@ class RuleModelTest {
         assertEquals(RuleProblem.Unsupported(0), problem(body, caps(body = false)))
         val att = r.copy(conditions = listOf(CondDraft("attachment", "has_any", "")))
         assertEquals(RuleProblem.Unsupported(0), problem(att, caps(mime = false)))
+        val delivered = r.copy(conditions = listOf(CondDraft("delivered_to", "address_is", "shop@example.com")))
+        assertNull(problem(delivered))
+        assertEquals(RuleProblem.Unsupported(0), problem(delivered, caps(envelope = false)))
+        assertEquals(RuleProblem.Unsupported(0), problem(r.copy(conditions = listOf(CondDraft("delivered_to", "is", "x")))))
     }
 
     @Test fun actionsAreChecked() {
@@ -233,6 +238,10 @@ class RuleModelTest {
         assertEquals(listOf("greater_than", "less_than"), RuleModel.comparatorsFor("size", all))
         assertEquals(listOf("has_any", "has_type"), RuleModel.comparatorsFor("attachment", all))
         assertTrue("address_is" in RuleModel.comparatorsFor("from", all))
+        assertEquals(listOf("address_is", "domain_is", "contains"), RuleModel.comparatorsFor("delivered_to", all))
+        assertTrue("delivered_to" in RuleModel.fieldsFor(all))
+        assertTrue("delivered_to" !in RuleModel.fieldsFor(caps(envelope = false)))
+        assertTrue("delivered_to" in RuleModel.fieldsFor(caps(envelope = false), current = "delivered_to"))
         assertFalse("address_is" in RuleModel.comparatorsFor("subject", all))
         assertTrue(RuleModel.comparatorsFor("all", all).isEmpty())
         assertFalse("regex" in RuleModel.comparatorsFor("subject", caps(regex = false)))

@@ -153,6 +153,11 @@ pub fn values_of(c: &J) -> Vec<String> {
     }
 }
 
+/// A "Delivered to" condition (Bulwark 01fa979): the envelope recipient.
+pub fn is_delivered_to(c: &J) -> bool {
+    s(c, "field") == Some("delivered_to")
+}
+
 pub fn uses_regex(c: &J) -> bool {
     s(c, "comparator") == Some("regex")
         && matches!(s(c, "field"), Some("from" | "to" | "cc" | "subject" | "header" | "body"))
@@ -237,6 +242,10 @@ pub struct Audience {
     /// "internal" or "external".
     pub only: String,
     pub domains: Vec<String>,
+    /// The auto-reply's period when it was saved (Bulwark 1.22, fb36e2c): only kept where the
+    /// include is of Stalwart 1.2's "managed", which runs for every sender outside it.
+    pub active_from: Option<String>,
+    pub active_until: Option<String>,
 }
 
 fn is_domain(d: &str) -> bool {
@@ -257,14 +266,31 @@ impl Audience {
         let items = j.get("domains")?.as_arr().filter(|d| !d.is_empty())?;
         let domains: Option<Vec<String>> =
             items.iter().map(|d| d.as_str().filter(|d| is_domain(d)).map(str::to_string)).collect();
-        Some(Audience { only, domains: domains? })
+        let boundary = |k: &str| match j.get(k) {
+            None => Some(None),
+            Some(J::Str(s)) if is_period_boundary(s) => Some(Some(s.clone())),
+            Some(_) => None,
+        };
+        Some(Audience {
+            only,
+            domains: domains?,
+            active_from: boundary("activeFrom")?,
+            active_until: boundary("activeUntil")?,
+        })
     }
 
     pub fn to_j(&self) -> J {
-        J::Obj(vec![
+        let mut o = vec![
             ("only".to_string(), J::str(&self.only)),
             ("domains".to_string(), J::Arr(self.domains.iter().map(J::str).collect())),
-        ])
+        ];
+        if let Some(v) = &self.active_from {
+            o.push(("activeFrom".to_string(), J::str(v)));
+        }
+        if let Some(v) = &self.active_until {
+            o.push(("activeUntil".to_string(), J::str(v)));
+        }
+        J::Obj(o)
     }
 }
 
@@ -315,11 +341,11 @@ impl Metadata {
         })
     }
 
-    /// Bulwark's `version`: 2 once a rule has a period or a regex, forwarding is on, or an
-    /// audience is set; older builds leave such a script alone.
+    /// Bulwark's `version`: 2 once a rule has a period, a regex or a "Delivered to" condition,
+    /// forwarding is on, or an audience is set; older builds leave such a script alone.
     pub fn version(&self) -> u8 {
         let two = self.rules.iter().any(Rule::has_period)
-            || self.rules.iter().any(|r| r.conditions.iter().any(uses_regex))
+            || self.rules.iter().any(|r| r.conditions.iter().any(|c| uses_regex(c) || is_delivered_to(c)))
             || self.vacation_forward.as_ref().is_some_and(|f| f.enabled)
             || self.vacation_audience.is_some();
         if two {
@@ -392,7 +418,12 @@ mod tests {
     fn the_version_is_two_for_a_period_or_a_regex() {
         let mut m = Metadata::default();
         assert_eq!(m.version(), 1);
-        m.vacation_audience = Some(Audience { only: "internal".into(), domains: vec!["a.b".into()] });
+        m.vacation_audience = Some(Audience {
+            only: "internal".into(),
+            domains: vec!["a.b".into()],
+            active_from: None,
+            active_until: None,
+        });
         assert_eq!(m.version(), 2);
     }
 }

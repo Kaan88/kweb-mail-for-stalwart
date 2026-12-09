@@ -8,7 +8,10 @@
 //! rest, and without the header the script is opaque: shown, never rewritten.
 
 use super::{
-    generate::{generate, js_trim, Options, EXTERNAL_HEADER},
+    generate::{
+        escape_string, generate, js_trim, mentions_include, Options, EXTERNAL_HEADER, SERVER_RULES_BEGIN,
+        SERVER_RULES_END,
+    },
     model::{Metadata, METADATA_BEGIN, METADATA_END},
 };
 
@@ -35,6 +38,14 @@ pub struct Parsed {
     /// The rule part of the script is not what this code writes from the metadata (another
     /// version wrote it): saving writes it as this code does.
     pub differs: bool,
+    /// The script the away message's include names, as written ("vacation" or Stalwart 1.2's
+    /// "managed"); `None` when there is no include or its name was not found.
+    pub vacation_script_name: Option<String>,
+    /// The include stands outside the audience test and runs for every sender: the away message
+    /// was off when the script was written.
+    pub vacation_audience_idle: bool,
+    /// The server rules region (Bulwark 1.22), trimmed; "" when there is none.
+    pub server_rules: String,
 }
 
 /// The strings of the `require` statement at the start of `s` (after blank space), and the text
@@ -73,17 +84,120 @@ fn require_statement(s: &str) -> Result<Option<(Vec<String>, &str)>, ()> {
     Err(())
 }
 
-fn mentions_include(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    text.match_indices("include").any(|(i, w)| {
-        let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
-        (i == 0 || !word(bytes[i - 1])) && bytes.get(i + w.len()).is_none_or(|b| !word(*b))
-    })
+/// The index just past the line holding `at`.
+fn line_end(text: &str, at: usize) -> usize {
+    text[at..].find('\n').map_or(text.len(), |n| at + n + 1)
+}
+
+/// The start of a line that is exactly `marker` (blank space around it allowed), at or after
+/// `from`.
+fn marker_line(text: &str, marker: &str, from: usize) -> Option<usize> {
+    let mut i = from;
+    loop {
+        let at = text[i..].find(marker)? + i;
+        let start = text[..at].rfind('\n').map_or(0, |n| n + 1);
+        let stop = line_end(text, at);
+        if text[start..stop].trim() == marker {
+            return Some(start);
+        }
+        i = at + marker.len();
+    }
+}
+
+/// The first server rules region in `text` (Bulwark's `extractServerRules`): the text without it,
+/// and what sits between the markers, trimmed. `None` when there is none or its end is missing.
+pub fn server_rules_region(text: &str) -> Option<(String, String)> {
+    let begin = marker_line(text, SERVER_RULES_BEGIN, 0)?;
+    let inside = line_end(text, begin);
+    let end = marker_line(text, SERVER_RULES_END, inside)?;
+    let after = line_end(text, end);
+    Some((format!("{}{}", &text[..begin], &text[after..]), js_trim(&text[inside..end]).to_string()))
+}
+
+/// How the part the app writes was written, beyond the metadata.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct How {
+    name: Option<String>,
+    idle: bool,
+    server_rules: String,
+}
+
+/// The name in the away message's include statement and whether it stands outside the audience
+/// test (Bulwark's parser: the first `include` statement on a line of its own in the block that
+/// "# Vacation auto-reply" opens).
+fn vacation_include(text: &str, meta: &Metadata) -> (Option<String>, bool) {
+    if !meta.include_vacation {
+        return (None, false);
+    }
+    let Some(comment) = marker_line(text, "# Vacation auto-reply", 0) else { return (None, false) };
+    let block_end = text[comment..].find("\n\n").map_or(text.len(), |n| comment + n);
+    let block = &text[comment..block_end];
+    let mut at = 0;
+    for line in block.split_inclusive('\n') {
+        let t = line.trim_start_matches([' ', '\t']);
+        if let Some(rest) =
+            t.strip_prefix("include").filter(|r| !r.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
+        {
+            if let Some(q) = rest.find(['"', ';']).filter(|&q| rest.as_bytes()[q] == b'"') {
+                let mut name = String::new();
+                let mut chars = rest[q + 1..].chars();
+                let mut closed = false;
+                while let Some(c) = chars.next() {
+                    match c {
+                        '"' => {
+                            closed = true;
+                            break;
+                        }
+                        '\\' => name.extend(chars.next()),
+                        c => name.push(c),
+                    }
+                }
+                let tail: String = chars.collect();
+                if closed && tail.trim_start_matches([' ', '\t']).starts_with(';') && !name.is_empty() {
+                    let before = block[..at].trim_end();
+                    let idle = meta.vacation_audience.is_some() && !before.ends_with('{');
+                    return (Some(name), idle);
+                }
+            }
+        }
+        at += line.len();
+    }
+    (None, false)
+}
+
+fn options<'a>(how: &'a How, meta: &Metadata, tokens: &'a [String], extensions: &'a [String]) -> Options<'a> {
+    Options {
+        external_requires: tokens,
+        include_vacation: meta.include_vacation,
+        vacation_script_name: how.name.as_deref().unwrap_or(""),
+        vacation_audience_idle: how.idle,
+        server_rules: &how.server_rules,
+        extensions,
+    }
+}
+
+/// The text after the rule part when `text` starts with what the generator writes from `meta`.
+fn exact_match<'a>(
+    text: &'a str,
+    meta: &Metadata,
+    how: &How,
+    tokens: &[String],
+    extensions: &[String],
+) -> Option<&'a str> {
+    let expected = generate(meta, "", &options(how, meta, tokens, extensions));
+    let expected = expected.strip_suffix('\n').unwrap_or(&expected);
+    text.strip_prefix(expected).filter(|rest| rest.is_empty() || rest.starts_with('\n'))
 }
 
 /// The text after the rule part when `text` starts with what the generator writes from `meta`
 /// for the server's extensions with the spam guard's and mailbox ids' ones added or taken away.
-fn variant_match<'a>(text: &'a str, meta: &Metadata, tokens: &[String], extensions: &[String]) -> Option<&'a str> {
+fn variant_match<'a>(
+    text: &'a str,
+    meta: &Metadata,
+    how: &How,
+    tokens: &[String],
+    extensions: &[String],
+) -> Option<&'a str> {
     const GUARD: [&str; 2] = ["spamtestplus", "relational"];
     let base: Vec<String> =
         extensions.iter().filter(|e| !GUARD.contains(&e.as_str()) && *e != "mailboxid").cloned().collect();
@@ -102,13 +216,7 @@ fn variant_match<'a>(text: &'a str, meta: &Metadata, tokens: &[String], extensio
             if mailboxid {
                 ext.push("mailboxid".into());
             }
-            let expected = generate(
-                meta,
-                "",
-                &Options { external_requires: tokens, include_vacation: meta.include_vacation, extensions: &ext },
-            );
-            let expected = expected.strip_suffix('\n').unwrap_or(&expected);
-            text.strip_prefix(expected).filter(|rest| rest.is_empty() || rest.starts_with('\n'))
+            exact_match(text, meta, how, tokens, &ext)
         })
 }
 
@@ -124,6 +232,45 @@ pub fn metadata_of(raw: &str) -> Option<Metadata> {
     Metadata::from_json(&text[json_from..end])
 }
 
+/// A script without a metadata comment that holds nothing but its `require` and the server rules
+/// region (a host made it to run its own rules): read as no rules with the region kept, as
+/// Bulwark 1.22 does.
+fn only_server_rules(text: &str) -> Option<Parsed> {
+    let (cleaned, server_rules) = server_rules_region(text)?;
+    let (tokens, rest) = match require_statement(&cleaned) {
+        Ok(Some((tokens, rest))) => (tokens, rest),
+        Ok(None) => (Vec::new(), cleaned.as_str()),
+        Err(()) => return None,
+    };
+    if !rest.trim().is_empty() || server_rules.is_empty() {
+        return None;
+    }
+    Some(Parsed {
+        meta: Metadata::default(),
+        external_requires: tokens.into_iter().filter(|t| t != "include").collect(),
+        external: String::new(),
+        differs: true,
+        vacation_script_name: None,
+        vacation_audience_idle: false,
+        server_rules,
+    })
+}
+
+/// `text` with the `require` statement after `head_end` written as the generator writes it (sorted,
+/// each token once), and whether that changed it.
+fn canonical_require(text: String, head_end: usize) -> (String, bool) {
+    let after = &text[head_end..];
+    let Ok(Some((tokens, rest))) = require_statement(after) else { return (text, false) };
+    let lead = after.len() - after.trim_start().len();
+    let sorted: std::collections::BTreeSet<&String> = tokens.iter().collect();
+    let list: Vec<String> = sorted.iter().map(|t| format!("\"{}\"", escape_string(t))).collect();
+    let canon = format!("{}{}require [{}];{rest}", &text[..head_end], &after[..lead], list.join(", "));
+    match canon == text {
+        true => (text, false),
+        false => (canon, true),
+    }
+}
+
 /// What a script says. `extensions` is what the server lists (the same list that decided
 /// what the script's author wrote).
 pub fn read(raw: &str, extensions: &[String]) -> Reading {
@@ -131,52 +278,74 @@ pub fn read(raw: &str, extensions: &[String]) -> Reading {
     if text.trim().is_empty() {
         return Reading::Empty;
     }
-    let Some(begin) = text.find(METADATA_BEGIN) else { return Reading::Foreign };
+    let Some(begin) = text.find(METADATA_BEGIN) else {
+        return match only_server_rules(&text) {
+            Some(parsed) => Reading::Rules(Box::new(parsed)),
+            None => Reading::Foreign,
+        };
+    };
     if !text[..begin].trim().is_empty() {
         return Reading::Opaque;
     }
     let json_from = begin + METADATA_BEGIN.len();
     let Some(end) = text[json_from..].find(METADATA_END).map(|e| e + json_from) else { return Reading::Opaque };
     let Some(meta) = Metadata::from_json(&text[json_from..end]) else { return Reading::Opaque };
-    let after_metadata = &text[end + METADATA_END.len()..];
-    let (tokens, body_from) = match require_statement(after_metadata) {
-        Ok(Some((tokens, rest))) => (tokens, text.len() - rest.len()),
-        Ok(None) => (Vec::new(), end + METADATA_END.len()),
+    let head_end = end + METADATA_END.len();
+    // The `require` list in the order and form the generator writes it: its order means nothing,
+    // and a host that adds `include` for its server rules may put it first.
+    let (text, reordered) = canonical_require(text, head_end);
+    // The server rules region is the host's, kept as it is wherever it stands; it is written back
+    // first after `require`.
+    let region = server_rules_region(&text[head_end..]);
+    let cleaned = match &region {
+        Some((rest, _)) => format!("{}{rest}", &text[..head_end]),
+        None => text.clone(),
+    };
+    let (tokens, body_from) = match require_statement(&cleaned[head_end..]) {
+        Ok(Some((tokens, rest))) => (tokens, cleaned.len() - rest.len()),
+        Ok(None) => (Vec::new(), head_end),
         Err(()) => return Reading::Opaque,
     };
+    let (name, idle) = vacation_include(&cleaned[body_from..], &meta);
+    let how = How { name, idle, server_rules: region.as_ref().map(|(_, r)| r.clone()).unwrap_or_default() };
 
-    let expected = generate(
-        &meta,
-        "",
-        &Options { external_requires: &tokens, include_vacation: meta.include_vacation, extensions },
-    );
-    let expected = expected.strip_suffix('\n').unwrap_or(&expected);
-    let exact = text.strip_prefix(expected).filter(|rest| rest.is_empty() || rest.starts_with('\n'));
+    // Ours as written here; then as written for other extensions; then, for a region that stood
+    // elsewhere, ours without it.
+    let exact = exact_match(&text, &meta, &how, &tokens, extensions);
     let variant = match exact {
         Some(_) => None,
-        None => variant_match(&text, &meta, &tokens, extensions),
+        None => variant_match(&text, &meta, &how, &tokens, extensions),
     };
-    let (external_text, differs) = match (exact, variant) {
+    let moved = match (exact.or(variant), &region) {
+        (None, Some(_)) => {
+            let bare = How { server_rules: String::new(), ..how.clone() };
+            exact_match(&cleaned, &meta, &bare, &tokens, extensions)
+                .or_else(|| variant_match(&cleaned, &meta, &bare, &tokens, extensions))
+        }
+        _ => None,
+    };
+    let (external_text, differs) = match (exact, variant.or(moved)) {
         (Some(rest), _) => {
             let rest = js_trim(rest);
             (js_trim(rest.strip_prefix(EXTERNAL_HEADER).unwrap_or(rest)).to_string(), false)
         }
         (None, Some(rest)) => {
             // Written by this generator when the server offered other extensions (it gained or
-            // lost the spam test or mailbox ids since): ours all the same, written anew on save.
+            // lost the spam test or mailbox ids since), or with the server rules elsewhere: ours
+            // all the same, written anew on save.
             let rest = js_trim(rest);
             (js_trim(rest.strip_prefix(EXTERNAL_HEADER).unwrap_or(rest)).to_string(), true)
         }
         _ => {
             // Another version wrote the rule part. The header, on a line of its own, marks
             // where the external part begins.
-            let from = text[body_from..].match_indices(EXTERNAL_HEADER).map(|(i, _)| i + body_from).find(|&i| {
-                let line_start = text[..i].rfind('\n').map_or(0, |n| n + 1);
-                text[line_start..i].trim().is_empty()
-                    && text[i + EXTERNAL_HEADER.len()..].split('\n').next().is_some_and(|l| l.trim().is_empty())
+            let from = cleaned[body_from..].match_indices(EXTERNAL_HEADER).map(|(i, _)| i + body_from).find(|&i| {
+                let line_start = cleaned[..i].rfind('\n').map_or(0, |n| n + 1);
+                cleaned[line_start..i].trim().is_empty()
+                    && cleaned[i + EXTERNAL_HEADER.len()..].split('\n').next().is_some_and(|l| l.trim().is_empty())
             });
             match from {
-                Some(i) => (js_trim(&text[i + EXTERNAL_HEADER.len()..]).to_string(), true),
+                Some(i) => (js_trim(&cleaned[i + EXTERNAL_HEADER.len()..]).to_string(), true),
                 None => return Reading::Opaque,
             }
         }
@@ -186,7 +355,15 @@ pub fn read(raw: &str, extensions: &[String]) -> Reading {
     // (the server would refuse it in a script anyway).
     let gone = |t: &String| variant.is_some() && !extensions.is_empty() && !extensions.contains(t);
     let external_requires = tokens.into_iter().filter(|t| (t != "include" || keep_include) && !gone(t)).collect();
-    Reading::Rules(Box::new(Parsed { meta, external_requires, external: external_text, differs }))
+    Reading::Rules(Box::new(Parsed {
+        meta,
+        external_requires,
+        external: external_text,
+        differs: differs || reordered,
+        vacation_script_name: how.name,
+        vacation_audience_idle: how.idle,
+        server_rules: how.server_rules,
+    }))
 }
 
 #[cfg(test)]

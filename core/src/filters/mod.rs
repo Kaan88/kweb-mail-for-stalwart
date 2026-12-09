@@ -29,8 +29,6 @@ pub const SAVED_NOT_READ: &str =
 
 /// The one script the app owns.
 pub const SCRIPT_NAME: &str = "kweb-filters";
-/// The script the server keeps for the away message.
-const VACATION_NAME: &str = "vacation";
 const NO_FILTERS: &str = "this server has no mail filters";
 
 /// The filters as the server has them, and the state of the scripts they were read at.
@@ -131,10 +129,12 @@ pub async fn load(conn: &Connection) -> Result<Loaded> {
         None => String::new(),
     };
     let (rules, is_stale, is_edited) = describe(ours.is_some(), &text, &boxes);
-    let away_script = find(&list.scripts, VACATION_NAME).is_some_and(|s| s.is_active);
+    let away_script = list.scripts.iter().any(|s| s.is_active && bulwark::generate::is_server_vacation_script(&s.name));
     let away_is_on = away_script || conn.away_is_on().await?;
     let other = list.scripts.iter().find(|s| {
-        s.is_active && !s.name.eq_ignore_ascii_case(SCRIPT_NAME) && !s.name.eq_ignore_ascii_case(VACATION_NAME)
+        s.is_active
+            && !s.name.eq_ignore_ascii_case(SCRIPT_NAME)
+            && !bulwark::generate::is_server_vacation_script(&s.name)
     });
     let other_text = match other {
         Some(script) => Some(conn.sieve_text(script).await?),

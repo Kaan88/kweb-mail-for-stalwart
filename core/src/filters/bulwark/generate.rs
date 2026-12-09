@@ -12,11 +12,29 @@ use std::collections::BTreeSet;
 use super::{
     json::J,
     model::{s, uses_regex, values_of, Audience, Forward, Metadata, Rule, METADATA_BEGIN, METADATA_END},
-    period::{period_tests, PERIOD_REQUIRES},
+    period::{period_tests, supports_periods, PERIOD_REQUIRES},
 };
 
-/// The reserved script the server keeps for the away message.
+/// The reserved script the server keeps for the away message (Stalwart up to 1.1).
 pub const VACATION_SCRIPT_NAME: &str = "vacation";
+/// Stalwart 1.2 keeps the away message, with its own mail rules and sender lists, in one
+/// read-only script of this name, compared without case (Bulwark a1cec99).
+pub const MANAGED_SCRIPT_NAME: &str = "managed";
+/// The first line of the server rules region (Bulwark 1.22, `lib/sieve/server-rules.ts`).
+pub const SERVER_RULES_BEGIN: &str = "# --- Server rules (managed outside Bulwark) ---";
+/// Its last line.
+pub const SERVER_RULES_END: &str = "# --- End of server rules ---";
+
+/// Stalwart 1.2's "managed" script.
+pub fn is_managed_script_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case(MANAGED_SCRIPT_NAME)
+}
+
+/// A script the server writes for the away message ("vacation", or "managed" on 1.2): never
+/// written, never the filters.
+pub fn is_server_vacation_script(name: &str) -> bool {
+    name.eq_ignore_ascii_case(VACATION_SCRIPT_NAME) || is_managed_script_name(name)
+}
 /// The comment that marks the forwarding block as Bulwark's.
 pub const VACATION_FORWARD_MARKER: &str = "# Vacation forwarding";
 /// The comment above the external section.
@@ -30,10 +48,35 @@ const SPAM_GUARD_REQUIRES: [&str; 3] = ["spamtestplus", "relational", "comparato
 pub struct Options<'a> {
     /// `require` tokens of the external section (and of whatever was in the script before).
     pub external_requires: &'a [String],
-    /// Run the server's `vacation` script from this one.
+    /// Run the server's away message script from this one.
     pub include_vacation: bool,
+    /// The script that include names: "vacation" when empty, "managed" on Stalwart 1.2.
+    pub vacation_script_name: &'a str,
+    /// The away message is off: an include that stays (the one of "managed") is written for every
+    /// sender and the audience waits in the metadata.
+    pub vacation_audience_idle: bool,
+    /// The server rules region as read (trimmed), written first after `require`.
+    pub server_rules: &'a str,
     /// The server's `sieveExtensions`.
     pub extensions: &'a [String],
+}
+
+impl Options<'_> {
+    fn script_name(&self) -> &str {
+        match self.vacation_script_name {
+            "" => VACATION_SCRIPT_NAME,
+            name => name,
+        }
+    }
+}
+
+/// Whether `text` has the word `include` (JavaScript's `/\binclude\b/`).
+pub fn mentions_include(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    text.match_indices("include").any(|(i, w)| {
+        let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+        (i == 0 || !word(bytes[i - 1])) && bytes.get(i + w.len()).is_none_or(|b| !word(*b))
+    })
 }
 
 /// `JSON.stringify` writes a string; this is for the Sieve one: `\` and `"` escaped.
@@ -150,12 +193,25 @@ fn condition(c: &J) -> Option<String> {
     let values: Vec<String> = values_of(c).into_iter().filter(|v| !v.is_empty()).collect();
     let plain = |v: &str| v.to_string();
     if field == "body" {
-        let kind = match comparator {
-            "is" => ":is",
-            "regex" => ":regex",
-            _ => ":contains",
-        };
-        return Some(format!("body {kind} {}", string_arg(&values, plain)));
+        // Bulwark 53d0905: each comparison as the test it names.
+        return Some(match comparator {
+            "not_contains" => format!("not body :contains {}", string_arg(&values, plain)),
+            "is" => format!("body :is {}", string_arg(&values, plain)),
+            "not_is" => format!("not body :is {}", string_arg(&values, plain)),
+            "starts_with" => format!("body :matches {}", string_arg(&values, |v| format!("{v}*"))),
+            "ends_with" => format!("body :matches {}", string_arg(&values, |v| format!("*{v}"))),
+            "matches" => format!("body :matches {}", string_arg(&values, plain)),
+            "regex" => format!("body :regex {}", string_arg(&values, plain)),
+            _ => format!("body :contains {}", string_arg(&values, plain)),
+        });
+    }
+    if field == "delivered_to" {
+        // The envelope recipient (RFC 5228 5.4), which a To or Cc header need not name.
+        return Some(match comparator {
+            "address_is" => format!("envelope :is \"to\" {}", string_arg(&values, plain)),
+            "domain_is" => format!("envelope :domain :is \"to\" {}", string_arg(&values, plain)),
+            _ => format!("envelope :contains \"to\" {}", string_arg(&values, plain)),
+        });
     }
     if field == "attachment" {
         if comparator == "has_any" {
@@ -266,6 +322,7 @@ fn compute_requires(
             match s(c, "field") {
                 Some("body") => add("body"),
                 Some("attachment") => add("mime"),
+                Some("delivered_to") => add("envelope"),
                 _ => {}
             }
             if uses_regex(c) {
@@ -299,18 +356,38 @@ fn compute_requires(
     out
 }
 
-/// The `require` tokens the rules, the vacation parts and the include need (not the external
-/// section's).
-pub fn bulwark_requires(meta: &Metadata, include_vacation: bool, extensions: &[String]) -> BTreeSet<String> {
+/// The audience that narrows the include, and its period tests: only while the away message is on,
+/// and the period only where the server can test it.
+fn narrowing<'m>(meta: &'m Metadata, opts: &Options) -> Option<(&'m Audience, Vec<String>)> {
+    let audience = meta.vacation_audience.as_ref().filter(|_| opts.include_vacation && !opts.vacation_audience_idle)?;
+    let period = match supports_periods(opts.extensions) {
+        true => period_tests(audience.active_from.as_deref(), audience.active_until.as_deref()).unwrap_or_default(),
+        false => Vec::new(),
+    };
+    Some((audience, period))
+}
+
+/// The `require` tokens the rules, the vacation parts, the include and the server rules need (not
+/// the external section's).
+pub fn bulwark_requires(meta: &Metadata, opts: &Options) -> BTreeSet<String> {
+    let extensions = opts.extensions;
     let rules: Vec<&Rule> = meta.rules.iter().collect();
     let vacation_on = meta.vacation.as_ref().is_some_and(|v| v.get("isEnabled").is_some_and(J::truthy));
     let use_mailbox_id = extensions.iter().any(|e| e == "mailboxid");
     let mut requires = compute_requires(&rules, vacation_on, use_mailbox_id, extensions);
-    if include_vacation {
+    if opts.include_vacation {
         requires.insert("include".into());
-        if meta.vacation_audience.is_some() {
-            requires.insert("envelope".into());
+    }
+    if let Some((_, period)) = narrowing(meta, opts) {
+        requires.insert("envelope".into());
+        if !period.is_empty() {
+            PERIOD_REQUIRES.iter().for_each(|e| {
+                requires.insert((*e).into());
+            });
         }
+    }
+    if mentions_include(js_trim(opts.server_rules)) {
+        requires.insert("include".into());
     }
     let forward = meta.vacation_forward.as_ref().filter(|f| f.enabled);
     if let Some((f, period)) =
@@ -346,7 +423,7 @@ pub fn skip_reason(rule: &Rule) -> Option<&'static str> {
     }
     for c in &rule.conditions {
         match s(c, "field") {
-            Some("all" | "size" | "body" | "attachment" | "from" | "to" | "cc" | "subject") => {}
+            Some("all" | "size" | "body" | "attachment" | "from" | "to" | "cc" | "subject" | "delivered_to") => {}
             Some("header") => {
                 if !condition_header_name(c).is_some_and(|n| is_valid_sieve_header_name(&n)) {
                     return Some("its header name is not one the server accepts");
@@ -368,7 +445,7 @@ pub fn skip_reason(rule: &Rule) -> Option<&'static str> {
 pub fn generate(meta: &Metadata, external: &str, opts: &Options) -> String {
     let extensions = opts.extensions;
     let vacation = meta.vacation.as_ref().filter(|v| v.get("isEnabled").is_some_and(J::truthy));
-    let audience: Option<&Audience> = meta.vacation_audience.as_ref();
+    let narrowed = narrowing(meta, opts);
     let forward: Option<&Forward> = meta.vacation_forward.as_ref().filter(|f| f.enabled);
     let rules: Vec<&Rule> = meta.rules.iter().collect();
     let mut lines: Vec<String> =
@@ -377,21 +454,33 @@ pub fn generate(meta: &Metadata, external: &str, opts: &Options) -> String {
     let use_mailbox_id = extensions.iter().any(|e| e == "mailboxid");
     let forward_period = forward.and_then(|f| period_tests(f.active_from.as_deref(), f.active_until.as_deref()));
     let forward_spam_guard = supports_spam_guard(extensions);
-    let mut requires = bulwark_requires(meta, opts.include_vacation, extensions);
+    let mut requires = bulwark_requires(meta, opts);
     requires.extend(opts.external_requires.iter().cloned());
     if !requires.is_empty() {
         lines.push(format!("require [{}];", requires.iter().map(|r| quoted(r)).collect::<Vec<_>>().join(", ")));
     }
 
+    let server_rules = js_trim(opts.server_rules);
+    if !server_rules.is_empty() {
+        lines.push(String::new());
+        lines.extend([SERVER_RULES_BEGIN.to_string(), server_rules.to_string(), SERVER_RULES_END.to_string()]);
+    }
+
     if opts.include_vacation {
         lines.push(String::new());
         lines.push("# Vacation auto-reply".into());
-        let include = format!("include :personal :optional \"{VACATION_SCRIPT_NAME}\";");
-        match audience {
-            Some(a) => {
+        // Stalwart 1.2 counts "managed" as included only through a literal name without :global.
+        let include = format!("include :personal :optional {};", quoted(opts.script_name()));
+        match narrowed {
+            Some((a, period)) => {
                 let domains = a.domains.iter().map(|d| quoted(d)).collect::<Vec<_>>().join(", ");
                 let not = if a.only == "external" { "not " } else { "" };
-                lines.push(format!("if {not}envelope :domain :is \"from\" [{domains}] {{"));
+                let senders = format!("{not}envelope :domain :is \"from\" [{domains}]");
+                match period.len() {
+                    0 => lines.push(format!("if {senders} {{")),
+                    1 => lines.push(format!("if anyof({senders}, not {}) {{", period[0])),
+                    _ => lines.push(format!("if anyof({senders}, not allof({})) {{", period.join(", "))),
+                }
                 lines.push(format!("    {include}"));
                 lines.push("}".into());
             }
@@ -486,3 +575,6 @@ mod tests;
 
 #[cfg(test)]
 mod injection;
+
+#[cfg(test)]
+mod bulwark122;

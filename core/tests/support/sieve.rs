@@ -13,6 +13,11 @@
 //!   message on deactivates the active script (see `MockServer::set_vacation`).
 //! - The state of the scripts moves with every change and with every change of the away message.
 //! - Names are unique without regard to case. A script over the size limit is `tooLarge`.
+//! - With `managed` on it behaves like Stalwart 1.2.4 instead (`dev/notes/stalwart-1.2.md`): the
+//!   away message lives in the read-only script `managed`, made the first time the away message
+//!   is switched on. Switching it on activates `managed` unless the active script includes it;
+//!   switching it off deactivates `managed`; activating a script that does not include it, or
+//!   none, switches the away message off. "vacation" is an ordinary name there.
 //! - Validation is not a parser here: it refuses what a test told it to refuse
 //!   (`refuse_validation`) and a script over the size limit. The error names are Stalwart's
 //!   (`invalidScript`) unless a test asks for the RFC's (`invalidSieve`).
@@ -27,6 +32,10 @@ use super::{
 };
 
 pub const VACATION_ID: &str = "vac";
+pub const MANAGED_ID: &str = "mng";
+const MANAGED_BLOB: &str = "mngblob";
+const MANAGED_TEXT: &str = "require [\"vacation\"];\nif false {\nvacation \"I am away.\";\n}\n";
+const MANAGED_INCLUDE: &str = "include :personal :optional \"managed\";";
 const VACATION_BLOB: &str = "vacblob";
 const VACATION_TEXT: &str = "require [\"vacation\"];\r\nvacation \"I am away.\";\r\n";
 
@@ -49,6 +58,10 @@ pub struct Sieve {
     /// With true, once a script is written every read of scripts fails until set false.
     pub break_reads_after_write: bool,
     pub reads_broken: bool,
+    /// Stalwart 1.2: the away message's script is `managed` (see the module comment).
+    pub managed: bool,
+    managed_exists: bool,
+    managed_active: bool,
     scripts: Vec<Script>,
     blobs: BTreeMap<String, String>,
     next: u64,
@@ -65,6 +78,9 @@ impl Default for Sieve {
             rfc_names: false,
             break_reads_after_write: false,
             reads_broken: false,
+            managed: false,
+            managed_exists: false,
+            managed_active: false,
             scripts: Vec::new(),
             blobs: BTreeMap::new(),
             next: 0,
@@ -95,7 +111,11 @@ impl Sieve {
 
     /// `(name, active)` of every script, the away message's included.
     pub fn list(&self, account: &Account) -> Vec<(String, bool)> {
-        let mut out = vec![("vacation".to_string(), vacation_on(account))];
+        let mut out = match self.managed {
+            false => vec![("vacation".to_string(), vacation_on(account))],
+            true if self.managed_exists => vec![("managed".to_string(), self.managed_active)],
+            true => Vec::new(),
+        };
         out.extend(self.scripts.iter().map(|s| (s.name.clone(), s.active)));
         out
     }
@@ -142,16 +162,36 @@ impl Sieve {
     /// The away message was changed (by a client or by `VacationResponse/set`): the state of the
     /// scripts moves, and switching it on switches the active script off.
     pub fn vacation_changed(&mut self, account: &Account) {
-        if vacation_on(account) {
+        if self.managed {
+            if vacation_on(account) {
+                self.managed_exists = true;
+                if !self.active_includes_managed() {
+                    self.scripts.iter_mut().for_each(|s| s.active = false);
+                    self.managed_active = true;
+                }
+            } else {
+                self.managed_active = false;
+            }
+        } else if vacation_on(account) {
             self.scripts.iter_mut().for_each(|s| s.active = false);
         }
         self.version += 1;
     }
 
+    /// The active script runs `managed` through its include (Stalwart 1.2).
+    fn active_includes_managed(&self) -> bool {
+        self.scripts
+            .iter()
+            .find(|s| s.active)
+            .and_then(|s| self.blobs.get(&s.blob_id))
+            .is_some_and(|t| t.contains(MANAGED_INCLUDE))
+    }
+
     /// The type and bytes of a script's text, by blob id.
     pub fn blob(&self, blob_id: &str) -> Option<(String, Vec<u8>)> {
         let text = match blob_id {
-            VACATION_BLOB => VACATION_TEXT,
+            VACATION_BLOB if !self.managed => VACATION_TEXT,
+            MANAGED_BLOB if self.managed => MANAGED_TEXT,
             _ => self.blobs.get(blob_id)?,
         };
         Some(("application/sieve".to_string(), text.as_bytes().to_vec()))
@@ -191,8 +231,13 @@ impl Sieve {
     }
 
     fn get(&self, args: &Value, account: &Account) -> Value {
-        let all: Vec<Value> =
-            std::iter::once(Self::vacation_json(account)).chain(self.scripts.iter().map(|s| self.json(s))).collect();
+        let server_script = match self.managed {
+            false => Some(Self::vacation_json(account)),
+            true => self.managed_exists.then(|| {
+                json!({ "id": MANAGED_ID, "name": "managed", "blobId": MANAGED_BLOB, "isActive": self.managed_active })
+            }),
+        };
+        let all: Vec<Value> = server_script.into_iter().chain(self.scripts.iter().map(|s| self.json(s))).collect();
         let (mut list, mut not_found) = (Vec::new(), Vec::new());
         match args["ids"].as_array() {
             None => list = all,
@@ -250,7 +295,12 @@ impl Sieve {
 
     fn activate(&mut self, account: &mut Account, id: &str) {
         self.scripts.iter_mut().for_each(|s| s.active = s.id == id);
-        if vacation_on(account) {
+        if self.managed {
+            self.managed_active = false;
+            if vacation_on(account) && !self.active_includes_managed() {
+                account.set_vacation(json!({ "isEnabled": false }));
+            }
+        } else if vacation_on(account) {
             account.set_vacation(json!({ "isEnabled": false }));
         }
     }
@@ -289,8 +339,9 @@ impl Sieve {
         for (cid, object) in args["create"].as_object().into_iter().flatten() {
             let name = object["name"].as_str().unwrap_or_default();
             let blob = object["blobId"].as_str().unwrap_or_default();
-            if name.eq_ignore_ascii_case("vacation") {
-                let reserved = "The 'vacation' name is reserved, please use a different name.";
+            let reserved_name = if self.managed { "managed" } else { "vacation" };
+            if name.eq_ignore_ascii_case(reserved_name) {
+                let reserved = format!("The '{reserved_name}' name is reserved, please use a different name.");
                 not_created.insert(cid.clone(), json!({ "type": "forbidden", "description": reserved }));
                 continue;
             }
@@ -318,8 +369,8 @@ impl Sieve {
             }
         }
         for (id, patch) in args["update"].as_object().into_iter().flatten() {
-            if id == VACATION_ID {
-                let why = "The 'vacation' script cannot be modified, use VacationResponse/set instead.";
+            if id == VACATION_ID || id == MANAGED_ID {
+                let why = "The server's away message script cannot be modified, use VacationResponse/set instead.";
                 not_updated.insert(id.clone(), json!({ "type": "forbidden", "description": why }));
                 continue;
             }
@@ -377,6 +428,7 @@ impl Sieve {
         }
         if args["onSuccessDeactivateScript"] == true {
             self.scripts.iter_mut().for_each(|s| s.active = false);
+            self.managed_active = false;
             if vacation_on(account) {
                 account.set_vacation(json!({ "isEnabled": false }));
             }

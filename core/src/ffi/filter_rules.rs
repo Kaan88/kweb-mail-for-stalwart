@@ -31,6 +31,8 @@ pub struct FilterCapabilities {
     pub spamguard: bool,
     /// The script can include the away message's script.
     pub include: bool,
+    /// "Delivered to" conditions (the `envelope` extension).
+    pub envelope: bool,
     /// Forwards one message may cause: `Some(0)` hides forwarding; `None` when not said.
     pub redirect_limit: Option<u32>,
     /// The most forwards one message can collect through the rules as they are.
@@ -141,6 +143,7 @@ fn to_state(loaded: Loaded) -> FiltersState {
             mailboxid: c.mailboxid,
             spamguard: c.spamguard,
             include: c.include,
+            envelope: c.envelope,
             redirect_limit: c.redirect_limit.map(|n| n.min(u64::from(u32::MAX)) as u32),
             max_forwards_now: c.max_forwards_now,
             max_size: c.max_size,
@@ -176,6 +179,7 @@ fn unsupported() -> FiltersState {
             mailboxid: false,
             spamguard: false,
             include: false,
+            envelope: false,
             redirect_limit: None,
             max_forwards_now: 0,
             max_size: None,

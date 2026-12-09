@@ -1018,6 +1018,11 @@ impl MockServer {
 
     // ---- filter scripts ----------------------------------------------------------------
 
+    /// With true the server keeps the away message as Stalwart 1.2 does, in `managed`.
+    pub fn set_sieve_managed(&self, on: bool) {
+        self.shared.sieve.lock().unwrap().managed = on;
+    }
+
     /// With false the server has no filter scripts (the session names no capability).
     pub fn set_sieve_enabled(&self, enabled: bool) {
         self.shared.sieve.lock().unwrap().enabled = enabled;

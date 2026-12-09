@@ -126,6 +126,7 @@
     <string name="filters_field_from">From</string>
     <string name="filters_field_to">To</string>
     <string name="filters_field_cc">Cc</string>
+    <string name="filters_field_delivered_to">Delivered to</string>
     <string name="filters_field_subject">Subject</string>
     <string name="filters_field_header">Header</string>
     <string name="filters_field_size">Size</string>
