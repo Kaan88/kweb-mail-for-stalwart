@@ -13,6 +13,7 @@ import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.rememberScrollableState
 import androidx.compose.foundation.gestures.scrollable
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -24,7 +25,9 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -34,6 +37,7 @@ import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
@@ -59,6 +63,35 @@ private class PageRules(
     @Volatile var openLink: (String) -> Unit,
     @Volatile var onGone: Runnable,
 )
+
+/** Everything a loaded page depends on: a page with other values is a new load. */
+private data class PageSpec(
+    val html: String,
+    val allowRemote: Boolean,
+    val textColor: String,
+    val flat: Boolean,
+    val windowWidth: Int,
+    val textZoom: Int,
+    /** The second (or third) layout of a wide mail ([FitRules]); null for the first. */
+    val fit: FitRules.Fit?,
+)
+
+/**
+ * One WebView of a mail and the page it holds. A page that was shown is never loaded anew in its view: what changes it
+ * (a refit, pictures allowed, the theme, the text size) is loaded in a new layer drawn unseen over it, which takes its
+ * place once it may be shown. A layer's state lives as long as the layer, so the view's callbacks never write into a
+ * state that a recomposition has replaced (the cause of mail that went blank and stayed so, 2026-12-10).
+ */
+private class PageLayer(val id: Int) {
+    /** The page this view loaded last; null before its first load. */
+    var spec by mutableStateOf<PageSpec?>(null)
+
+    /** The page may be seen (measured, or the time to be measured ran out). */
+    var shown by mutableStateOf(false)
+
+    /** Shown after its measurement, not by the time-out: its height is the one the mail keeps. */
+    var settled by mutableStateOf(false)
+}
 
 /**
  * The HTML of a mail, shown with everything locked down: no script of the mail runs (only the app's [FitScript]), no file or content
@@ -101,10 +134,13 @@ fun MailWebView(
     // Kept per thread screen: a card the lazy list makes again loads once, at the layout it ended at.
     val fitCaches = LocalThreadCaches.current
     val fitKey = listOf(html, allowRemote, flat, windowWidth, textZoom)
-    var fit by remember(html, allowRemote, flat, windowWidth, textZoom) { mutableStateOf(fitCaches?.fit(fitKey)) }
+    val fitState = remember(html, allowRemote, flat, windowWidth, textZoom) { mutableStateOf(fitCaches?.fit(fitKey)) }
+    val fit = fitState.value
     SideEffect { if (fit != null) fitCaches?.putFit(fitKey, fit) }
-    // The first layout of a page is not shown until it was measured: a page laid out again would flash small first.
-    var ready by remember(html, allowRemote, flat, windowWidth, textZoom) { mutableStateOf(false) }
+    // What the views' callbacks read when they are called: the values of the latest composition, never a replaced state.
+    val target = PageSpec(html, allowRemote, textColor, flat, windowWidth, textZoom, fit)
+    val liveTarget = rememberUpdatedState(target)
+    val liveFit = rememberUpdatedState(fitState)
     if (dead) {
         Text(
             stringResource(R.string.thread_cannot_display),
@@ -119,140 +155,206 @@ fun MailWebView(
     val caches = LocalThreadCaches.current
     val heightKey = listOf(html, allowRemote, flat, windowWidth, textZoom)
     val knownHeight = remember(caches, heightKey) { caches?.height(heightKey) }
-    // The size the view has now, shown or not; written to the cache once the page is shown. Only the first shown height
-    // of a layout is kept: a quote the user opened is closed again when the page is made anew, so a later, taller height
-    // would leave the page short of its frame and the list would jump.
+    // The size the mail has now, shown or not; written to the cache once its final layout is shown. Only the first shown
+    // height of a layout is kept: a quote the user opened is closed again when the page is made anew, so a later, taller
+    // height would leave the page short of its frame and the list would jump.
     var lastHeight by remember(heightKey) { mutableIntStateOf(0) }
-    LaunchedEffect(ready, lastHeight) {
-        if (ready && lastHeight > 0 && caches?.height(heightKey) == null) caches?.putHeight(heightKey, lastHeight)
-    }
     val density = LocalDensity.current
 
     key(generation) {
-        // A page wider than the view (or zoomed) is moved here, in Compose, and not by the WebView's own touch handling: what
-        // the page cannot move any further goes on to the parent as leftover, which is how the pager of the thread screen
-        // takes a swipe at the edge of the page (and anywhere on a page that fits), and the thread's column a vertical drag
-        // at the top or bottom of a zoomed mail.
-        val panView = remember { arrayOfNulls<PanWebView>(1) }
-        val pan = rememberScrollableState { delta -> panView[0]?.pan(-delta)?.let { -it } ?: 0f }
-        val panDown = rememberScrollableState { delta -> panView[0]?.panDown(-delta)?.let { -it } ?: 0f }
-        // Only a direction the page can move in takes part: over a page that fits, the pager and the column get the finger
-        // directly, with their own fling and snap, and not what a scrollable in between hands on.
-        var wide by remember { mutableStateOf(false) }
-        var tall by remember { mutableStateOf(false) }
-        // A drag that moved the page stops at its edge: what is left of it does not reach the pager. Only a drag that starts
-        // at the edge (towards it) goes on to the next or previous conversation (owner, 2026-11-24).
-        val edge = remember {
-            object : NestedScrollConnection {
-                override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset =
-                    if (available.x == 0f || panView[0]?.mayHandOver(available.x) != false) Offset.Zero else Offset(available.x, 0f)
-
-                override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity =
-                    if (available.x == 0f || panView[0]?.mayHandOver(available.x) != false) Velocity.Zero else Velocity(available.x, 0f)
+        val layers = remember { mutableStateListOf(PageLayer(0)) }
+        val nextId = remember { intArrayOf(1) }
+        val front = layers.first()
+        val newest = layers.last()
+        // The page on screen is out of date (refit, pictures, theme, text size): the new one loads behind it.
+        val replace = newest.shown && newest.spec != null && newest.spec != target
+        SideEffect { if (replace && layers.last() === newest) layers.add(PageLayer(nextId[0]++)) }
+        val settledAlone = front.shown && front.settled && layers.size == 1
+        LaunchedEffect(settledAlone, lastHeight) {
+            if (settledAlone && lastHeight > 0 && caches?.height(heightKey) == null) caches?.putHeight(heightKey, lastHeight)
+        }
+        // A layer that may be shown replaces those under it.
+        val onShown = remember(layers) {
+            { layer: PageLayer ->
+                val at = layers.indexOf(layer)
+                if (at > 0) repeat(at) { layers.removeAt(0) }
             }
         }
-        AndroidView(
-            modifier = modifier
+        Box(
+            modifier
                 .fillMaxWidth()
-                .then(if (!ready && knownHeight != null) Modifier.heightIn(min = with(density) { knownHeight.toDp() }) else Modifier)
-                .onSizeChanged { lastHeight = it.height }
-                .graphicsLayer { alpha = if (ready) 1f else 0f }
-                .nestedScroll(edge)
-                .scrollable(pan, Orientation.Horizontal, enabled = wide)
-                .scrollable(panDown, Orientation.Vertical, enabled = tall),
-            factory = { context ->
-                PanWebView(context).apply {
-                    panView[0] = this
-                    onReady = { ready = true }
-                    onHide = { ready = false }
-                    onWide = { wide = it }
-                    onTall = { tall = it }
-                    layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                    // On only for the app's own fitting script (FitScript, run by evaluateJavascript): the page's content
-                    // security policy (script-src 'none') still blocks every script, handler and javascript: link of the
-                    // mail, and there is no JavaScript interface.
-                    settings.javaScriptEnabled = true
-                    settings.javaScriptCanOpenWindowsAutomatically = false
-                    settings.allowFileAccess = false
-                    settings.allowContentAccess = false
-                    settings.setGeolocationEnabled(false)
-                    settings.domStorageEnabled = false
-                    @Suppress("DEPRECATION")
-                    settings.databaseEnabled = false
-                    settings.setSupportMultipleWindows(false)
-                    // Fit and zoom, as Gmail has it. useWideViewPort makes the view honour the page's viewport (as wide as the
-                    // window, see HtmlWrapper); overview mode starts it at the smallest scale, which is the one where the
-                    // mail's own layout fits the window: a newsletter made for 640 pixels is shown whole and smaller, a mail
-                    // that fits already stays at scale 1. The user may pinch in on the mail: only this view scales, never
-                    // the app's layout or the pager around it. The view keeps the height of the fitted mail while it is
-                    // zoomed (see [PanWebView]), so the zoomed mail moves inside that frame, both ways, and hands a drag at
-                    // its edge on to the pager or the column. The on-screen zoom buttons stay off.
-                    settings.useWideViewPort = true
-                    settings.loadWithOverviewMode = true
-                    settings.setSupportZoom(true)
-                    settings.builtInZoomControls = true
-                    settings.displayZoomControls = false
-                    // Safe Browsing is left at its default, which is on.
-                    isVerticalScrollBarEnabled = false
-                    overScrollMode = android.view.View.OVER_SCROLL_NEVER
-                    setBackgroundColor(android.graphics.Color.TRANSPARENT)
-                    webViewClient = RulesClient(rules)
-                }
-            },
-            update = { view ->
-                // Below Android 13 the page stays light, which is readable on any theme.
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) view.settings.isAlgorithmicDarkeningAllowed = dark
-                // A second lock behind the request filter: the network is off unless the user said yes.
-                view.settings.blockNetworkLoads = !allowRemote
-                // A page laid out at the window's width is measured once it is drawn; one that came out wider is laid out
-                // again at its own width (see FitRules), and its text is made larger by as much as the page is scaled down.
-                // The second layout is measured too: one whose tables grew with the text gets a third (FitRules.refit).
-                view.onFit = { content, window ->
-                    val current = fit
-                    // A mail with no table has nothing the third layout could change: no third load for it.
-                    val next = when {
-                        current == null -> FitRules.fit(content, window)
-                        !html.contains("<table", ignoreCase = true) -> null
-                        else -> FitRules.refit(current, content)
-                    }
-                    if (next != null) fit = next
-                    next != null
-                }
-                val wide = fit
-                view.settings.textZoom = FitRules.textZoom(textZoom, wide)
-                // Until the page is shown it takes no touch (a link would open unseen) and is not read out.
-                view.interactive = ready
-                view.importantForAccessibility =
-                    if (ready) android.view.View.IMPORTANT_FOR_ACCESSIBILITY_AUTO else android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-                val shown = listOf(html, allowRemote, textColor, flat, wide?.width, wide?.tablesBack, windowWidth, textZoom)
-                if (view.tag != shown) {
-                    view.tag = shown
-                    view.newPage(measure = wide == null || !wide.tablesBack)
-                    view.loadDataWithBaseURL(
-                        null,
-                        HtmlWrapper.wrap(
-                            html,
-                            textColor,
-                            imageNote,
-                            blockRemote = !allowRemote,
-                            flat = flat,
-                            layoutWidth = wide?.width,
-                            tableZoom = FitRules.tableZoom(wide),
-                        ),
-                        "text/html",
-                        "utf-8",
-                        null,
+                .then(if (!front.shown && knownHeight != null) Modifier.heightIn(min = with(density) { knownHeight.toDp() }) else Modifier)
+                .onSizeChanged { lastHeight = it.height },
+        ) {
+            for (layer in layers) {
+                key(layer.id) {
+                    MailPage(
+                        layer = layer,
+                        isFront = layer === front,
+                        isNewest = layer === newest,
+                        target = target,
+                        dark = dark,
+                        imageNote = imageNote,
+                        rules = rules,
+                        onShown = onShown,
+                        measure = { spec, content, window ->
+                            // A mail with no table has nothing the third layout could change: no third load for it.
+                            val current = spec.fit
+                            val next = when {
+                                current == null -> FitRules.fit(content, window)
+                                !spec.html.contains("<table", ignoreCase = true) -> null
+                                else -> FitRules.refit(current, content)
+                            }
+                            // Only a measurement of the page that is asked for now changes the layout.
+                            if (next != null && spec == liveTarget.value) liveFit.value.value = next
+                            next != null
+                        },
                     )
                 }
-            },
-            onRelease = { view ->
-                panView[0] = null
-                view.stopLoading()
-                (view.parent as? ViewGroup)?.removeView(view)
-                view.destroy()
-            },
-        )
+            }
+        }
     }
+}
+
+/**
+ * The view of one [layer]. Only the newest layer loads, and only while it is not shown; the front layer (the one on screen)
+ * takes touches and is read out. A layer behind the front one is laid out at its own size but takes no room, so the mail
+ * keeps the height of what is on screen until the new page replaces it.
+ */
+@Composable
+private fun MailPage(
+    layer: PageLayer,
+    isFront: Boolean,
+    isNewest: Boolean,
+    target: PageSpec,
+    dark: Boolean,
+    imageNote: String,
+    rules: PageRules,
+    onShown: (PageLayer) -> Unit,
+    measure: (spec: PageSpec, contentWidth: Float, windowWidth: Float) -> Boolean,
+) {
+    // A page wider than the view (or zoomed) is moved here, in Compose, and not by the WebView's own touch handling: what
+    // the page cannot move any further goes on to the parent as leftover, which is how the pager of the thread screen
+    // takes a swipe at the edge of the page (and anywhere on a page that fits), and the thread's column a vertical drag
+    // at the top or bottom of a zoomed mail.
+    val panView = remember { arrayOfNulls<PanWebView>(1) }
+    val pan = rememberScrollableState { delta -> panView[0]?.pan(-delta)?.let { -it } ?: 0f }
+    val panDown = rememberScrollableState { delta -> panView[0]?.panDown(-delta)?.let { -it } ?: 0f }
+    // Only a direction the page can move in takes part: over a page that fits, the pager and the column get the finger
+    // directly, with their own fling and snap, and not what a scrollable in between hands on.
+    var wide by remember { mutableStateOf(false) }
+    var tall by remember { mutableStateOf(false) }
+    // A drag that moved the page stops at its edge: what is left of it does not reach the pager. Only a drag that starts
+    // at the edge (towards it) goes on to the next or previous conversation (owner, 2026-11-24).
+    val edge = remember {
+        object : NestedScrollConnection {
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset =
+                if (available.x == 0f || panView[0]?.mayHandOver(available.x) != false) Offset.Zero else Offset(available.x, 0f)
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity =
+                if (available.x == 0f || panView[0]?.mayHandOver(available.x) != false) Velocity.Zero else Velocity(available.x, 0f)
+        }
+    }
+    val active = isFront && layer.shown
+    val liveMeasure = rememberUpdatedState(measure)
+    AndroidView(
+        modifier = Modifier
+            .fillMaxWidth()
+            // Behind the page on screen: measured and drawn (unseen) at its own size, but it takes no room.
+            .then(if (isFront) Modifier else Modifier.layout { measurable, constraints ->
+                val placeable = measurable.measure(constraints)
+                layout(placeable.width, 0) { placeable.place(0, 0) }
+            })
+            .graphicsLayer { alpha = if (layer.shown) 1f else 0f }
+            .nestedScroll(edge)
+            .scrollable(pan, Orientation.Horizontal, enabled = active && wide)
+            .scrollable(panDown, Orientation.Vertical, enabled = active && tall),
+        factory = { context ->
+            PanWebView(context).apply {
+                panView[0] = this
+                // The layer is the same object for the life of this view, so these never write into a replaced state.
+                onReady = { measured ->
+                    layer.shown = true
+                    if (measured) layer.settled = true
+                    onShown(layer)
+                }
+                onWide = { wide = it }
+                onTall = { tall = it }
+                layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                // On only for the app's own fitting script (FitScript, run by evaluateJavascript): the page's content
+                // security policy (script-src 'none') still blocks every script, handler and javascript: link of the
+                // mail, and there is no JavaScript interface.
+                settings.javaScriptEnabled = true
+                settings.javaScriptCanOpenWindowsAutomatically = false
+                settings.allowFileAccess = false
+                settings.allowContentAccess = false
+                settings.setGeolocationEnabled(false)
+                settings.domStorageEnabled = false
+                @Suppress("DEPRECATION")
+                settings.databaseEnabled = false
+                settings.setSupportMultipleWindows(false)
+                // Fit and zoom, as Gmail has it. useWideViewPort makes the view honour the page's viewport (as wide as the
+                // window, see HtmlWrapper); overview mode starts it at the smallest scale, which is the one where the
+                // mail's own layout fits the window: a newsletter made for 640 pixels is shown whole and smaller, a mail
+                // that fits already stays at scale 1. The user may pinch in on the mail: only this view scales, never
+                // the app's layout or the pager around it. The view keeps the height of the fitted mail while it is
+                // zoomed (see [PanWebView]), so the zoomed mail moves inside that frame, both ways, and hands a drag at
+                // its edge on to the pager or the column. The on-screen zoom buttons stay off.
+                settings.useWideViewPort = true
+                settings.loadWithOverviewMode = true
+                settings.setSupportZoom(true)
+                settings.builtInZoomControls = true
+                settings.displayZoomControls = false
+                // Safe Browsing is left at its default, which is on.
+                isVerticalScrollBarEnabled = false
+                overScrollMode = android.view.View.OVER_SCROLL_NEVER
+                setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                webViewClient = RulesClient(rules)
+            }
+        },
+        update = { view ->
+            // Below Android 13 the page stays light, which is readable on any theme.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) view.settings.isAlgorithmicDarkeningAllowed = dark
+            // A page laid out at the window's width is measured once it is drawn; one that came out wider is laid out
+            // again at its own width (see FitRules), and its text is made larger by as much as the page is scaled down.
+            // The second layout is measured too: one whose tables grew with the text gets a third (FitRules.refit).
+            view.onFit = { content, window -> layer.spec?.let { liveMeasure.value(it, content, window) } ?: false }
+            // Until the page is shown it takes no touch (a link would open unseen) and is not read out.
+            view.interactive = active
+            view.importantForAccessibility =
+                if (active) android.view.View.IMPORTANT_FOR_ACCESSIBILITY_AUTO else android.view.View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            // A shown page is never loaded anew here (a newer layer takes its place); a hidden newest one follows the target.
+            if (!layer.shown && isNewest && layer.spec != target) {
+                layer.spec = target
+                val wideFit = target.fit
+                // A second lock behind the request filter: the network is off unless the user said yes.
+                view.settings.blockNetworkLoads = !target.allowRemote
+                view.settings.textZoom = FitRules.textZoom(target.textZoom, wideFit)
+                view.newPage(measure = wideFit == null || !wideFit.tablesBack)
+                view.loadDataWithBaseURL(
+                    null,
+                    HtmlWrapper.wrap(
+                        target.html,
+                        target.textColor,
+                        imageNote,
+                        blockRemote = !target.allowRemote,
+                        flat = target.flat,
+                        layoutWidth = wideFit?.width,
+                        tableZoom = FitRules.tableZoom(wideFit),
+                    ),
+                    "text/html",
+                    "utf-8",
+                    null,
+                )
+            }
+        },
+        onRelease = { view ->
+            panView[0] = null
+            view.stopLoading()
+            (view.parent as? ViewGroup)?.removeView(view)
+            view.destroy()
+        },
+    )
 }
 
 /** How long a page waits to be measured before it is shown anyway. */
@@ -289,17 +391,14 @@ private class PanWebView(context: Context) : WebView(context) {
      */
     var onFit: (contentWidth: Float, windowWidth: Float) -> Boolean = { _, _ -> false }
 
-    /** Told (on the main thread) that the page may be shown. */
-    var onReady: () -> Unit = {}
-
-    /** Told (on the main thread) that a page already shown is about to be loaded again, so it is hidden until that is drawn. */
-    var onHide: () -> Unit = {}
+    /** Told (on the main thread) that the page may be shown; true when it was measured, false when the time ran out. */
+    var onReady: (measured: Boolean) -> Unit = {}
 
     /** Whether the page takes touches: not while it is hidden. */
     var interactive = true
 
     /** Which load may be shown when ([PageReveal]); the callbacks are read when called, so they may be set later. */
-    private val reveal = PageReveal(show = { onReady() }, hide = { onHide() })
+    private val reveal = PageReveal(show = { measured -> onReady(measured) })
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean = interactive && super.dispatchTouchEvent(event)
 
@@ -333,9 +432,9 @@ private class PanWebView(context: Context) : WebView(context) {
     }
 
     /**
-     * Whether the page will be loaded again at its own width; it is then hidden until that layout is drawn. A page that
-     * was shown before it could be measured (by the fallback, or a neighbour in the pager that did not report until it
-     * was on screen) has been seen at its small first layout for that moment, and goes blank until the second is drawn.
+     * Whether the page will be loaded again at its own width. A page not shown yet stays hidden until that layout is
+     * drawn; one that was shown before it could be measured (by the fallback, or a neighbour in the pager that did not
+     * report until it was on screen) stays on screen while the next layout loads behind it ([PageLayer]).
      */
     private fun reportFit(): Boolean {
         @Suppress("DEPRECATION") // getScale: the only way to read the current zoom without JavaScript.

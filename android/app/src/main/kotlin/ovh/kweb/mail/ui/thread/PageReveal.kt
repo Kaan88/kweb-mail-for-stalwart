@@ -4,10 +4,15 @@ package ovh.kweb.mail.ui.thread
  * When the page of a [MailWebView] may be shown, as plain steps so the order of the WebView's callbacks can be tested.
  * Each load is numbered ([newPage]); a callback that belongs to an earlier number is ignored. A page that is to be
  * measured is measured on every finish of its load (a load may finish twice, and a late finish of a replaced load counts
- * for the new one), and once a measurement said the page will be laid out again, that number is never shown: the next
- * load is. A page that never reports is shown by [timedOut].
+ * for the new one), and once a measurement said the page will be laid out again, that number is not shown by a
+ * measurement: the next layout is. A page that never reports is shown by [timedOut].
+ *
+ * Nothing here hides a page. A page not yet shown simply stays hidden until its next layout is drawn; a page that was
+ * shown already (by the time-out, or a view made again) stays on screen and the next layout is loaded in another view
+ * behind it (`PageLayer` in [MailWebView]). Hiding a shown page for the reload was what made mail go blank and come
+ * back (owner, 2026-12-10).
  */
-internal class PageReveal(private val show: () -> Unit, private val hide: () -> Unit) {
+internal class PageReveal(private val show: (measured: Boolean) -> Unit) {
     private var page = 0
     private var measure = false
 
@@ -31,15 +36,13 @@ internal class PageReveal(private val show: () -> Unit, private val hide: () -> 
         if (number != page || refitting == number) return
         if (measure && loadsAgain()) {
             refitting = number
-            // Whether or not it was shown yet (the fallback, a view made again after a crash): hidden until the next is drawn.
-            hide()
             return
         }
-        show()
+        show(true)
     }
 
     /** The time for load [number] to report ran out: a renderer that never reports must not leave the mail hidden. */
     fun timedOut(number: Int) {
-        if (number == page) show()
+        if (number == page) show(false)
     }
 }

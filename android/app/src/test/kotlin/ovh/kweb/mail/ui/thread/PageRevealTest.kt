@@ -4,26 +4,24 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class PageRevealTest {
-    private var shown = 0
-    private var hidden = 0
-    private val reveal = PageReveal(show = { shown++ }, hide = { hidden++ })
+    private val shown = mutableListOf<Boolean>()
+    private val reveal = PageReveal(show = { measured -> shown += measured })
 
     @Test fun aPageThatFitsIsShownOnceDrawn() {
         val page = reveal.newPage(measure = true)
         reveal.drawn(reveal.finished()) { false }
-        assertEquals(1, shown)
+        assertEquals(listOf(true), shown)
         reveal.timedOut(page)
-        assertEquals(2, shown) // harmless: it is shown already
+        assertEquals(listOf(true, false), shown) // harmless: it is shown already
     }
 
-    @Test fun aWidePageIsHiddenAndTheNextLoadIsShown() {
+    @Test fun aWidePageIsNotShownAndTheNextLoadIs() {
         reveal.newPage(measure = true)
         reveal.drawn(reveal.finished()) { true }
-        assertEquals(0, shown)
-        assertEquals(1, hidden)
+        assertEquals(emptyList<Boolean>(), shown)
         reveal.newPage(measure = false)
         reveal.drawn(reveal.finished()) { error("the second layout is not measured") }
-        assertEquals(1, shown)
+        assertEquals(listOf(true), shown)
     }
 
     @Test fun aLateFinishOfAReplacedLoadDoesNotStopTheNewOneBeingMeasured() {
@@ -34,7 +32,6 @@ class PageRevealTest {
         var measured = false
         reveal.drawn(reveal.finished()) { measured = true; true }
         assertEquals(true, measured)
-        assertEquals(1, hidden)
     }
 
     @Test fun aCallbackOfAnEarlierLoadIsIgnored() {
@@ -43,7 +40,7 @@ class PageRevealTest {
         reveal.newPage(measure = true)
         reveal.drawn(old) { error("an old load is not measured") }
         reveal.timedOut(old)
-        assertEquals(0, shown)
+        assertEquals(emptyList<Boolean>(), shown)
     }
 
     @Test fun aSecondFinishAfterTheMeasurementAskedForASecondLayoutDoesNotShowTheSmallOne() {
@@ -53,21 +50,22 @@ class PageRevealTest {
         reveal.drawn(first) { true }
         // The fit is set by now, so a second measurement would answer false.
         reveal.drawn(second) { false }
-        assertEquals(0, shown)
-        assertEquals(1, hidden)
+        assertEquals(emptyList<Boolean>(), shown)
     }
 
-    @Test fun aViewMadeAgainAfterACrashHidesBeforeItsSecondLayoutThoughItWasNeverShown() {
-        // The new view knows nothing of the old one, which may have been shown already.
-        reveal.newPage(measure = true)
+    @Test fun aPageShownByTheTimeOutIsNeverHiddenByItsLateMeasurement() {
+        // The renderer was slow (a cold start, a picture that hangs): the page was shown unmeasured. Its measurement
+        // then asks for a second layout: nothing is hidden, the next layout loads in a view behind it.
+        val page = reveal.newPage(measure = true)
+        reveal.timedOut(page)
+        assertEquals(listOf(false), shown)
         reveal.drawn(reveal.finished()) { true }
-        assertEquals(1, hidden)
-        assertEquals(0, shown)
+        assertEquals(listOf(false), shown)
     }
 
     @Test fun aPageThatNeverReportsIsShownAfterAll() {
         val page = reveal.newPage(measure = true)
         reveal.timedOut(page)
-        assertEquals(1, shown)
+        assertEquals(listOf(false), shown)
     }
 }
