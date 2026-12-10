@@ -157,7 +157,7 @@ private fun TaskRow(
             .padding(start = 6.dp, end = 16.dp, top = 4.dp, bottom = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        TaskBox(done = entry.isDone, color = colors.onSurfaceVariant, checkColor = colors.surfaceContainerLow, onToggle = onToggle?.let { toggle -> { toggle(!entry.isDone) } })
+        TaskBox(done = entry.isDone, title = entry.title.ifBlank { stringResource(R.string.cal_untitled) }, color = colors.onSurfaceVariant, checkColor = colors.surfaceContainerLow, onToggle = onToggle?.let { toggle -> { toggle(!entry.isDone) } })
         Text(
             entry.title.ifBlank { stringResource(R.string.cal_untitled) },
             modifier = Modifier.weight(1f).padding(end = 8.dp),

@@ -104,6 +104,12 @@ fun AssistantScreen(
     var confirmReset by rememberSaveable { mutableStateOf(false) }
     var confirmChats by rememberSaveable { mutableStateOf(false) }
     var confirmRemove by rememberSaveable { mutableStateOf(false) }
+    // The service the user tapped while the shown one has unsaved edits ("" is a new one); null: nothing asked.
+    var pendingService by rememberSaveable { mutableStateOf<String?>(null) }
+    val goTo: (String) -> Unit = { id -> if (id.isEmpty()) vm.addService() else vm.selectService(id) }
+    val switchTo: (String) -> Unit = { id ->
+        if (AssistantRules.switchNeedsAsk(vm.isChanged, state.form?.serviceId.orEmpty(), id)) pendingService = id else goTo(id)
+    }
 
     LaunchedEffect(vm) { vm.load() }
     LaunchedEffect(vm) { vm.saved.collect { onBack() } }
@@ -151,6 +157,7 @@ fun AssistantScreen(
                     vm,
                     onOpenHomeAttention,
                     onOpenPromptTemplates,
+                    onSwitchService = switchTo,
                     onDeleteChats = { confirmChats = true },
                     onRemoveService = { confirmRemove = true },
                     onReset = { confirmReset = true },
@@ -238,6 +245,21 @@ fun AssistantScreen(
 
     state.models?.let { ModelsSheet(it, onPick = vm::pickModel, onRetry = vm::chooseModel, onClose = vm::closeModels) }
 
+    pendingService?.let { target ->
+        AlertDialog(
+            onDismissRequest = { pendingService = null },
+            title = { Text(stringResource(R.string.assistant_discard_title)) },
+            text = { Text(stringResource(R.string.assistant_discard_text)) },
+            confirmButton = {
+                TextButton(onClick = {
+                    pendingService = null
+                    goTo(target)
+                }) { Text(stringResource(R.string.assistant_discard)) }
+            },
+            dismissButton = { TextButton(onClick = { pendingService = null }) { Text(stringResource(R.string.assistant_keep_editing)) } },
+        )
+    }
+
     if (confirmDiscard) {
         AlertDialog(
             onDismissRequest = { confirmDiscard = false },
@@ -261,6 +283,7 @@ private fun Form(
     vm: AssistantSettingsViewModel,
     onOpenHomeAttention: () -> Unit,
     onOpenPromptTemplates: () -> Unit,
+    onSwitchService: (String) -> Unit,
     onDeleteChats: () -> Unit,
     onRemoveService: () -> Unit,
     onReset: () -> Unit,
@@ -282,10 +305,10 @@ private fun Form(
             GroupColumn {
                 state.services.forEachIndexed { index, entry ->
                     ServiceEntryRow(Groups.shape(index, rowCount), entry, selected = entry.id == form.serviceId, enabled = listEnabled) {
-                        vm.selectService(entry.id)
+                        onSwitchService(entry.id)
                     }
                 }
-                if (canAdd) AddServiceRow(Groups.shape(rowCount - 1, rowCount), enabled = listEnabled, onClick = vm::addService)
+                if (canAdd) AddServiceRow(Groups.shape(rowCount - 1, rowCount), enabled = listEnabled, onClick = { onSwitchService("") })
             }
         }
 

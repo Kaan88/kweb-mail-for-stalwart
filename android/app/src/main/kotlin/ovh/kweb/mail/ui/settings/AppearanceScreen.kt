@@ -93,6 +93,7 @@ fun AppearanceScreen(onBack: () -> Unit) {
                         Groups.shape(i, ThemeMode.entries.size),
                         stringResource(themeModeName(option)),
                         onClick = { ThemeState.chooseMode(context, option) },
+                        selected = option == mode,
                         trailing = { RadioButton(selected = option == mode, onClick = null) },
                     )
                 }
@@ -104,8 +105,10 @@ fun AppearanceScreen(onBack: () -> Unit) {
                     Groups.shape(0, 1),
                     stringResource(R.string.appearance_black),
                     stringResource(if (blackEnabled) R.string.appearance_black_detail else R.string.appearance_black_light),
-                    trailing = { KwebSwitch(checked = black, onCheckedChange = { ThemeState.choosePureBlack(context, it) }, enabled = blackEnabled) },
-                    onClick = if (blackEnabled) ({ ThemeState.choosePureBlack(context, !black) }) else null,
+                    checked = black,
+                    onCheckedChange = { ThemeState.choosePureBlack(context, it) },
+                    enabled = blackEnabled,
+                    trailing = { KwebSwitch(checked = black, onCheckedChange = null, enabled = blackEnabled) },
                 )
             }
         }

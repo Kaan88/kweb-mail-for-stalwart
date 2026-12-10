@@ -307,10 +307,11 @@ fun AboutScreen(onBack: () -> Unit) {
                             shape,
                             stringResource(R.string.update_weekly),
                             stringResource(R.string.update_weekly_detail),
-                            onClick = {
-                                weekly = !weekly
-                                prefs.updateWeekly = weekly
-                                UpdateScheduler.apply(context, weekly)
+                            checked = weekly,
+                            onCheckedChange = {
+                                weekly = it
+                                prefs.updateWeekly = it
+                                UpdateScheduler.apply(context, it)
                             },
                             trailing = { Switch(checked = weekly, onCheckedChange = null) },
                         )
@@ -318,9 +319,10 @@ fun AboutScreen(onBack: () -> Unit) {
                             shape,
                             stringResource(R.string.update_auto),
                             stringResource(R.string.update_auto_detail),
-                            onClick = {
-                                auto = !auto
-                                prefs.updateAuto = auto
+                            checked = auto,
+                            onCheckedChange = {
+                                auto = it
+                                prefs.updateAuto = it
                             },
                             trailing = { Switch(checked = auto, onCheckedChange = null) },
                         )

@@ -6,6 +6,7 @@ import android.text.format.DateFormat
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -525,7 +526,7 @@ private fun StaticRow(shape: Shape, label: String, value: String) {
 
 @Composable
 private fun SwitchRow(shape: Shape, label: String, checked: Boolean, onChecked: (Boolean) -> Unit) {
-    RowFrame(shape, Modifier.clickable(role = Role.Switch) { onChecked(!checked) }) {
+    RowFrame(shape, Modifier.toggleable(value = checked, role = Role.Switch, onValueChange = onChecked)) {
         Text(label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
         KwebSwitch(checked = checked, onCheckedChange = null)
     }

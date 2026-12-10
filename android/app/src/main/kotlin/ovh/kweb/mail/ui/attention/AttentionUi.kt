@@ -62,6 +62,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -101,9 +103,15 @@ fun SparkleButton(count: Int, onClick: () -> Unit, modifier: Modifier = Modifier
     if (count <= 0) return
     val colors = MaterialTheme.colorScheme
     val label = pluralStringResource(R.plurals.att_sparkle, count, count)
-    Box(modifier.semantics { contentDescription = label }) {
+    Box(modifier) {
+        // The button is the inner circle: it carries the role and the name (with the count); the count's badge is only drawn.
         Box(
-            Modifier.size(size).clip(CircleShape).background(colors.tertiaryContainer).clickable(onClick = onClick),
+            Modifier
+                .size(size)
+                .clip(CircleShape)
+                .background(colors.tertiaryContainer)
+                .clickable(role = Role.Button, onClick = onClick)
+                .semantics { contentDescription = label },
             contentAlignment = Alignment.Center,
         ) {
             Icon(painterResource(R.drawable.ic_sparkle), contentDescription = null, tint = colors.onTertiaryContainer, modifier = Modifier.size(size * 0.5f))
@@ -116,6 +124,7 @@ fun SparkleButton(count: Int, onClick: () -> Unit, modifier: Modifier = Modifier
                 .widthIn(min = 17.dp)
                 .clip(RoundedCornerShape(9.dp))
                 .background(colors.primary)
+                .clearAndSetSemantics { }
                 .padding(horizontal = 4.dp),
             contentAlignment = Alignment.Center,
         ) {

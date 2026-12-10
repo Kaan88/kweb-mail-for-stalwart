@@ -38,6 +38,8 @@ data class AttentionState(
     val at: Long = 0,
     /** Set only while some finding has a service action, i.e. while an assistant is set up. */
     val service: ServiceInfo? = null,
+    /** Reading the settings failed (they stay unknown; the settings screen offers Retry). */
+    val settingsFailed: Boolean = false,
 )
 
 /** A line for a snackbar, with an Undo when the change can be taken back. */
@@ -78,6 +80,24 @@ class AttentionViewModel(app: Application, private val session: AccountSession) 
 
     /** The screen came up: reads the findings, asking the server for the agenda first when the last time was a while ago. */
     fun load() = reload(refresh = AttentionRules.dueForRefresh(lastRefresh, now()))
+
+    /**
+     * The settings screen came up: reads only the settings (from the cache, nothing from the server and no findings), so the
+     * screen is there at once and a failed read says so instead of staying blank.
+     */
+    fun loadSettings() {
+        viewModelScope.launch {
+            try {
+                val settings = withContext(Dispatchers.IO) { session.core.attentionSettings() }
+                stateFlow.update { if (it.settings == null) it.copy(settings = settings, settingsFailed = false) else it.copy(settingsFailed = false) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(Background.TAG, "reading the attention settings failed: ${e.javaClass.simpleName}")
+                stateFlow.update { if (it.settings == null) it.copy(settingsFailed = true) else it }
+            }
+        }
+    }
 
     private fun reload(refresh: Boolean) {
         val asked = ++generation

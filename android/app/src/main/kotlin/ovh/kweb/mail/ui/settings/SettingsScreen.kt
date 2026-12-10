@@ -4,6 +4,8 @@ import ovh.kweb.mail.ui.accounts.AccountRows
 import ovh.kweb.mail.ui.accounts.LocalAccountsUi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.only
@@ -357,13 +359,15 @@ internal fun SecurityGroup(
     onOpenSecurity: () -> Unit,
     onSignInAgain: () -> Unit,
     onOpenAdmin: () -> Unit,
+    onRetryFeatures: () -> Unit = {},
 ) {
     val features = state.features
     val offered = features as? FeaturesRow.Offered
     val showMasked = offered?.masked == true
     val showSecurity = offered?.security == true
     val showSignInAgain = features == FeaturesRow.SignInAgain
-    val count = listOf(showMasked, showSecurity, showSignInAgain).count { it } + 1
+    val showUnavailable = features == FeaturesRow.Unavailable
+    val count = listOf(showMasked, showSecurity, showSignInAgain, showUnavailable).count { it } + 1
     var index = 0
     SectionTitle(stringResource(R.string.settings_security_server))
     Group {
@@ -373,6 +377,15 @@ internal fun SecurityGroup(
                 stringResource(R.string.settings_sign_in_again_account),
                 icon = { Icon(Icons.Filled.Lock, contentDescription = null) },
                 onClick = onSignInAgain,
+            )
+        }
+        if (showUnavailable) {
+            SettingsRow(
+                Groups.shape(index++, count),
+                stringResource(R.string.offers_unknown),
+                quiet = true,
+                onClick = onRetryFeatures,
+                trailing = { Text(stringResource(R.string.retry), color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge) },
             )
         }
         if (showMasked) {
@@ -505,7 +518,10 @@ internal fun Group(modifier: Modifier = Modifier, content: @Composable () -> Uni
     Column(modifier.padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) { content() }
 }
 
-/** One row of a group. [onClick] null: not a button. [quiet]: only a muted line. */
+/**
+ * One row of a group. [onClick] null: not a button. [quiet]: only a muted line. [checked] and [onCheckedChange] make the row one
+ * switch (the [trailing] indicator must then be passive); [selected] makes it one radio choice that [onClick] picks.
+ */
 @Composable
 internal fun SettingsRow(
     shape: Shape,
@@ -515,6 +531,10 @@ internal fun SettingsRow(
     titleColor: Color = Color.Unspecified,
     quiet: Boolean = false,
     onClick: (() -> Unit)? = null,
+    checked: Boolean? = null,
+    onCheckedChange: ((Boolean) -> Unit)? = null,
+    selected: Boolean? = null,
+    enabled: Boolean = true,
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val colors = MaterialTheme.colorScheme
@@ -523,7 +543,16 @@ internal fun SettingsRow(
             .fillMaxWidth()
             .clip(shape)
             .background(colors.surfaceContainerLow)
-            .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
+            .then(
+                when {
+                    checked != null && onCheckedChange != null ->
+                        Modifier.toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onCheckedChange)
+                    selected != null && onClick != null ->
+                        Modifier.selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
+                    onClick != null -> Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+                    else -> Modifier
+                },
+            )
             .heightIn(min = 56.dp)
             .padding(horizontal = 20.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -592,7 +621,7 @@ private fun GroupHeading(text: String) {
 internal fun SectionTitle(text: String) {
     Text(
         text.uppercase(ComposeLocale.current.platformLocale),
-        modifier = Modifier.fillMaxWidth().padding(start = 32.dp, end = 20.dp, top = 20.dp, bottom = 8.dp),
+        modifier = Modifier.fillMaxWidth().padding(start = 32.dp, end = 20.dp, top = 20.dp, bottom = 8.dp).semantics { heading() },
         style = MaterialTheme.typography.labelMedium,
         fontWeight = FontWeight.Bold,
         letterSpacing = 0.8.sp,

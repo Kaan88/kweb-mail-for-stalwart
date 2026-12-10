@@ -21,9 +21,10 @@ use crate::{
 const BACK_DAYS: i64 = 60;
 const AHEAD_DAYS: i64 = 15;
 
-/// Whether the assistant is set up so a ✦ button may be offered: on, a key, a model.
+/// Whether the assistant is set up so a ✦ button may be offered: on and a model. A key is not needed: a service on the
+/// user's own machine (Ollama) has none. Mail still goes only after the consent checks of each run.
 fn assistant_ready(s: &AiSettings) -> bool {
-    s.enabled && s.has_key && !s.model.trim().is_empty()
+    s.enabled && !s.model.trim().is_empty()
 }
 
 /// Whether the user's switches let the service do this.
@@ -215,5 +216,24 @@ impl Core {
     /// Brings every swiped finding back (the settings screen's reset, and tests).
     pub fn attention_reset_dismissed(&self) -> Result<()> {
         self.store.kv_delete(&self.account_id()?, "attention.dismissed")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_service_without_a_key_is_ready_but_one_without_a_model_or_switch_is_not() {
+        let mut s = assistant::settings::defaults();
+        s.enabled = true;
+        s.model = "llama3".into();
+        s.has_key = false;
+        assert!(assistant_ready(&s), "a keyless local service may offer the sparkle actions");
+        s.model = "  ".into();
+        assert!(!assistant_ready(&s));
+        s.model = "llama3".into();
+        s.enabled = false;
+        assert!(!assistant_ready(&s));
     }
 }

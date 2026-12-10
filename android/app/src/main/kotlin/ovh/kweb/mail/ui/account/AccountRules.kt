@@ -19,11 +19,17 @@ sealed interface FeaturesRow {
 
     /** The server offers it but the sign-in is older than the feature: one row that signs in again. */
     data object SignInAgain : FeaturesRow
+
+    /** The server could not be asked and nothing is known: a quiet line with Retry, not silence. */
+    data object Unavailable : FeaturesRow
 }
 
 /** Pure decisions shared by the masked-address and security screens. */
 object AccountRules {
     const val SECONDS_PER_DAY = 86_400L
+
+    /** What the group shows after a read failed: an earlier answer stays, otherwise the line that says it could not be checked. */
+    fun afterFailedRead(current: FeaturesRow): FeaturesRow = if (current == FeaturesRow.Unknown) FeaturesRow.Unavailable else current
 
     fun row(features: AccountFeatures): FeaturesRow = when {
         features.needsSignIn -> FeaturesRow.SignInAgain

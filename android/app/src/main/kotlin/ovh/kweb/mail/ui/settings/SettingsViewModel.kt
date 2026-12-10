@@ -269,6 +269,9 @@ class SettingsViewModel(app: Application, private val session: AccountSession) :
      * Asks the server once what it offers this account (and, when masked addresses are offered, how many are in
      * use). A failure shows nothing and does not replace what an earlier read found.
      */
+    /** "Retry" on the line that says the server's offers could not be checked. */
+    fun retryFeatures() = readFeatures(generation)
+
     private fun readFeatures(asked: Int) {
         val mine = ++featuresTicket
         viewModelScope.launch {
@@ -281,7 +284,10 @@ class SettingsViewModel(app: Application, private val session: AccountSession) :
                 null
             }
             if (asked != generation || mine != featuresTicket) return@launch
-            if (row == null) return@launch
+            if (row == null) {
+                stateFlow.update { it.copy(features = AccountRules.afterFailedRead(it.features)) }
+                return@launch
+            }
             val shown = AccountRules.row(row)
             stateFlow.update { it.copy(features = shown) }
             if (shown !is FeaturesRow.Offered || !shown.masked) {

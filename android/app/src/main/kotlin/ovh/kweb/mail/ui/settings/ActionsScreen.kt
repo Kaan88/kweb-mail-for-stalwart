@@ -77,8 +77,9 @@ fun ActionsScreen(onBack: () -> Unit) {
                     Groups.shape(0, 1),
                     stringResource(R.string.actions_confirm_delete),
                     stringResource(if (confirm) R.string.actions_confirm_delete_on else R.string.actions_confirm_delete_off),
-                    trailing = { KwebSwitch(checked = confirm, onCheckedChange = { confirm = it; prefs.confirmDelete = it }) },
-                    onClick = { confirm = !confirm; prefs.confirmDelete = confirm },
+                    checked = confirm,
+                    onCheckedChange = { confirm = it; prefs.confirmDelete = it },
+                    trailing = { KwebSwitch(checked = confirm, onCheckedChange = null) },
                 )
             }
 
@@ -94,15 +95,17 @@ fun ActionsScreen(onBack: () -> Unit) {
                     Groups.shape(1, 3),
                     stringResource(R.string.actions_reply_all),
                     stringResource(if (replyAll) R.string.actions_reply_all_on else R.string.actions_reply_all_off),
-                    trailing = { KwebSwitch(checked = replyAll, onCheckedChange = { replyAll = it; prefs.replyAllDefault = it }) },
-                    onClick = { replyAll = !replyAll; prefs.replyAllDefault = replyAll },
+                    checked = replyAll,
+                    onCheckedChange = { replyAll = it; prefs.replyAllDefault = it },
+                    trailing = { KwebSwitch(checked = replyAll, onCheckedChange = null) },
                 )
                 SettingsRow(
                     Groups.shape(2, 3),
                     stringResource(R.string.completion_setting),
                     stringResource(if (completion) R.string.completion_setting_on else R.string.completion_setting_off),
-                    trailing = { KwebSwitch(checked = completion, onCheckedChange = { completion = it; prefs.smartCompletion = it }) },
-                    onClick = { completion = !completion; prefs.smartCompletion = completion },
+                    checked = completion,
+                    onCheckedChange = { completion = it; prefs.smartCompletion = it },
+                    trailing = { KwebSwitch(checked = completion, onCheckedChange = null) },
                 )
             }
 

@@ -153,6 +153,14 @@ class AssistantRulesTest {
         assertTrue(AssistantRules.canAddService(0))
         assertTrue(AssistantRules.canAddService(19))
         assertFalse(AssistantRules.canAddService(20))
+    }
+
+    @Test
+    fun switchingServiceWithUnsavedEditsAsksFirst() {
+        assertTrue(AssistantRules.switchNeedsAsk(changed = true, shownId = "a", target = "b"))
+        assertTrue(AssistantRules.switchNeedsAsk(changed = true, shownId = "a", target = ""))
+        assertFalse(AssistantRules.switchNeedsAsk(changed = false, shownId = "a", target = "b"))
+        assertFalse(AssistantRules.switchNeedsAsk(changed = true, shownId = "a", target = "a"))
         assertEquals(20, AssistantRules.MAX_SERVICES)
     }
 

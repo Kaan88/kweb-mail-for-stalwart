@@ -96,8 +96,8 @@ fun SharedCalendarScreen(
                 FloatingActionButton(
                     onClick = { onAddEvent(state.today.toString()) },
                     shape = RoundedCornerShape(20.dp),
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
                 ) { Icon(Icons.Filled.Add, contentDescription = stringResource(R.string.cal_add)) }
             }
         },

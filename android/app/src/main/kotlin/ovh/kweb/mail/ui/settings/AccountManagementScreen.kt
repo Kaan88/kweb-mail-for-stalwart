@@ -106,7 +106,7 @@ fun AccountManagementScreen(
                 SettingsRow(Groups.shape(2, 3), stringResource(R.string.settings_server), state.server.ifEmpty { "…" })
             }
 
-            SecurityGroup(state, onOpenMasked, onOpenSecurity, onSignInAgain, onOpenAdmin)
+            SecurityGroup(state, onOpenMasked, onOpenSecurity, onSignInAgain, onOpenAdmin, onRetryFeatures = vm::retryFeatures)
 
             // Last and apart: the one action here that cannot be undone by a tap.
             Spacer(Modifier.height(24.dp))

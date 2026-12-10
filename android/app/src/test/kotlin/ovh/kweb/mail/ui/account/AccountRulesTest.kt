@@ -23,6 +23,13 @@ class AccountRulesTest {
         assertEquals(FeaturesRow.Offered(masked = true, security = true), AccountRules.row(features(masked = true, security = true)))
     }
 
+    @Test fun aFailedReadSaysSoOnlyWhenNothingWasKnown() {
+        assertEquals(FeaturesRow.Unavailable, AccountRules.afterFailedRead(FeaturesRow.Unknown))
+        val offered = FeaturesRow.Offered(masked = true, security = false)
+        assertEquals(offered, AccountRules.afterFailedRead(offered))
+        assertEquals(FeaturesRow.None, AccountRules.afterFailedRead(FeaturesRow.None))
+    }
+
     @Test fun anOldSignInAsksToSignInAgain() = assertEquals(FeaturesRow.SignInAgain, AccountRules.row(features(again = true)))
 
     @Test fun datesAreWrittenInTheUsersLocale() {

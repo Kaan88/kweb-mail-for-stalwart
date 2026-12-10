@@ -54,6 +54,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.selected
@@ -599,6 +600,7 @@ internal fun EntryCard(
         if (entry.isTask) {
             TaskBox(
                 done = entry.isDone,
+                title = title,
                 color = content,
                 checkColor = container,
                 onToggle = onToggleDone?.let { toggle -> { toggle(!entry.isDone) } },
@@ -624,14 +626,15 @@ internal fun EntryCard(
 
 /** The round check box of a task. */
 @Composable
-internal fun TaskBox(done: Boolean, color: Color, checkColor: Color, onToggle: (() -> Unit)?) {
-    val description = stringResource(if (done) R.string.cal_task_mark_open else R.string.cal_task_mark_done)
+internal fun TaskBox(done: Boolean, title: String, color: Color, checkColor: Color, onToggle: (() -> Unit)?) {
+    // One checkbox node: the task's title as its name and done or not as its state; with no way to change it (a task of
+    // a shared or read-only calendar) it is the same node, disabled, and offers no "mark done".
     Box(
         Modifier
             .size(44.dp)
             .clip(CircleShape)
-            .then(if (onToggle != null) Modifier.clickable(role = Role.Checkbox, onClickLabel = description, onClick = onToggle) else Modifier)
-            .semantics { contentDescription = description },
+            .toggleable(value = done, enabled = onToggle != null, role = Role.Checkbox, onValueChange = { onToggle?.invoke() })
+            .semantics { contentDescription = title },
         contentAlignment = Alignment.Center,
     ) {
         Box(

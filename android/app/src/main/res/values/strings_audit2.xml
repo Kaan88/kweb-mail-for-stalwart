@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="read_failed_tap">Couldn’t read this. Tap to try again.</string>
+    <string name="save_failed_tap">Couldn’t save the change. Try again.</string>
+    <string name="read_failed_retry">Couldn’t read this.</string>
+    <string name="offers_unknown">Couldn’t check what this server offers.</string>
+</resources>

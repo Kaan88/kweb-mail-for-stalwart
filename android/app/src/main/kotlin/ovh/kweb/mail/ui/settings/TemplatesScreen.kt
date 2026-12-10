@@ -80,6 +80,10 @@ internal val templateWriteLock = Mutex()
 open class TemplatesViewModel(app: Application, protected val session: AccountSession) : AndroidViewModel(app) {
     private val listFlow = MutableStateFlow<List<ComposeTemplate>?>(null)
     private val errorFlow = MutableStateFlow<String?>(null)
+    private val loadFailedFlow = MutableStateFlow(false)
+
+    /** The list could not be read and nothing is known yet: drawn as an error with Retry, never as an empty list. */
+    val loadFailed: StateFlow<Boolean> get() = loadFailedFlow
 
     val templates: StateFlow<List<ComposeTemplate>?> get() = listFlow
 
@@ -106,7 +110,11 @@ open class TemplatesViewModel(app: Application, protected val session: AccountSe
     fun refresh() {
         viewModelScope.launch {
             templateWriteLock.withLock {
-                listFlow.value = withContext(Dispatchers.IO) { try { read() } catch (e: CoreException) { listFlow.value ?: emptyList() } }
+                val read = withContext(Dispatchers.IO) {
+                    try { read() } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
+                }
+                if (read != null) listFlow.value = read
+                loadFailedFlow.value = read == null && listFlow.value == null
             }
         }
     }
@@ -141,10 +149,13 @@ open class TemplatesViewModel(app: Application, protected val session: AccountSe
     }
 
     fun delete(id: String) {
+        // An old refusal is not the reason for this change.
+        errorFlow.value = null
         viewModelScope.launch { mutate { TemplateEdits.remove(it, id) } }
     }
 
     fun move(id: String, up: Boolean) {
+        errorFlow.value = null
         viewModelScope.launch { mutate { TemplateEdits.moveId(it, id, up) } }
     }
 }
@@ -179,6 +190,7 @@ fun PromptTemplatesScreen(onBack: () -> Unit, vm: PromptTemplatesViewModel = vie
 private fun TemplatesList(onBack: () -> Unit, vm: TemplatesViewModel, title: Int, note: Int) {
     val templates by vm.templates.collectAsStateWithLifecycle()
     val error by vm.error.collectAsStateWithLifecycle()
+    val loadFailed by vm.loadFailed.collectAsStateWithLifecycle()
     // Coming back to this screen from another one puts it into the composition again: read the core's list afresh.
     LaunchedEffect(vm) { vm.refresh() }
     // The entry being edited ("" id: a new one), or null.
@@ -201,16 +213,24 @@ private fun TemplatesList(onBack: () -> Unit, vm: TemplatesViewModel, title: Int
         Column(Modifier.padding(padding).fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
             AccountScopeHeader()
             val list = templates.orEmpty()
-            Group {
+            if (templates == null && loadFailed) {
+                Text(
+                    stringResource(R.string.read_failed_retry),
+                    modifier = Modifier.fillMaxWidth().padding(start = 32.dp, end = 32.dp, top = 24.dp),
+                    color = colors.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+                TextButton(onClick = { vm.refresh() }, modifier = Modifier.padding(horizontal = 24.dp)) { Text(stringResource(R.string.retry)) }
+            } else Group {
                 list.forEachIndexed { index, template ->
-                    TemplateRow(Groups.shape(index, list.size + 1), template, index, list.size, vm, onClick = { editing = template })
+                    TemplateRow(Groups.shape(index, list.size + 1), template, index, list.size, vm, onClick = { vm.clearError(); editing = template })
                 }
                 Row(
                     Modifier
                         .fillMaxWidth()
                         .clip(Groups.shape(list.size, list.size + 1))
                         .background(colors.surfaceContainerLow)
-                        .clickable(role = Role.Button, enabled = list.size < vm.countMax) { editing = ComposeTemplate("", "", "") }
+                        .clickable(role = Role.Button, enabled = list.size < vm.countMax) { vm.clearError(); editing = ComposeTemplate("", "", "") }
                         .heightIn(min = 64.dp)
                         .padding(horizontal = 20.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -225,6 +245,15 @@ private fun TemplatesList(onBack: () -> Unit, vm: TemplatesViewModel, title: Int
                         style = MaterialTheme.typography.bodyLarge,
                     )
                 }
+            }
+            // A refused delete or move (the form is closed by then): said here, not in the next form.
+            if (editing == null && error != null) {
+                Text(
+                    error.orEmpty(),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 8.dp),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = colors.error,
+                )
             }
             Text(
                 stringResource(note),

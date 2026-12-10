@@ -26,6 +26,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -41,6 +42,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ovh.kweb.mail.R
 import ovh.kweb.mail.ui.accounts.AccountScopeHeader
+import ovh.kweb.mail.ui.Read
 import ovh.kweb.mail.ui.ReadingRules
 import ovh.kweb.mail.ui.UiPrefs
 import ovh.kweb.mail.ui.accounts.LocalAccountSession
@@ -63,18 +65,25 @@ fun ReadingScreen(onBack: () -> Unit, onOpenSenders: () -> Unit) {
     val prefs = UiPrefs(LocalContext.current)
     val session = LocalAccountSession.current
     val scope = rememberCoroutineScope()
-    var pictures by remember { mutableStateOf(RemotePictures.OFF) }
-    var senders by remember { mutableStateOf<List<String>?>(null) }
+    // What the core holds; shown only once it was read, and changed only after the core confirmed the change.
+    var pictures by remember { mutableStateOf<Read<RemotePictures>>(Read.Loading) }
+    var senders by remember { mutableStateOf<Read<List<String>>>(Read.Loading) }
+    var saveFailed by remember { mutableStateOf(false) }
+    var reload by remember { mutableIntStateOf(0) }
     var conversations by remember { mutableStateOf(prefs.conversationView) }
     var markRead by remember { mutableStateOf(prefs.markRead) }
     var after by remember { mutableStateOf(prefs.afterAction) }
     var size by remember { mutableStateOf(prefs.textSize) }
     var lines by remember { mutableStateOf(prefs.previewLines) }
     var asking by remember { mutableStateOf<String?>(null) }
-    LaunchedEffect(session) {
+    LaunchedEffect(session, reload) {
+        pictures = Read.Loading
+        senders = Read.Loading
         withContext(Dispatchers.IO) {
-            runCatching { session.core.remotePictures() to session.core.remoteAllowedSenders() }.getOrNull()
-        }?.let { (mode, list) ->
+            val mode = runCatching { session.core.remotePictures() }
+            val list = runCatching { session.core.remoteAllowedSenders() }
+            Read.of(mode) to Read.of(list)
+        }.let { (mode, list) ->
             pictures = mode
             senders = list
         }
@@ -100,14 +109,34 @@ fun ReadingScreen(onBack: () -> Unit, onOpenSenders: () -> Unit) {
                 SettingsRow(
                     Groups.shape(0, 2),
                     stringResource(R.string.reading_show_pictures),
-                    stringResource(if (pictures == RemotePictures.ALWAYS) R.string.reading_pictures_always else R.string.reading_pictures_never),
-                    onClick = { asking = "pictures" },
+                    when (val p = pictures) {
+                        is Read.Ready -> stringResource(if (p.value == RemotePictures.ALWAYS) R.string.reading_pictures_always else R.string.reading_pictures_never)
+                        Read.Failed -> stringResource(R.string.read_failed_tap)
+                        Read.Loading -> null
+                    },
+                    onClick = when (pictures) {
+                        is Read.Failed -> { { reload += 1 } }
+                        is Read.Ready -> { { asking = "pictures" } }
+                        Read.Loading -> null
+                    },
                 )
                 SettingsRow(
                     Groups.shape(1, 2),
                     stringResource(R.string.reading_senders),
-                    senders?.size?.let { if (it == 0) stringResource(R.string.reading_senders_none) else it.toString() },
-                    onClick = onOpenSenders,
+                    when (val l = senders) {
+                        is Read.Ready -> if (l.value.isEmpty()) stringResource(R.string.reading_senders_none) else l.value.size.toString()
+                        Read.Failed -> stringResource(R.string.read_failed_tap)
+                        Read.Loading -> null
+                    },
+                    onClick = if (senders is Read.Failed) { { reload += 1 } } else onOpenSenders,
+                )
+            }
+            if (saveFailed) {
+                Text(
+                    stringResource(R.string.save_failed_tap),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 4.dp),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
                 )
             }
             Text(
@@ -123,10 +152,9 @@ fun ReadingScreen(onBack: () -> Unit, onOpenSenders: () -> Unit) {
                     Groups.shape(0, 2),
                     stringResource(R.string.reading_conversations),
                     stringResource(if (conversations) R.string.reading_conversations_on else R.string.reading_conversations_off),
-                    trailing = {
-                        KwebSwitch(checked = conversations, onCheckedChange = { conversations = it; prefs.conversationView = it })
-                    },
-                    onClick = { conversations = !conversations; prefs.conversationView = conversations },
+                    checked = conversations,
+                    onCheckedChange = { conversations = it; prefs.conversationView = it },
+                    trailing = { KwebSwitch(checked = conversations, onCheckedChange = null) },
                 )
                 SettingsRow(
                     Groups.shape(1, 2),
@@ -149,10 +177,13 @@ fun ReadingScreen(onBack: () -> Unit, onOpenSenders: () -> Unit) {
         "pictures" -> ChoiceDialog(
             R.string.reading_show_pictures,
             listOf(Option(RemotePictures.OFF, R.string.reading_pictures_never), Option(RemotePictures.ALWAYS, R.string.reading_pictures_always)),
-            pictures,
+            pictures.valueOrNull ?: RemotePictures.OFF,
             onPick = {
-                pictures = it
-                scope.launch { withContext(Dispatchers.IO) { runCatching { session.core.setRemotePictures(it) } } }
+                scope.launch {
+                    val done = withContext(Dispatchers.IO) { runCatching { session.core.setRemotePictures(it) } }
+                    if (done.isSuccess) pictures = Read.Ready(it)
+                    saveFailed = done.isFailure
+                }
             },
             onDismiss = { asking = null },
         )
@@ -224,9 +255,10 @@ internal fun <T> ChoiceDialog(
 fun RemoteSendersScreen(onBack: () -> Unit) {
     val session = LocalAccountSession.current
     val scope = rememberCoroutineScope()
-    var senders by remember { mutableStateOf<List<String>?>(null) }
+    var senders by remember { mutableStateOf<Read<List<String>>>(Read.Loading) }
+    var removeFailed by remember { mutableStateOf(false) }
     suspend fun load() {
-        senders = withContext(Dispatchers.IO) { runCatching { session.core.remoteAllowedSenders() }.getOrNull() } ?: emptyList()
+        senders = Read.of(withContext(Dispatchers.IO) { runCatching { session.core.remoteAllowedSenders() } })
     }
     LaunchedEffect(session) { load() }
     Scaffold(
@@ -242,8 +274,27 @@ fun RemoteSendersScreen(onBack: () -> Unit) {
         containerColor = MaterialTheme.colorScheme.background,
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-            val list = senders
+            val list = senders.valueOrNull
+            if (removeFailed) {
+                Text(
+                    stringResource(R.string.save_failed_tap),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 8.dp),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
+                )
+            }
             when {
+                senders is Read.Failed -> {
+                    Text(
+                        stringResource(R.string.read_failed_retry),
+                        modifier = Modifier.fillMaxWidth().padding(start = 32.dp, end = 32.dp, top = 32.dp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                    TextButton(onClick = { scope.launch { senders = Read.Loading; load() } }, modifier = Modifier.padding(horizontal = 24.dp)) {
+                        Text(stringResource(R.string.retry))
+                    }
+                }
                 list == null -> Unit
                 list.isEmpty() -> Text(
                     stringResource(R.string.reading_senders_empty),
@@ -259,7 +310,8 @@ fun RemoteSendersScreen(onBack: () -> Unit) {
                             trailing = {
                                 IconButton(onClick = {
                                     scope.launch {
-                                        withContext(Dispatchers.IO) { runCatching { session.core.forgetRemoteSender(sender) } }
+                                        val done = withContext(Dispatchers.IO) { runCatching { session.core.forgetRemoteSender(sender) } }
+                                        removeFailed = done.isFailure
                                         load()
                                     }
                                 }) {

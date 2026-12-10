@@ -78,7 +78,8 @@ fun HomeAttentionScreen(onBack: () -> Unit, onOpenAssistant: () -> Unit, vm: Att
     LaunchedEffect(session) { mailboxes = withContext(Dispatchers.IO) { runCatching { session.core.mailboxes() }.getOrDefault(emptyList()) } }
 
     LifecycleResumeEffect(vm) {
-        vm.load()
+        // Only the settings: no agenda fetch and no findings are needed to show these switches.
+        vm.loadSettings()
         onPauseOrDispose { }
     }
     LaunchedEffect(session) { ai = withContext(Dispatchers.IO) { runCatching { session.core.aiSettings() }.getOrNull() } }
@@ -103,7 +104,15 @@ fun HomeAttentionScreen(onBack: () -> Unit, onOpenAssistant: () -> Unit, vm: Att
         snackbarHost = { SnackbarHost(snackbar) },
         containerColor = MaterialTheme.colorScheme.background,
     ) { padding ->
-        if (s == null) return@Scaffold
+        if (s == null) {
+            if (state.settingsFailed) {
+                Column(Modifier.padding(padding).fillMaxWidth().padding(32.dp)) {
+                    Text(stringResource(R.string.read_failed_retry), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    TextButton(onClick = { vm.loadSettings() }) { Text(stringResource(R.string.retry)) }
+                }
+            }
+            return@Scaffold
+        }
         Column(Modifier.padding(padding).fillMaxWidth().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
             Group {
                 SwitchSettingsRow(
@@ -151,7 +160,7 @@ fun HomeAttentionScreen(onBack: () -> Unit, onOpenAssistant: () -> Unit, vm: Att
             }
 
             val assistant = ai
-            if (assistant != null && assistant.enabled && assistant.hasKey) {
+            if (assistant != null && assistant.enabled) {
                 SectionTitle(stringResource(R.string.att_settings_assistant))
                 Group {
                     SettingsRow(
@@ -261,7 +270,8 @@ private fun serviceLine(ai: AiSettings): String {
 private fun SwitchSettingsRow(shape: androidx.compose.ui.graphics.Shape, title: String, detail: String?, checked: Boolean, onChange: (Boolean) -> Unit) {
     SettingsRow(
         shape, title, detail,
-        trailing = { KwebSwitch(checked = checked, onCheckedChange = onChange) },
-        onClick = { onChange(!checked) },
+        checked = checked,
+        onCheckedChange = onChange,
+        trailing = { KwebSwitch(checked = checked, onCheckedChange = null) },
     )
 }

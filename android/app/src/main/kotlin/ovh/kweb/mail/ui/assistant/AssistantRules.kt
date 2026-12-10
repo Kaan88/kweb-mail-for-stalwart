@@ -33,6 +33,12 @@ object AssistantRules {
     /** Whether another service may be added to a list of [count]. */
     fun canAddService(count: Int): Boolean = count < MAX_SERVICES
 
+    /**
+     * Whether leaving the shown service for [target] ("" is a new one) must first ask about unsaved edits: they would be
+     * dropped. The entry already shown is not left, so nothing is asked for it.
+     */
+    fun switchNeedsAsk(changed: Boolean, shownId: String, target: String): Boolean = changed && target != shownId
+
     /** The second line of a service's row: its host and its model, whichever are known. */
     fun serviceDetail(service: AiService): String = listOf(hostOf(service.baseUrl), service.model.trim()).filter { it.isNotEmpty() }.joinToString(" · ")
 
