@@ -117,8 +117,9 @@ Usage:
                               add a rule: mail from that message's sender (or mailing list)
                               moves to that folder. Saved, but not switched on
   kweb filters rules          Bulwark's model: the whole state (rules, external part, abilities)
-  kweb filters rules-save <file> | rules-raw <file> | rules-enabled on|off | rules-migrate
-                              write rules JSON, write script text, switch, remove kweb-filters
+  kweb filters rules-save <file> | rules-raw <file> | rules-enabled on|off | rules-migrate | rules-reset
+                              write rules JSON, write script text, switch, remove kweb-filters,
+                              start over from a script that cannot be read as rules
   kweb send <to> <subject> <text>
                               send a plain message now (no undo delay)
   kweb send-timed <undo-seconds> <to> <subject>
@@ -408,6 +409,8 @@ pub enum Filters {
     RulesEnabled(bool),
     /// Remove the old kweb-filters script.
     RulesMigrate,
+    /// Throw away a script that cannot be read as rules and start with none.
+    RulesReset,
 }
 
 /// What `kweb identity` does.
@@ -756,6 +759,7 @@ fn filters(rest: &[String]) -> Result<Filters, String> {
             no_more(more).map(|()| Filters::RulesEnabled(on == "on"))
         }
         [word, more @ ..] if word == "rules-migrate" => no_more(more).map(|()| Filters::RulesMigrate),
+        [word, more @ ..] if word == "rules-reset" => no_more(more).map(|()| Filters::RulesReset),
         [word, ..] if word == "add-from" => Err("filters add-from needs <message-id> and <folder-id>".into()),
         [other, ..] => Err(format!("filters takes text, on, off, add-from, or nothing, not '{other}'")),
     }

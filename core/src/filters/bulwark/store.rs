@@ -17,7 +17,7 @@ use super::{
     json::J,
     migrate::convert_all,
     model::{Metadata, Rule},
-    read::{read, Parsed, Reading},
+    read::{is_stalwart_away_script, leading_requires, read, Parsed, Reading},
 };
 use crate::{
     filters::{check_state, find, SAVED_NOT_READ},
@@ -111,6 +111,8 @@ struct Inspect {
     reading: Reading,
     /// A script of the server's away message ("vacation", or "managed" on Stalwart 1.2) runs.
     vacation_active: bool,
+    /// A "vacation" script on Stalwart 1.2 that is not the away message's ([`ordinary_vacation`]).
+    ordinary_vacation: Option<String>,
     old: Option<(SieveScript, String)>,
 }
 
@@ -149,7 +151,7 @@ impl Inspect {
     /// include now, so a save of the rules leaves the away message as it is; else the server's own.
     fn vacation_name(&self) -> String {
         let scripts = &self.list.scripts;
-        if let Some(active) = scripts.iter().find(|s| s.is_active && is_server_vacation_script(&s.name)) {
+        if let Some(active) = scripts.iter().find(|s| s.is_active && self.is_away_script(s)) {
             return active.name.clone();
         }
         if let Some(p) = self.parsed().filter(|p| p.meta.include_vacation) {
@@ -172,32 +174,73 @@ impl Inspect {
     fn has_managed(&self) -> bool {
         self.list.scripts.iter().any(|s| is_managed_script_name(&s.name))
     }
+
+    /// A script of the server's away message: "managed", or "vacation" unless it is an ordinary
+    /// script of that name on Stalwart 1.2.
+    fn is_away_script(&self, s: &SieveScript) -> bool {
+        is_server_vacation_script(&s.name) && !self.is_ordinary(s)
+    }
+
+    fn is_ordinary(&self, s: &SieveScript) -> bool {
+        self.ordinary_vacation.as_deref() == Some(s.id.as_str())
+    }
+
+    /// A "vacation" script left from before Stalwart 1.2 runs: it still answers, and 1.2 reports
+    /// the away message off for it.
+    fn stale_vacation_runs(&self) -> bool {
+        self.has_managed()
+            && self
+                .list
+                .scripts
+                .iter()
+                .any(|s| s.is_active && s.name.eq_ignore_ascii_case(VACATION_SCRIPT_NAME) && self.is_away_script(s))
+    }
+}
+
+/// On Stalwart 1.2 (where "managed" is there) "vacation" is an ordinary name: a script of it is the
+/// away message's, left from before 1.2, only when its text is exactly what Stalwart up to 1.1
+/// wrote for the away message. The id of a "vacation" script that is not: it is never counted as
+/// the away message, never stopped for it, and, as every "vacation", never written or taken for
+/// the filters. `None` on Stalwart 1.1, where the name alone says it.
+async fn ordinary_vacation(conn: &Connection, scripts: &[SieveScript]) -> Result<Option<String>> {
+    if !scripts.iter().any(|s| is_managed_script_name(&s.name)) {
+        return Ok(None);
+    }
+    let Some(script) = scripts.iter().find(|s| s.name.eq_ignore_ascii_case(VACATION_SCRIPT_NAME)) else {
+        return Ok(None);
+    };
+    let text = conn.sieve_text(script).await?;
+    Ok((!is_stalwart_away_script(&text)).then(|| script.id.clone()))
 }
 
 /// The away message's own script for the assistant's checks: the one of the server's that runs, else
-/// "managed", else "vacation".
-pub fn server_vacation_id(scripts: &[SieveScript]) -> Option<String> {
-    scripts
+/// "managed", else "vacation"; never an ordinary "vacation" of Stalwart 1.2 ([`ordinary_vacation`]).
+pub async fn server_vacation_id(conn: &Connection, scripts: &[SieveScript]) -> Result<Option<String>> {
+    let ordinary = ordinary_vacation(conn, scripts).await?;
+    let away = |s: &&SieveScript| is_server_vacation_script(&s.name) && ordinary.as_deref() != Some(s.id.as_str());
+    Ok(scripts
         .iter()
-        .find(|s| s.is_active && is_server_vacation_script(&s.name))
-        .or_else(|| server_vacation(scripts))
-        .map(|s| s.id.clone())
+        .filter(away)
+        .find(|s| s.is_active)
+        .or_else(|| server_vacation(scripts).filter(away))
+        .map(|s| s.id.clone()))
 }
 
 /// Whether the include is written for every sender although an audience is stored (Bulwark's
 /// `isVacationAudienceIdle`, asked right before each write as in 8f28457): only where "managed"
-/// runs now, as the script that runs or included by the filters that run, and the server says the
-/// away message is off. Not known counts as on: that keeps an away message for some senders to
-/// those senders.
-async fn audience_idle(conn: &Connection, ins: &Inspect) -> bool {
+/// runs once the write is done, as the script that runs or included by the filters that run
+/// (they run when they do now or `activate` makes them), and the server says the away message is
+/// off. Not known counts as on: that keeps an away message for some senders to those senders.
+async fn audience_idle(conn: &Connection, ins: &Inspect, activate: bool) -> bool {
     let Some(p) = ins.parsed() else { return false };
     if p.meta.vacation_audience.is_none() {
         return false;
     }
-    let Some(active) = ins.list.scripts.iter().find(|s| s.is_active) else { return false };
-    let managed_runs = match &ins.chosen {
-        Some(c) if c.id == active.id => ins.included_name().is_some_and(|n| is_managed_script_name(&n)),
-        _ => is_managed_script_name(&active.name),
+    let filters_run = activate || ins.chosen.as_ref().is_some_and(|c| c.is_active);
+    let managed_runs = match filters_run {
+        // The include as the write names it.
+        true => is_managed_script_name(&ins.vacation_name()),
+        false => ins.list.scripts.iter().find(|s| s.is_active).is_some_and(|a| is_managed_script_name(&a.name)),
     };
     managed_runs && conn.away_message().await.is_ok_and(|a| !a.is_enabled)
 }
@@ -257,7 +300,11 @@ async fn inspect(conn: &Connection) -> Result<Inspect> {
         }
         None => (String::new(), Reading::Empty),
     };
-    let vacation_active = list.scripts.iter().any(|s| s.is_active && is_server_vacation_script(&s.name));
+    let ordinary_vacation = ordinary_vacation(conn, &list.scripts).await?;
+    let vacation_active = list
+        .scripts
+        .iter()
+        .any(|s| s.is_active && is_server_vacation_script(&s.name) && ordinary_vacation.as_deref() != Some(&s.id));
     let old = match find(&list.scripts, OLD_SCRIPT) {
         Some(script) => Some((script.clone(), conn.sieve_text(script).await?)),
         None => None,
@@ -271,6 +318,7 @@ async fn inspect(conn: &Connection) -> Result<Inspect> {
         text,
         reading,
         vacation_active,
+        ordinary_vacation,
         old,
     })
 }
@@ -313,7 +361,14 @@ async fn view(conn: &Connection, ins: &Inspect) -> Result<View> {
         p.meta.vacation.as_ref().is_some_and(|v| v.get("isEnabled").is_some_and(J::truthy))
             || p.meta.vacation_forward.as_ref().is_some_and(|f| f.enabled)
     });
-    let off_stops_vacation = active && ins.chosen.is_some() && (inline_away || vacation_included);
+    // An include of Stalwart 1.2's "managed" stays while the away message is off (it answers
+    // nobody then): it is the away message only while the server says that is on, and not known
+    // counts as on. One of "vacation" (1.1) is written only while the away message is on.
+    let include_stops = active
+        && vacation_included
+        && (!is_managed_script_name(&ins.vacation_name())
+            || !matches!(conn.away_message().await, Ok(a) if !a.is_enabled));
+    let off_stops_vacation = active && ins.chosen.is_some() && (inline_away || include_stops);
     let caps = Caps {
         regex: ins.has("regex"),
         body: ins.has("body"),
@@ -404,9 +459,14 @@ async fn put(conn: &Connection, ins: &Inspect, text: &str, activate: bool) -> Re
     conn.sieve_write(name, id, &blob_id, &ins.list.state, activate).await
 }
 
-/// The script runs when it is the active one; a first script is made active, as Bulwark does.
+/// The script runs when it is the active one; a first script is made active, as Bulwark does,
+/// unless an ordinary "vacation" script of Stalwart 1.2 runs (it is left running, as any other
+/// script the app did not write would be).
 fn activate_after(ins: &Inspect) -> bool {
-    ins.chosen.as_ref().is_none_or(|c| c.is_active)
+    match &ins.chosen {
+        Some(c) => c.is_active,
+        None => !ins.list.scripts.iter().any(|s| s.is_active && ins.is_ordinary(s)),
+    }
 }
 
 /// How the away message's include is written beside the rules.
@@ -417,8 +477,9 @@ struct Include {
 }
 
 impl Include {
-    async fn now(conn: &Connection, ins: &Inspect) -> Include {
-        Include { name: ins.vacation_name(), idle: audience_idle(conn, ins).await }
+    /// `activate`: the write makes the filters run.
+    async fn now(conn: &Connection, ins: &Inspect, activate: bool) -> Include {
+        Include { name: ins.vacation_name(), idle: audience_idle(conn, ins, activate).await }
     }
 }
 
@@ -511,7 +572,7 @@ async fn save_with(conn: &Connection, ins: &Inspect, rules: Vec<Rule>, activate:
         None if ins.locked() => return Err(Error::invalid(LOCKED)),
         None => (Metadata::default(), String::new(), Vec::new()),
     };
-    let how = Include::now(conn, ins).await;
+    let how = Include::now(conn, ins, activate).await;
     let server_rules = ins.server_rules();
     let meta = prepared(ins, meta, rules, &ext_requires, &how, server_rules)?;
     write_meta(conn, ins, &meta, &external, &ext_requires, &how, server_rules, activate).await
@@ -575,7 +636,8 @@ pub async fn set_enabled(conn: &Connection, base: Option<&str>, on: bool) -> Res
 
 /// Whether the script that is there includes the away message otherwise than a write now would:
 /// with or without the include, the script it names (Stalwart 1.2's "managed" took over from
-/// "vacation"), or for every sender against an audience that should narrow it.
+/// "vacation"), or for every sender against an audience that should narrow it, once the write made the
+/// filters run (it is asked for "Use these filters" switched on).
 async fn needs_rewrite(conn: &Connection, ins: &Inspect, p: &Parsed) -> bool {
     if ins.include_now() != p.meta.include_vacation {
         return true;
@@ -583,7 +645,7 @@ async fn needs_rewrite(conn: &Connection, ins: &Inspect, p: &Parsed) -> bool {
     if !p.meta.include_vacation {
         return false;
     }
-    let now = Include::now(conn, ins).await;
+    let now = Include::now(conn, ins, true).await;
     ins.included_name().as_deref() != Some(now.name.as_str())
         || (p.meta.vacation_audience.is_some() && p.vacation_audience_idle != now.idle)
 }
@@ -611,12 +673,25 @@ pub async fn reset_to_visual(conn: &Connection, base: Option<&str>) -> Result<Lo
     let base = Metadata { extra: kept.as_ref().map(|m| m.extra.clone()).unwrap_or_default(), ..Metadata::default() };
     // The host's server rules region stays: it is not the user's to lose.
     let region = super::read::server_rules_region(&ins.text.replace("\r\n", "\n")).map(|(_, r)| r).unwrap_or_default();
-    let how = Include::now(conn, &ins).await;
-    let meta = match kept.map(|m| prepared(&ins, base.clone(), m.rules, &[], &how, &region)) {
-        Some(Ok(meta)) => meta,
-        _ => prepared(&ins, base, Vec::new(), &[], &how, &region)?,
+    // So are the extensions the script required, as a save keeps them, for the region may need any
+    // of them (`fileinto`, `imap4flags`, ...) and the app does not read Sieve to tell which.
+    // `include` is written when something needs it, and one the server no longer lists would be
+    // refused.
+    let requires: Vec<String> = match region.is_empty() {
+        true => Vec::new(),
+        false => leading_requires(&ins.text)
+            .into_iter()
+            .filter(|t| t != "include" && (ins.extensions.is_empty() || ins.has(t)))
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect(),
     };
-    write_meta(conn, &ins, &meta, "", &[], &how, &region, activate_after(&ins)).await
+    let how = Include::now(conn, &ins, activate_after(&ins)).await;
+    let meta = match kept.map(|m| prepared(&ins, base.clone(), m.rules, &requires, &how, &region)) {
+        Some(Ok(meta)) => meta,
+        _ => prepared(&ins, base, Vec::new(), &requires, &how, &region)?,
+    };
+    write_meta(conn, &ins, &meta, "", &requires, &how, &region, activate_after(&ins)).await
 }
 
 /// Deletes the old `kweb-filters` script once the rules live in the new one.
@@ -678,7 +753,8 @@ pub const AWAY_NOT_ENDED: &str = "The away message was switched off, but the fil
 
 /// Whether the away message answers: on in its record, or run by filters that run and include it
 /// (Stalwart then reports the record off), or by a "vacation" script left from before Stalwart 1.2
-/// that still runs (1.2 reports the record off for it too). An include of 1.2's "managed" says
+/// that still runs (1.2 reports the record off for it too); a script of that name on 1.2 counts
+/// only when it is what 1.1 wrote ([`ordinary_vacation`]). An include of 1.2's "managed" says
 /// nothing: it stays while the away message is off, and 1.2 reports that one right. Lists the
 /// scripts and reads the one of the filters; a failed read is an error, never "off".
 pub async fn away_answers(conn: &Connection, record_on: bool) -> Result<bool> {
@@ -691,11 +767,11 @@ pub async fn away_answers(conn: &Connection, record_on: bool) -> Result<bool> {
         Err(e) => return Err(e),
     };
     let scripts = &ins.list.scripts;
-    let stale =
-        ins.has_managed() && scripts.iter().any(|s| s.is_active && s.name.eq_ignore_ascii_case(VACATION_SCRIPT_NAME));
     let runs = ins.chosen.as_ref().is_some_and(|c| c.is_active);
     let included = ins.included_name().filter(|n| !is_managed_script_name(n));
-    Ok(stale || (runs && included.is_some_and(|n| scripts.iter().any(|s| s.name.eq_ignore_ascii_case(&n)))))
+    let included_there =
+        included.is_some_and(|n| scripts.iter().any(|s| s.name.eq_ignore_ascii_case(&n) && !ins.is_ordinary(s)));
+    Ok(ins.stale_vacation_runs() || (runs && included_there))
 }
 
 /// The away message with `is_enabled` as it answers ([`away_answers`]).
@@ -721,7 +797,7 @@ async fn align_include(
 ) -> Result<()> {
     let Some(p) = ins.parsed() else { return Ok(()) };
     meta.include_vacation = include;
-    let how = Include::now(conn, ins).await;
+    let how = Include::now(conn, ins, activate).await;
     let same_include = !include
         || (ins.included_name().as_deref() == Some(how.name.as_str())
             && (meta.vacation_audience.is_none() || p.vacation_audience_idle == how.idle));
@@ -743,8 +819,8 @@ async fn filters_after_away(conn: &Connection, message: &crate::model::AwayMessa
     if !message.is_enabled && ins.has_managed() {
         // A "vacation" script left from before Stalwart 1.2 answers while it runs: the server
         // switches only "managed" off. The filters take its place where they have something to run.
-        let stale = ins.list.scripts.iter().any(|s| s.is_active && s.name.eq_ignore_ascii_case(VACATION_SCRIPT_NAME));
-        if stale {
+        // A script of that name that 1.1 did not write is someone's own and is left running.
+        if ins.stale_vacation_runs() {
             let something = ins.parsed().is_some_and(|p| {
                 !p.meta.rules.is_empty()
                     || p.meta.vacation_forward.as_ref().is_some_and(|f| f.enabled)

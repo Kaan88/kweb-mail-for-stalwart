@@ -6,6 +6,9 @@
 //! found by generating it again: when the script starts with exactly that, the rest is
 //! external; when it does not (another Bulwark version wrote it), the external header marks the
 //! rest, and without the header the script is opaque: shown, never rewritten.
+//!
+//! Apart from that, [`is_stalwart_away_script`] recognises the one script Stalwart up to 1.1
+//! generates for the away message, as a fixed shape compared piece by piece (not parsed).
 
 use super::{
     generate::{
@@ -364,6 +367,103 @@ pub fn read(raw: &str, extensions: &[String]) -> Reading {
         vacation_audience_idle: how.idle,
         server_rules: how.server_rules,
     }))
+}
+
+/// The text after Sieve comments and blank space at the start of `text` (`#` to the end of the
+/// line, `/* ... */`); `None` when a block comment does not end.
+fn after_comments(mut text: &str) -> Option<&str> {
+    loop {
+        text = text.trim_start();
+        if text.starts_with('#') {
+            text = &text[line_end(text, 0)..];
+        } else if let Some(rest) = text.strip_prefix("/*") {
+            text = &rest[rest.find("*/")? + 2..];
+        } else {
+            return Some(text);
+        }
+    }
+}
+
+/// The `require` tokens a script starts with, after its comments (the metadata comment among
+/// them) and with the server rules region taken out; empty when it starts with none or the list
+/// cannot be read. The only Sieve this reads.
+pub fn leading_requires(raw: &str) -> Vec<String> {
+    let text = raw.replace("\r\n", "\n");
+    let text = server_rules_region(&text).map_or(text, |(rest, _)| rest);
+    match after_comments(&text).map(require_statement) {
+        Some(Ok(Some((tokens, _)))) => tokens,
+        _ => Vec::new(),
+    }
+}
+
+/// A string as the away script's builder writes it (only `\` and `"` escaped, each with a `\`),
+/// after its opening quote: its text and what follows the closing quote.
+fn builder_string(s: &str) -> Option<(String, &str)> {
+    let mut out = String::new();
+    let mut chars = s.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '"' => return Some((out, &s[i + 1..])),
+            '\\' => match chars.next() {
+                Some((_, e @ ('\\' | '"'))) => out.push(e),
+                _ => return None,
+            },
+            c => out.push(c),
+        }
+    }
+    None
+}
+
+/// Whether `raw` is exactly the script Stalwart up to 1.1 writes for the away message
+/// (`crates/jmap/src/vacation/set.rs`, `build_script`, the same from 0.5 to 1.1.1):
+///
+/// ```text
+/// require ["vacation", "relational", "date"];
+///
+/// if currentdate :value "ge" "iso8601" "<from>" {     (with a start date)
+/// if currentdate :value "le" "iso8601" "<until>" {    (with an end date)
+/// vacation :mime :subject "<subject>" "<MIME body>";  (":subject" only with a subject)
+/// }                                                    (one per date)
+/// ```
+///
+/// with CRLF line ends. This recognises that one generated shape, nothing else: on Stalwart 1.2
+/// "vacation" is an ordinary name, and a script of that name is the away message's leftover only
+/// when it is this.
+pub fn is_stalwart_away_script(raw: &str) -> bool {
+    let text = raw.replace("\r\n", "\n");
+    let Some(mut rest) = text.strip_prefix("require [\"vacation\", \"relational\", \"date\"];\n\n") else {
+        return false;
+    };
+    let mut blocks = 0;
+    for op in ["ge", "le"] {
+        let head = format!("if currentdate :value \"{op}\" \"iso8601\" \"");
+        let Some(after) = rest.strip_prefix(head.as_str()) else { continue };
+        let Some(end) = after.find('"') else { return false };
+        let date = &after[..end];
+        if date.is_empty() || !date.chars().all(|c| c.is_ascii_digit() || "-:.TZ+".contains(c)) {
+            return false;
+        }
+        let Some(next) = after[end + 1..].strip_prefix(" {\n") else { return false };
+        rest = next;
+        blocks += 1;
+    }
+    let Some(mut rest) = rest.strip_prefix("vacation :mime ") else { return false };
+    if let Some(after) = rest.strip_prefix(":subject \"") {
+        match builder_string(after) {
+            Some((subject, next)) if !subject.contains(['\r', '\n']) => match next.strip_prefix(' ') {
+                Some(next) => rest = next,
+                None => return false,
+            },
+            _ => return false,
+        }
+    }
+    let Some((_, next)) = rest.strip_prefix('"').and_then(builder_string) else { return false };
+    let Some(mut rest) = next.strip_prefix(";\n") else { return false };
+    for _ in 0..blocks {
+        let Some(next) = rest.strip_prefix("}\n") else { return false };
+        rest = next;
+    }
+    rest.is_empty()
 }
 
 #[cfg(test)]

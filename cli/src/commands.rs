@@ -1146,6 +1146,10 @@ fn filters(core: &Core, what: Filters) -> Result<(), String> {
             core.filters_state().map_err(failed)?;
             println!("{:#?}", core.filters_migrate_old().map_err(failed)?);
         }
+        Filters::RulesReset => {
+            core.filters_state().map_err(failed)?;
+            println!("{:#?}", core.filters_reset_to_visual().map_err(failed)?);
+        }
         Filters::AddFrom { message_id, folder_id } => {
             let current = core.filters().map_err(failed)?;
             if current.is_edited {

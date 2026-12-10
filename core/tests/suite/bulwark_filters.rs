@@ -537,3 +537,159 @@ fn a_hosts_server_rules_region_is_kept_and_a_script_of_only_that_can_be_edited()
     assert!(!again.differs);
     assert!(rig.server.sieve_text("filters").unwrap().contains(REGION));
 }
+
+#[test]
+fn starting_over_keeps_the_extensions_the_server_rules_region_needs() {
+    let rig = Rig::bare();
+    let region = "# --- Server rules (managed outside Bulwark) ---\nif header :contains \"subject\" \"[host]\" {\n  addflag \"$host\";\n  fileinto \"Host\";\n}\n# --- End of server rules ---";
+    let text = format!("# by hand\nrequire [\"fileinto\", \"imap4flags\", \"vacation\"];\n\n{region}\n\nkeep;\n");
+    rig.server.put_sieve_script("filters", &text, true);
+    assert!(rig.state().foreign);
+    let s = rig.core.filters_reset_to_visual().unwrap();
+    assert!(!s.foreign && !s.opaque && !s.differs && rules(&s).is_empty(), "{}", s.raw_text);
+    let written = rig.server.sieve_text("filters").unwrap();
+    let require = written.lines().find(|l| l.starts_with("require [")).unwrap();
+    // "vacation" is not one the server lists: a script requiring it would be refused.
+    assert_eq!(require, "require [\"fileinto\", \"imap4flags\"];", "{written}");
+    assert!(written.contains(&format!("{require}\n\n{region}\n")) && !written.contains("keep;"), "{written}");
+    // A rule saved afterwards keeps them too.
+    rig.core.filters_save(list(&[rule("a", "A", "")])).unwrap();
+    assert!(rig.server.sieve_text("filters").unwrap().contains(region));
+    assert!(rig.state().rules_json.contains("\"a\""));
+}
+
+/// What Stalwart up to 1.1 wrote for the away message (seen on the local 1.1.0 server).
+const AWAY_1_1: &str = "require [\"vacation\", \"relational\", \"date\"];\r\n\r\nif currentdate :value \"le\" \"iso8601\" \"2027-01-02T00:00:00Z\" {\r\nvacation :mime :subject \"Away\" \"Content-Type: text/plain; charset=\\\"utf-8\\\"\r\nContent-Transfer-Encoding: 7bit\r\n\r\nBack on Monday\";\r\n}\r\n";
+const OWN_VACATION: &str =
+    "require [\"fileinto\"];\nif header :contains \"subject\" \"holiday\" {\n  fileinto \"Holiday\";\n}\n";
+
+/// Stalwart 1.2 with "managed" made (the away message was on once and is off again), the filters
+/// saved and a script named "vacation" with `text` running.
+fn on_1_2_with_vacation_running(text: &str) -> Rig {
+    let rig = Rig::bare();
+    rig.server.set_sieve_managed(true);
+    let _ = rig.core.filters_state();
+    rig.core.filters_save(list(&[rule("a", "A", "")])).unwrap();
+    rig.server.set_vacation(json!({"isEnabled": true, "textBody": "Away"}));
+    rig.server.set_vacation(json!({"isEnabled": false}));
+    rig.server.put_sieve_script("vacation", text, true);
+    assert_eq!(rig.server.sieve_active().as_deref(), Some("vacation"));
+    assert!(rig.server.sieve_scripts().iter().any(|(name, _)| name == "managed"));
+    rig
+}
+
+#[test]
+fn on_stalwart_1_2_a_vacation_script_left_by_1_1_answers_and_is_stopped_when_away_goes_off() {
+    let rig = on_1_2_with_vacation_running(AWAY_1_1);
+    assert!(rig.core.away_message().unwrap().is_enabled, "the leftover still answers");
+    let s = rig.state();
+    assert_eq!(s.script_name, "filters");
+    assert!(s.displaced, "the leftover took the filters' place");
+    rig.core.set_away_message_keeping_filters(away(false)).unwrap();
+    assert_eq!(rig.server.sieve_active().as_deref(), Some("filters"), "the filters take its place");
+    assert!(!rig.core.away_message().unwrap().is_enabled);
+    assert_eq!(rig.server.sieve_text("vacation").as_deref(), Some(AWAY_1_1), "never written");
+}
+
+#[test]
+fn on_stalwart_1_2_a_hand_written_vacation_script_is_left_running_and_is_not_the_away_message() {
+    let rig = on_1_2_with_vacation_running(OWN_VACATION);
+    assert!(!rig.core.away_message().unwrap().is_enabled, "an ordinary script is no away message");
+    let s = rig.state();
+    assert_eq!(s.script_name, "filters");
+    assert!(!s.active && !s.displaced && !s.vacation_conflict && !s.vacation_included);
+
+    // Switching the away message off (the app or the assistant's card) leaves it running.
+    rig.core.set_away_message_keeping_filters(away(false)).unwrap();
+    assert_eq!(rig.server.sieve_active().as_deref(), Some("vacation"));
+    assert_eq!(rig.server.sieve_text("vacation").as_deref(), Some(OWN_VACATION));
+    assert!(!rig.core.away_message().unwrap().is_enabled);
+
+    // A save of the rules neither includes it nor takes its place.
+    let _ = rig.state();
+    let saved = rig.core.filters_save(list(&[rule("a", "A", ""), rule("b", "B", "")])).unwrap();
+    assert!(!saved.active && !saved.vacation_included);
+    assert!(!rig.server.sieve_text("filters").unwrap().contains("\"vacation\";"));
+    assert_eq!(rig.server.sieve_active().as_deref(), Some("vacation"));
+}
+
+#[test]
+fn on_stalwart_1_2_a_first_save_does_not_stop_a_hand_written_vacation_script() {
+    let rig = Rig::bare();
+    rig.server.set_sieve_managed(true);
+    rig.server.set_vacation(json!({"isEnabled": true, "textBody": "Away"}));
+    rig.server.set_vacation(json!({"isEnabled": false}));
+    rig.server.put_sieve_script("vacation", OWN_VACATION, true);
+    assert_eq!(rig.state().script_name, "");
+    let saved = rig.core.filters_save(list(&[rule("a", "A", "")])).unwrap();
+    assert!(!saved.active && !saved.vacation_included);
+    assert_eq!(rig.server.sieve_active().as_deref(), Some("vacation"));
+    assert!(rig.server.sieve_scripts().iter().any(|(name, active)| name == "filters" && !active));
+}
+
+#[test]
+fn on_stalwart_1_2_switching_the_filters_on_keeps_an_idle_audience_idle_while_the_away_message_is_off() {
+    use kweb_core::filters::bulwark::{
+        generate::{generate, Options},
+        model::Metadata,
+    };
+    let rig = Rig::bare();
+    let mut extensions: Vec<&str> = EXTENSIONS.to_vec();
+    extensions.push("envelope");
+    rig.server.set_sieve_extensions(&extensions);
+    rig.server.set_sieve_managed(true);
+    rig.server.set_vacation(json!({"isEnabled": true, "textBody": "Away"}));
+    rig.server.set_vacation(json!({"isEnabled": false}));
+    // Filters with an audience, written for every sender while the away message was off, and then
+    // switched off: nothing runs.
+    let meta = Metadata::from_json(&format!(
+        "{{\"version\":2,\"rules\":[{}],\"includeVacation\":true,\"vacationAudience\":{{\"only\":\"external\",\"domains\":[\"example.com\"]}}}}",
+        rule("a", "A", "")
+    ))
+    .unwrap();
+    let ext: Vec<String> = extensions.iter().map(|e| e.to_string()).collect();
+    let opts = Options {
+        include_vacation: true,
+        vacation_script_name: "managed",
+        vacation_audience_idle: true,
+        extensions: &ext,
+        ..Default::default()
+    };
+    let idle = generate(&meta, "", &opts);
+    assert!(idle.contains(MANAGED), "{idle}");
+    rig.server.put_sieve_script("filters", &idle, false);
+    assert_eq!(rig.server.sieve_active(), None);
+    let s = rig.state();
+    assert!(!s.opaque && !s.foreign && !s.differs && !s.active, "{}", s.raw_text);
+
+    // On again: "managed" runs through the include and the away message is off, so the include
+    // stays for every sender (the server's own rules in "managed" run for everyone).
+    let on = rig.core.filters_set_enabled(true).unwrap();
+    assert!(on.active);
+    assert_eq!(rig.server.sieve_active().as_deref(), Some("filters"));
+    let text = rig.server.sieve_text("filters").unwrap();
+    assert!(text.contains(MANAGED) && !text.contains("if not envelope"), "{text}");
+
+    // With the away message on, the same switch narrows it to the audience.
+    rig.core.filters_set_enabled(false).unwrap();
+    rig.server.set_vacation(json!({"isEnabled": true}));
+    let _ = rig.state();
+    rig.core.filters_set_enabled(true).unwrap();
+    let text = rig.server.sieve_text("filters").unwrap();
+    assert!(text.contains("if not envelope :domain :is \"from\" [\"example.com\"] {"), "{text}");
+}
+
+#[test]
+fn on_stalwart_1_2_an_include_of_managed_with_the_away_message_off_does_not_stop_it_when_switched_off() {
+    let rig = Rig::bare();
+    rig.server.set_sieve_managed(true);
+    let _ = rig.core.filters_state();
+    rig.core.filters_save(list(&[rule("a", "A", "")])).unwrap();
+    rig.core.set_away_message_keeping_filters(away(true)).unwrap();
+    let s = rig.state();
+    assert!(s.active && s.vacation_included && s.off_stops_vacation, "the away message runs through the filters");
+    rig.core.set_away_message_keeping_filters(away(false)).unwrap();
+    let s = rig.state();
+    assert!(s.active && s.vacation_included, "the include of managed stays");
+    assert!(!s.off_stops_vacation, "the away message is off: switching the filters off stops nothing of it");
+}

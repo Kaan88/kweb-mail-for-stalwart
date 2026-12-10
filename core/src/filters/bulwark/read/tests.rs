@@ -185,3 +185,51 @@ fn a_spam_guard_removed_by_hand_stays_opaque() {
     assert_ne!(edited, text);
     assert_eq!(read(&edited, &e), Reading::Opaque);
 }
+
+// What Stalwart 1.1.0 wrote for the away message on the local test server (2026-12-10).
+const AWAY_PLAIN: &str = "require [\"vacation\", \"relational\", \"date\"];\r\n\r\nvacation :mime \"Content-Type: text/plain; charset=\\\"utf-8\\\"\r\nContent-Transfer-Encoding: 7bit\r\n\r\nAway on 1.1 (probe)\";\r\n";
+const AWAY_DATED: &str = "require [\"vacation\", \"relational\", \"date\"];\r\n\r\nif currentdate :value \"ge\" \"iso8601\" \"2026-12-01T00:00:00Z\" {\r\nif currentdate :value \"le\" \"iso8601\" \"2027-01-02T00:00:00Z\" {\r\nvacation :mime :subject \"Out \\\"quoted\\\" \\\\ back\" \"Content-Type: text/plain; charset=\\\"utf-8\\\"\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\nPlain =C3=BCn=C3=AF \\\"q\\\" \\\\ text\r\nline2\";\r\n}\r\n}\r\n";
+const AWAY_UNTIL: &str = "require [\"vacation\", \"relational\", \"date\"];\r\n\r\nif currentdate :value \"le\" \"iso8601\" \"2027-01-02T00:00:00Z\" {\r\nvacation :mime :subject \"Sub only\" \"Content-Type: multipart/alternative;\r\n boundary=\\\"18efbed17b4a8800\\\"\r\n\r\n--18efbed17b4a8800\r\nContent-Type: text/plain; charset=\\\"utf-8\\\"\r\n\r\nHtml only\r\n--18efbed17b4a8800--\r\n\";\r\n}\r\n";
+
+#[test]
+fn the_away_script_stalwart_1_1_writes_is_recognised() {
+    for text in [AWAY_PLAIN, AWAY_DATED, AWAY_UNTIL] {
+        assert!(is_stalwart_away_script(text), "{text}");
+        assert!(is_stalwart_away_script(&text.replace("\r\n", "\n")), "{text}");
+    }
+}
+
+#[test]
+fn a_hand_written_script_named_vacation_is_not_the_away_message() {
+    let not = [
+        "require [\"vacation\"];\nvacation \"I am away.\";\n",
+        "require [\"fileinto\"];\nfileinto \"Archive\";\n",
+        "",
+        // One more statement, a comment, or an unclosed block.
+        &format!("{AWAY_PLAIN}keep;\r\n"),
+        &format!("# mine\r\n{AWAY_PLAIN}"),
+        &AWAY_DATED.replacen("}\r\n", "", 1),
+        // Dates in the wrong order, a date that is not one, an escape the builder never writes.
+        &AWAY_DATED.replace("\"ge\"", "\"xx\"").replace("\"le\"", "\"ge\"").replace("\"xx\"", "\"le\""),
+        &AWAY_UNTIL.replace("2027-01-02T00:00:00Z", "${until}"),
+        &AWAY_PLAIN.replace("(probe)", "\\n"),
+        // A subject over two lines, and a statement smuggled after the body.
+        &AWAY_DATED.replace("Out ", "Out\r\n"),
+        &AWAY_PLAIN.replace("(probe)\";", "(probe)\"; discard;"),
+    ];
+    for text in not {
+        assert!(!is_stalwart_away_script(text), "{text}");
+    }
+}
+
+#[test]
+fn the_leading_require_is_read_after_comments_and_without_the_region() {
+    let region = "# --- Server rules (managed outside Bulwark) ---\nrequire [\"x\"];\n# --- End of server rules ---\n";
+    let text = format!(
+        "/* @metadata:begin\n{{}}\n@metadata:end */\n# a note\r\nrequire [\"fileinto\", \"imap4flags\"];\n{region}"
+    );
+    assert_eq!(leading_requires(&text), ext(&["fileinto", "imap4flags"]));
+    assert_eq!(leading_requires(&format!("{region}require \"body\";\nkeep;\n")), ext(&["body"]));
+    assert!(leading_requires("keep;\n").is_empty());
+    assert!(leading_requires("/* never closed\nrequire [\"a\"];").is_empty());
+}

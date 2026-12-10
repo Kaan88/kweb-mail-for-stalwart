@@ -15,7 +15,19 @@ Probed 2026-12-10 on a second local test server, Stalwart 1.2.4 for Windows, bes
 - A filters script with `include :personal :optional "managed";` that runs: `VacationResponse/set` (on, a new text, off) leaves it running and `managed` inactive, and `VacationResponse/get` reads the real switch (unlike 1.1, where an included `vacation` read as off).
 - No script active and the away message on, then off: `managed` is deactivated.
 - `SieveScript/set` on `managed`: update gives `forbidden` "The 'managed' script cannot be modified, use VacationResponse/set or x:MailRule/set instead."; create with the name `managed` or `MANAGED` gives `forbidden` "The 'managed' name is reserved, please use a different name."; **destroy works** (the away message's script is gone until the next `VacationResponse/set`). The app never destroys it.
-- `vacation` is an ordinary name on 1.2: a script of that name can be made, and it is not the away message any more. Bulwark (and the app) still never write a script of that name.
+- `vacation` is an ordinary name on 1.2: a script of that name can be made, and it is not the away message any more. Bulwark (and the app) still never write a script of that name. A script of that name made by hand runs like any other and `VacationResponse/get` reads off while it runs (checked 2026-12-10). The app counts a `vacation` script next to `managed` as the away message's leftover only when its text is exactly what 1.1 wrote (below); any other is left running when the away message goes off.
+- What Stalwart up to 1.1 writes for the away message (`crates/jmap/src/vacation/set.rs`, `build_script`, unchanged from 0.5 to 1.1.1; the same bytes on the local 1.1.0 server, 2026-12-10), CRLF line ends:
+
+  ```
+  require ["vacation", "relational", "date"];
+
+  if currentdate :value "ge" "iso8601" "2026-12-01T00:00:00Z" {   <- only with a start date
+  if currentdate :value "le" "iso8601" "2027-01-02T00:00:00Z" {   <- only with an end date
+  vacation :mime :subject "<subject, \ and \" escaped, no line breaks>" "<MIME body, \ and \" escaped>";
+  }                                                                  <- one per date
+  ```
+
+  Without a subject `:subject "…" ` is left out; without text the body is "I am away.", an HTML-only message gets a text part made from it (`multipart/alternative`). The script is kept (inactive) when the away message is off.
 
 ## Filters through the app's CLI
 

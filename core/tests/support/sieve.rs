@@ -37,7 +37,8 @@ const MANAGED_BLOB: &str = "mngblob";
 const MANAGED_TEXT: &str = "require [\"vacation\"];\nif false {\nvacation \"I am away.\";\n}\n";
 const MANAGED_INCLUDE: &str = "include :personal :optional \"managed\";";
 const VACATION_BLOB: &str = "vacblob";
-const VACATION_TEXT: &str = "require [\"vacation\"];\r\nvacation \"I am away.\";\r\n";
+/// As Stalwart 1.1 writes it (`crates/jmap/src/vacation/set.rs`, `build_script`).
+const VACATION_TEXT: &str = "require [\"vacation\", \"relational\", \"date\"];\r\n\r\nvacation :mime \"Content-Type: text/plain; charset=\\\"utf-8\\\"\r\nContent-Transfer-Encoding: 7bit\r\n\r\nI am away.\";\r\n";
 
 struct Script {
     id: String,
