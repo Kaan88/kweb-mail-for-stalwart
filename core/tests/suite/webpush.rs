@@ -1009,7 +1009,8 @@ fn a_message_in_its_undo_window_is_due_when_it_leaves() {
     rig.server.set_down(true);
     let pending = rig.core.send(note(&rig, "Held here"), 30).unwrap();
     let WorkWaiting::Due { in_ms } = rig.core.work_waiting().unwrap() else { panic!("nothing is waiting?") };
-    assert!((25_000..=30_000).contains(&in_ms), "{in_ms}");
+    // The window counts from the end of the call, in whole seconds rounded up.
+    assert!((25_000..=31_000).contains(&in_ms), "{in_ms}");
     assert!(pending.send_at >= now());
 
     let draft = rig.core.undo_send(pending.draft_id.clone()).unwrap();
@@ -1023,7 +1024,9 @@ fn a_held_message_whose_time_has_come_is_due_now() {
     let sent_before = rig.server.ids_in("sent").len();
     rig.server.set_down(true);
     rig.core.send(note(&rig, "Leaves now"), 1).unwrap();
-    std::thread::sleep(Duration::from_millis(1100));
+    // Not handed over: it waits here for the window counted from the end of the call, in whole
+    // seconds rounded up.
+    std::thread::sleep(Duration::from_millis(2100));
     assert_eq!(rig.core.work_waiting().unwrap(), WorkWaiting::Due { in_ms: 0 });
     rig.server.set_down(false);
     rig.core.check_once(Shade::Unknown).unwrap();
@@ -1036,9 +1039,10 @@ fn a_message_the_server_holds_is_due_a_few_seconds_after_its_time_and_a_schedule
     let rig = Rig::synced();
     rig.core.check_once(Shade::Unknown).unwrap();
     let pending = rig.core.send(note(&rig, "Held there"), 20).unwrap();
-    // The server holds it now (the hand-over happened): due 3 s after the send time.
+    // The server holds it now (the hand-over happened): due 3 s after the send time, which is the
+    // window from the hand-over in whole seconds rounded up.
     let WorkWaiting::Due { in_ms } = rig.core.work_waiting().unwrap() else { panic!("nothing is waiting?") };
-    assert!((20_000..=23_000).contains(&in_ms), "{in_ms}");
+    assert!((20_000..=24_000).contains(&in_ms), "{in_ms}");
     let _ = pending;
 
     // A send-later is the server's alone: nothing here waits for it.

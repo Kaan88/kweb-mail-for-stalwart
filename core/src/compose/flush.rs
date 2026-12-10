@@ -9,9 +9,12 @@
 //!   is read, the server is asked, and the row is written back conditionally, so an edit made
 //!   meanwhile is not lost.
 //! - A message is sent from a server copy that is current, and the send is recorded before it is
-//!   made (`submitting`). A send whose answer was lost is settled by asking the server whether
-//!   the copy is still a draft, so it is never sent twice. Once the server has accepted a
-//!   message its row is gone, whatever fails after.
+//!   made (`submitting`). A send whose answer was lost is settled by asking the server for the
+//!   copy's submissions, then whether the copy is still a draft, so it is never sent twice. A
+//!   request that got no answer may still be carried out by the server after that question
+//!   (a gateway timed out, the user's call gave up): until [`crate::store::SUBMIT_QUIET`] has
+//!   passed such a message is not submitted again, only asked about. Once the server has
+//!   accepted a message its row is gone, whatever fails after.
 //! - A message the server holds back (a send with an undo window, or a scheduled one) is
 //!   proved the same way: by a submission that was not cancelled. Until it is due its row
 //!   stays (`held`), so the user can take it back; a message being scheduled that the server
@@ -127,7 +130,7 @@ async fn run(conn: &Connection, store: &Store, account_id: &str, now: i64, chang
         }
     }
     for row in store.drafts_to_send(account_id, now)? {
-        match send_one(conn, store, account_id, row, &drafts.id, now, changed).await {
+        match send_one(conn, store, account_id, row, &drafts.id, now, None, changed).await {
             Ok(()) => misses = 0,
             Err(e) => missed(e, &mut misses)?,
         }
@@ -347,9 +350,21 @@ pub(super) async fn put_back(
     Ok(())
 }
 
-/// Sends one message that is due, or that the user's call hands over now to be held back (see
-/// `compose::later`). A refusal the server will repeat turns it back into a draft with the
-/// reason; a failure that may pass leaves it for the next pass.
+/// How long the server is asked to hold a message the user's call hands over with an undo window of
+/// `window` seconds: one second more, so that the time kept in the row (whole seconds, see
+/// [`send_one`]) is never later than the server's release.
+fn hand_over_hold(window: u32) -> u32 {
+    window.saturating_add(1).min(MAX_HOLD_SECS)
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Sends one message that is due, or that the user's call hands over now to be held back for
+/// `window` seconds (see `compose::later`; `None` for a pass). A refusal the server will repeat
+/// turns it back into a draft with the reason; a failure that may pass leaves it for the next pass.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn send_one(
     conn: &Connection,
     store: &Store,
@@ -357,8 +372,11 @@ pub(super) async fn send_one(
     mut row: DraftRow,
     drafts_id: &str,
     now: i64,
+    window: Option<u32>,
     changed: &mut bool,
 ) -> Result<()> {
+    // The hold of a hand-over, fixed when its submission is begun.
+    let mut handed_hold = None;
     match row.state {
         // The server holds it; once its time has come, the submission says how it went.
         DraftState::Held => {
@@ -400,6 +418,9 @@ pub(super) async fn send_one(
             }
             Settled::Held => return store.draft_held(account_id, &row.draft.id),
             Settled::Cancelled => return put_back(conn, store, account_id, &row, drafts_id, changed).await,
+            // The server shows no submission, but a request that got no answer may still make one:
+            // nothing is submitted again until that is ruled out, the next pass asks again.
+            Settled::NotSent if store.submit_may_be_on_its_way(account_id, &row.draft.id) => return Ok(()),
             Settled::NotSent => {}
             Settled::Lost => {
                 store.draft_copy_lost(account_id, &row.draft.id)?;
@@ -420,14 +441,25 @@ pub(super) async fn send_one(
         }
         // Taken back, changed or thrown away while the copy was made: nothing is sent now.
         let Some(copy) = row.draft.server_id.as_deref() else { return Ok(()) };
-        if !store.draft_begin_submit(account_id, &row.draft.id, row.rev, copy)? {
+        // A hand-over: the window starts now, when the server is asked, whatever the copy and the
+        // sign-in before took. The row's time is the server's release at the earliest (whole
+        // seconds, rounded down, for a hold one second longer than the window).
+        let handed = window.map(|w| {
+            let hold = hand_over_hold(w);
+            (hold, unix_now() + i64::from(hold))
+        });
+        if !store.draft_begin_submit_at(account_id, &row.draft.id, row.rev, copy, handed.map(|(_, at)| at))? {
             return Ok(());
+        }
+        if let Some((hold, at)) = handed {
+            row.send_at = Some(at);
+            handed_hold = Some(Hold::For(hold));
         }
     }
     let Some(copy) = row.draft.server_id.as_deref() else { return Ok(()) };
     let sent = store.mailbox_by_role(account_id, "sent")?;
     let sent = sent.as_ref().map(|m| m.id.as_str());
-    let hold = hold_of(&row, now);
+    let hold = handed_hold.or_else(|| hold_of(&row, now));
     // A protected message has no Bcc header (a Bcc would be shown to everyone), so its envelope is always
     // spelled out; a plain one has it only when the server is asked to hold it back.
     let envelope = match (hold, row.protected) {
@@ -444,7 +476,14 @@ pub(super) async fn send_one(
         None => None,
     };
     let protect = super::later::protected_copies(store, account_id)?;
-    match conn.submit_with(&row.draft.identity_id, copy, drafts_id, sent, held.as_ref(), &protect).await {
+    // Until the server answers, the request may be carried out later than any question about it
+    // (and a caller that gives up never gets here): see `submit_may_be_on_its_way`.
+    store.submit_asked(account_id, &row.draft.id);
+    let submitted = conn.submit_told(&row.draft.identity_id, copy, drafts_id, sent, held.as_ref(), &protect).await;
+    if submitted.as_ref().err().is_none_or(|f| f.answered) {
+        store.submit_answered(account_id, &row.draft.id);
+    }
+    match submitted.map_err(|f| f.error) {
         // Held by the server: the row stays until its time, for the undo.
         Ok(submitted) if hold.is_some() => {
             note_refused(store, account_id, copy, &submitted.refused);
@@ -486,6 +525,8 @@ async fn settle_scheduled(
             refused_back(conn, store, account_id, row, drafts_id, &records, changed).await.map(drop)
         }
         Settled::Cancelled => put_back(conn, store, account_id, row, drafts_id, changed).await,
+        // As for a send: not given back while a request without an answer may still make it.
+        Settled::NotSent if store.submit_may_be_on_its_way(account_id, &row.draft.id) => Ok(()),
         Settled::NotSent => {
             store.draft_revert(account_id, &row.draft.id)?;
             *changed = true;

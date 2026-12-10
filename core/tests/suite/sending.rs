@@ -1136,7 +1136,8 @@ fn an_immediate_send_leaves_no_record_and_a_held_one_none_once_it_has_left() {
     rig.core.send(held, 2).unwrap();
     rig.sync();
     assert_eq!(rig.server.submission_records(), 1);
-    std::thread::sleep(Duration::from_millis(2300));
+    // A hand-over is held one second longer than the window (the row keeps whole seconds).
+    std::thread::sleep(Duration::from_millis(3300));
     rig.sync();
     assert_eq!(rig.server.submissions().len(), 2, "it went");
     assert!(rig.core.pending_sends().unwrap().is_empty());
@@ -1283,19 +1284,13 @@ fn a_message_that_was_held_back_leaves_on_time_with_the_live_connection() {
     let _rec = rig.start_listening();
     let draft = rig.note("On time");
     let start = Instant::now();
-    // Three seconds, not one: the window is stored in whole seconds from the second the call
-    // starts (`Core::send` takes `now()` truncated to the second), and the submission reaches the
-    // server a little later, so up to a second of it can be gone before the server holds the
-    // message. A one-second window can vanish entirely (the submission then carries no hold and
-    // leaves at once, which this test used to see now and then), and a two-second one can be cut
-    // to the same. Three leave at least one second to hold as long as the store write before the
-    // hand-over takes under about a second, which is what is asserted below; the app's own windows
-    // are five seconds and more.
+    // The server is asked to hold it for the window (and one second more) counted from the request
+    // that hands it over, so it is held at least that long whatever the call took before.
     rig.core.send(draft, 3).unwrap();
     std::thread::sleep(Duration::from_millis(300));
     assert!(rig.server.submissions().is_empty(), "held back");
     eventually("the message to leave", || rig.server.submissions().len() == 1);
-    assert!(start.elapsed() >= Duration::from_secs(1));
+    assert!(start.elapsed() >= Duration::from_secs(3));
     eventually("the row to be gone", || rig.core.pending_sends().unwrap().is_empty());
 }
 

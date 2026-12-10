@@ -177,7 +177,8 @@ fn a_held_message_the_server_refused_on_release_is_a_draft_again_with_why() {
     let copy = rig.server.held()[0].email_id.clone();
     rig.server.refuse_all_of(&copy, NO_MAILBOX);
     // Its time comes; the pass looks.
-    std::thread::sleep(Duration::from_millis(2300));
+    // A hand-over is held one second longer than the window (the row keeps whole seconds).
+    std::thread::sleep(Duration::from_millis(3300));
     rig.sync();
     assert!(rig.core.pending_sends().unwrap().is_empty());
     let drafts = rig.core.drafts().unwrap();
@@ -448,6 +449,13 @@ fn a_call_that_died_between_the_steps_leaves_a_draft_or_a_held_message_never_bot
     let copy = row.draft.server_id.clone().unwrap();
     store.draft_saved(&account, &second.id, &copy, row.rev).unwrap();
     assert!(store.draft_begin_schedule(&account, &second.id, row.rev, &copy).unwrap());
+    // The request may still be on its way to the server: the row waits, kept, and nothing is sent.
+    rig.sync();
+    assert!(rig.core.drafts().unwrap().is_empty(), "not given back while the server may still take it");
+    assert!(store.draft_get(&account, &second.id).unwrap().is_some(), "never neither");
+    assert!(rig.server.held().is_empty() && rig.server.submissions().is_empty());
+    // Once that can no longer be: the server holds nothing, so it is a draft again.
+    rig.core.submit_quiet_passed();
     rig.sync();
     assert_eq!(rig.core.drafts().unwrap().len(), 1, "the server holds nothing: a draft again");
     assert!(rig.server.held().is_empty() && rig.server.submissions().is_empty());
@@ -596,7 +604,7 @@ fn a_send_with_a_delay_is_handed_to_the_server_at_once_and_the_undo_cancels_it_t
     let held = rig.server.held();
     assert_eq!(held.len(), 1);
     assert!(
-        matches!(held[0].hold.as_ref(), Some((k, v)) if k == "HOLDFOR" && v.parse::<i64>().is_ok_and(|s| (3590..=3600).contains(&s)))
+        matches!(held[0].hold.as_ref(), Some((k, v)) if k == "HOLDFOR" && v.parse::<i64>().is_ok_and(|s| (3600..=3601).contains(&s)))
     );
     assert!(rig.server.submissions().is_empty());
     assert_eq!(rig.core.pending_sends().unwrap(), vec![pending.clone()]);
@@ -620,13 +628,99 @@ fn a_send_with_a_delay_is_handed_to_the_server_at_once_and_the_undo_cancels_it_t
     assert!(rig.server.submissions().is_empty());
 }
 
+/// Unix time now, with the fraction of the second.
+fn now_exact() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64()
+}
+
+#[test]
+fn a_slow_hand_over_leaves_the_whole_undo_window_after_the_call() {
+    let rig = Rig::synced();
+    let draft = rig.note("Slow network");
+    // Making the copy takes 2.5 s, half of a 5 s window.
+    rig.server.slow_message_copies(Duration::from_millis(2500), 0);
+    let pending = rig.core.send(draft.clone(), 5).unwrap();
+    let after = now_exact();
+    rig.server.slow_message_copies(Duration::ZERO, 0);
+    // The server took it, and holds it for the window counted from that moment (one second more,
+    // for the row's whole seconds): the time the call took is not taken from the undo.
+    let held = rig.server.held();
+    assert_eq!(held.len(), 1);
+    assert!(matches!(held[0].hold.as_ref(), Some((k, v)) if k == "HOLDFOR" && v == "6"), "{:?}", held[0].hold);
+    let left = pending.send_at as f64 - after;
+    assert!(left > 4.5 && left <= 6.0, "{left:.2} s of the 5 s are left after the call");
+    assert_eq!(rig.core.pending_sends().unwrap(), vec![pending]);
+    // The undo is a real one: the server cancels it.
+    let back = rig.core.undo_send(draft.id).unwrap();
+    assert_eq!(back.subject, "Slow network");
+    assert!(rig.server.held().is_empty() && rig.server.submissions().is_empty());
+    assert_eq!(rig.server.cancelled().len(), 1);
+}
+
+#[test]
+fn a_hand_over_that_fails_late_holds_the_message_here_for_the_whole_window() {
+    let rig = Rig::synced();
+    let draft = rig.note("Slow and failing");
+    // The copy fails after 2.5 s: nothing reached the server's hold, the message waits here.
+    rig.server.slow_message_copies(Duration::from_millis(2500), 1);
+    let pending = rig.core.send(draft.clone(), 5).unwrap();
+    let after = now_exact();
+    rig.server.slow_message_copies(Duration::ZERO, 0);
+    assert!(rig.server.held().is_empty() && rig.server.submissions().is_empty());
+    let left = pending.send_at as f64 - after;
+    assert!(left > 4.5 && left <= 6.0, "{left:.2} s of the 5 s are left after the call");
+    assert_eq!(rig.core.pending_sends().unwrap(), vec![pending.clone()]);
+    // A pass before its time sends nothing; the one after it sends it once, without a hold.
+    rig.sync();
+    assert!(rig.server.held().is_empty() && rig.server.submissions().is_empty(), "not due yet");
+    let wait = (pending.send_at as f64 - now_exact()).max(0.0) + 0.2;
+    std::thread::sleep(Duration::from_secs_f64(wait));
+    rig.sync();
+    assert_eq!(rig.server.submissions().len(), 1);
+    rig.sync();
+    assert_eq!(rig.server.submissions().len(), 1, "never twice");
+    assert!(rig.core.pending_sends().unwrap().is_empty());
+}
+
+#[test]
+fn a_submission_the_server_carries_out_after_the_hand_over_gave_up_is_made_once() {
+    let rig = Rig::synced();
+    let draft = rig.note("Late at the server");
+    // The request that hands it over reaches the server, but the answer is a gateway's 504 and the
+    // server carries it out a moment later: the call cannot know whether it will.
+    rig.server.carry_out_next_submission_late(Duration::from_millis(1500));
+    let pending = rig.core.send(draft.clone(), 3600).unwrap();
+    assert!(rig.server.held().is_empty(), "not carried out yet");
+    assert_eq!(rig.core.pending_sends().unwrap(), vec![pending]);
+    // A pass now finds no submission and the copy still a draft, and submits nothing.
+    rig.sync();
+    assert!(rig.server.held().is_empty() && rig.server.submissions().is_empty(), "not submitted a second time");
+    // Nor does an undo give the draft back while the server may still take it.
+    assert!(matches!(rig.core.undo_send(draft.id.clone()), Err(Error::Temporary { .. })));
+    assert!(rig.core.drafts().unwrap().is_empty());
+
+    // The server carries out the first request: one held message, and passes find it.
+    std::thread::sleep(Duration::from_millis(1800));
+    assert_eq!(rig.server.held().len(), 1);
+    rig.sync();
+    rig.sync();
+    assert_eq!(rig.server.held().len(), 1, "exactly one submission");
+    assert_eq!(rig.server.all_submission_records().len(), 1);
+    // And the undo takes that one back.
+    let back = rig.core.undo_send(draft.id).unwrap();
+    assert_eq!(back.subject, "Late at the server");
+    assert!(rig.server.held().is_empty() && rig.server.submissions().is_empty());
+    assert_eq!(rig.server.cancelled().len(), 1);
+}
+
 #[test]
 fn a_held_send_leaves_even_if_the_device_never_runs_another_pass() {
     let rig = Rig::synced();
     rig.core.send(rig.note("Phone died"), 2).unwrap();
     assert_eq!(rig.server.held().len(), 1);
     // No pass, no live connection: the time comes and the server sends it by itself.
-    std::thread::sleep(Duration::from_millis(2300));
+    // A hand-over is held one second longer than the window (the row keeps whole seconds).
+    std::thread::sleep(Duration::from_millis(3300));
     assert_eq!(rig.server.submissions().len(), 1, "it left without the client");
 
     // A new process finds the row, sees from the server that it has left and lets go of it.
@@ -832,7 +926,8 @@ fn a_message_another_device_cancelled_comes_back_as_a_draft_when_its_time_has_co
     rig.core.send(draft.clone(), 2).unwrap();
     let copy = rig.server.held()[0].email_id.clone();
     rig.server.cancel_held();
-    std::thread::sleep(Duration::from_millis(2300));
+    // A hand-over is held one second longer than the window (the row keeps whole seconds).
+    std::thread::sleep(Duration::from_millis(3300));
     rig.sync();
     assert!(rig.server.submissions().is_empty());
     assert!(rig.core.pending_sends().unwrap().is_empty());

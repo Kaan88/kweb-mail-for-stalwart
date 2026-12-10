@@ -149,6 +149,8 @@ struct Srv {
     reject: bool,
     /// Answers to drop (as a 502) after the refresh was done: a reply lost on the way back.
     lost_answers: u32,
+    /// Every refresh is answered 503 and changes nothing: a server that is there but not well.
+    unavailable: bool,
     /// The refresh token the last rotation retired, taken again as a retry (Stalwart 1.2.2).
     previous_refresh: String,
     expires_in: u64,
@@ -206,6 +208,9 @@ async fn token(State(s): State<Shared>, body: Bytes) -> (StatusCode, Json<Value>
             }
             "refresh_token" => {
                 s.refresh_calls += 1;
+                if s.unavailable {
+                    return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({})));
+                }
                 let retry = !s.previous_refresh.is_empty() && field("refresh_token") == s.previous_refresh;
                 if s.reject || (field("refresh_token") != s.valid_refresh && !retry) {
                     (StatusCode::BAD_REQUEST, json!({ "error": "invalid_grant", "error_description": "gone" }))
@@ -257,6 +262,7 @@ async fn start_server() -> (String, Shared) {
         delay: Duration::ZERO,
         reject: false,
         lost_answers: 0,
+        unavailable: false,
         previous_refresh: String::new(),
         expires_in: 3600,
         token_endpoint_override: None,
@@ -652,6 +658,46 @@ async fn a_lost_refresh_answer_is_asked_for_again_at_once() {
     shared.lock().unwrap().lost_answers = 1;
     assert_eq!(tokens.access_token().await.unwrap().token, "A2");
     assert_eq!(shared.lock().unwrap().refresh_calls, 2);
+    assert_eq!(stored(secrets.as_ref()).as_deref(), Some("R2"));
+}
+
+#[tokio::test]
+async fn a_refresh_that_reaches_no_server_is_not_asked_again() {
+    // Nothing listens at this address any more: like a phone in airplane mode, the request never
+    // gets out, so no rotation can have happened and there is nothing to ask again for.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener);
+    let secrets = Arc::new(MemorySecrets::default());
+    secrets.set(REFRESH_TOKEN.into(), "R1".into()).unwrap();
+    let tokens = Tokens::new(client_for(&base), secrets.clone());
+    let started = std::time::Instant::now();
+    assert!(matches!(tokens.access_token().await, Err(Error::Temporary { .. })));
+    // The waits between tries alone are 4 s (a refused connection to this machine takes up to about
+    // 2 s on Windows).
+    assert!(started.elapsed() < Duration::from_millis(3500), "took {:?}", started.elapsed());
+    assert_eq!(stored(secrets.as_ref()).as_deref(), Some("R1"), "the grant is kept");
+    assert!(tokens.is_signed_in());
+}
+
+#[tokio::test]
+async fn callers_that_waited_for_a_failed_refresh_get_its_failure_and_do_not_try_again() {
+    let (base, shared) = start_server().await;
+    let secrets = Arc::new(MemorySecrets::default());
+    let tokens = returning_user(&base, &shared, secrets.clone());
+    // The server is reached but answers 503: the first caller tries three times (its answer may have
+    // been lost), and the callers queued behind it take its failure instead of each trying again.
+    shared.lock().unwrap().unavailable = true;
+    let started = std::time::Instant::now();
+    let results = futures_util::future::join_all((0..3).map(|_| tokens.access_token())).await;
+    assert!(results.iter().all(|r| matches!(r, Err(Error::Temporary { .. }))), "every caller is told it failed");
+    assert_eq!(shared.lock().unwrap().refresh_calls, 3, "one caller's tries, not one set per caller");
+    assert!(started.elapsed() < Duration::from_secs(8), "the queue did not wait in turn: {:?}", started.elapsed());
+
+    // The failure is not kept: a caller that comes later asks again, and gets the token.
+    shared.lock().unwrap().unavailable = false;
+    assert_eq!(tokens.access_token().await.unwrap().token, "A2");
+    assert_eq!(shared.lock().unwrap().refresh_calls, 4);
     assert_eq!(stored(secrets.as_ref()).as_deref(), Some("R2"));
 }
 

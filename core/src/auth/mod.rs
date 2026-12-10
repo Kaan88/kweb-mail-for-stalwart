@@ -291,27 +291,50 @@ fn form(pairs: &[(&str, &str)]) -> String {
 }
 
 async fn token_request(endpoint: &str, pairs: &[(&str, &str)]) -> Result<TokenResponse> {
-    let endpoint = secure_url(endpoint).map_err(|e| Error::invalid(format!("token endpoint {e}")))?;
-    let resp = http()?
+    token_request_told(endpoint, pairs).await.map_err(|failed| failed.error)
+}
+
+/// A token request that failed: the error, and whether the request may have reached the server.
+/// Only the fact is added: nothing of the answer or of the form goes into it.
+struct TokenFailure {
+    error: Error,
+    /// False only when the server certainly never saw the request (no connection could be made):
+    /// then nothing on the server can have changed, a rotation included.
+    reached: bool,
+}
+
+/// [`token_request`], saying whether a failed request may have reached the server.
+async fn token_request_told(
+    endpoint: &str,
+    pairs: &[(&str, &str)],
+) -> std::result::Result<TokenResponse, TokenFailure> {
+    let reached = |error| TokenFailure { error, reached: true };
+    let unsent = |error| TokenFailure { error, reached: false };
+    let endpoint = secure_url(endpoint).map_err(|e| unsent(Error::invalid(format!("token endpoint {e}"))))?;
+    let resp = http()
+        .map_err(unsent)?
         .post(endpoint)
         .header(reqwest::header::CONTENT_TYPE, "application/x-www-form-urlencoded")
         .body(form(pairs))
         .send()
         .await
-        .map_err(|e| Error::temporary(format!("token request: {e}")))?;
+        .map_err(|e| TokenFailure {
+            reached: !e.is_connect(),
+            error: Error::temporary(format!("token request: {e}")),
+        })?;
     let status = resp.status();
-    let bytes = resp.bytes().await.map_err(|e| Error::temporary(e.to_string()))?;
+    let bytes = resp.bytes().await.map_err(|e| reached(Error::temporary(e.to_string())))?;
     if status.is_success() {
-        return serde_json::from_slice(&bytes).map_err(|e| Error::temporary(format!("token response: {e}")));
+        return serde_json::from_slice(&bytes).map_err(|e| reached(Error::temporary(format!("token response: {e}"))));
     }
-    match serde_json::from_slice::<TokenError>(&bytes) {
+    Err(reached(match serde_json::from_slice::<TokenError>(&bytes) {
         // RFC 6749 5.2: these mean the grant itself is no good any more.
         Ok(e) if matches!(e.error.as_str(), "invalid_grant" | "invalid_client" | "unauthorized_client") => {
-            Err(Error::sign_in_needed(format!("{}: {}", e.error, e.error_description.unwrap_or_default())))
+            Error::sign_in_needed(format!("{}: {}", e.error, e.error_description.unwrap_or_default()))
         }
-        Ok(e) => Err(Error::temporary(format!("{}: {}", e.error, e.error_description.unwrap_or_default()))),
-        Err(_) => Err(Error::temporary(format!("token request: HTTP {status}"))),
-    }
+        Ok(e) => Error::temporary(format!("{}: {}", e.error, e.error_description.unwrap_or_default())),
+        Err(_) => Error::temporary(format!("token request: HTTP {status}")),
+    }))
 }
 
 fn keep(token: &TokenResponse) -> AccessToken {

@@ -23,7 +23,7 @@ mod threads;
 mod waiting;
 
 pub use crypto::StoredKey;
-pub use drafts::{DraftRow, DraftState, Threading, DIRECTORY_EVERY};
+pub use drafts::{DraftRow, DraftState, Threading, DIRECTORY_EVERY, SUBMIT_QUIET};
 pub use messages::WindowRow;
 pub use outbox::Job;
 
@@ -46,6 +46,8 @@ pub struct Store {
     directory: Mutex<Option<Instant>>,
     /// See [`contacts::Cards`].
     cards: Mutex<contacts::Cards>,
+    /// See [`drafts::OpenSubmits`].
+    submits: Mutex<drafts::OpenSubmits>,
 }
 
 impl Store {
@@ -97,6 +99,7 @@ impl Store {
             webpush: tokio::sync::Mutex::new(()),
             directory: Mutex::new(None),
             cards: Mutex::default(),
+            submits: Mutex::new(drafts::OpenSubmits::new()),
         })
     }
 

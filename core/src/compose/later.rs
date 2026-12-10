@@ -43,17 +43,25 @@ fn no_drafts_folder() -> Error {
     Error::temporary("the folders are not loaded yet: try again in a moment")
 }
 
-/// Hands a message that was just sent (in its undo window) to the server, which holds it for
-/// what is left of the window. The row stays, so the send can be undone and still counts as
-/// waiting. Does nothing for a row that is not just sent; whatever fails, the row is as the
-/// pass knows how to go on with.
-pub async fn hand_over(conn: &Connection, store: &Store, account_id: &str, draft_id: &str, now: i64) -> Result<()> {
+/// Hands a message that was just sent to the server, which holds it for the whole undo window of
+/// `window` seconds, counted from the request that hands it over (the row's time becomes the
+/// moment the server lets it go, see `flush::send_one`). The row stays, so the send can be undone
+/// and still counts as waiting. Does nothing for a row that is not just sent; whatever fails, the
+/// row is as the pass knows how to go on with.
+pub async fn hand_over(
+    conn: &Connection,
+    store: &Store,
+    account_id: &str,
+    draft_id: &str,
+    now: i64,
+    window: u32,
+) -> Result<()> {
     let Some(drafts) = store.mailbox_by_role(account_id, "drafts")? else { return Ok(()) };
     let Some(row) = store.draft_get(account_id, draft_id)? else { return Ok(()) };
     if row.state != DraftState::Sending {
         return Ok(());
     }
-    send_one(conn, store, account_id, row, &drafts.id, now, &mut false).await
+    send_one(conn, store, account_id, row, &drafts.id, now, Some(window), &mut false).await
 }
 
 /// Takes a message back from the server and gives it back as a draft: the submission is
@@ -94,6 +102,11 @@ pub async fn take_back(conn: &Connection, store: &Store, account_id: &str, draft
         // is the user's again. A held message without one has been dealt with elsewhere.
         Standing::None if row.state == DraftState::Submitting => {
             return match conn.copy_state(&copy).await? {
+                // A request that got no answer may still make the submission: giving the draft back
+                // now could let it leave after the undo. The user tries again in a moment.
+                CopyState::Draft if store.submit_may_be_on_its_way(account_id, draft_id) => {
+                    Err(Error::temporary("the server has not yet said whether it has the message"))
+                }
                 CopyState::Draft => store.draft_back(account_id, draft_id, false)?.ok_or_else(too_late),
                 CopyState::Gone => store.draft_back(account_id, draft_id, true)?.ok_or_else(too_late),
                 CopyState::Sent => {
@@ -168,7 +181,12 @@ pub async fn schedule(
     let sent = store.mailbox_by_role(account_id, "sent")?;
     let sent = sent.as_ref().map(|m| m.id.as_str());
     let protect = protected_copies(store, account_id)?;
-    match conn.submit_with(&row.draft.identity_id, &copy, &drafts.id, sent, Some(&held), &protect).await {
+    store.submit_asked(account_id, draft_id);
+    let submitted = conn.submit_told(&row.draft.identity_id, &copy, &drafts.id, sent, Some(&held), &protect).await;
+    if submitted.as_ref().err().is_none_or(|f| f.answered) {
+        store.submit_answered(account_id, draft_id);
+    }
+    match submitted.map_err(|f| f.error) {
         Ok(submitted) => {
             note_refused(store, account_id, &copy, &submitted.refused);
             // The record stays: it is how the server holds the message until its time, and how
@@ -238,6 +256,11 @@ async fn confirm(
     }
     let nothing = || Error::temporary("the server did not hold the message: it is a draft again");
     match conn.copy_state(copy).await? {
+        // A request that got no answer may still make the submission: the row stays until that is
+        // ruled out, so the draft is not given back to be scheduled a second time.
+        CopyState::Draft if store.submit_may_be_on_its_way(account_id, &row.draft.id) => {
+            return Err(Error::temporary("the server has not yet said whether it holds the message"));
+        }
         CopyState::Draft => {
             store.draft_revert(account_id, &row.draft.id)?;
         }

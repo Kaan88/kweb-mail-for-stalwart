@@ -10,13 +10,17 @@ use crate::{
     Error, Result,
 };
 
-use super::{form, http, keep, secure_url, token_request, AccessToken, OAuthClient, TokenResponse};
+use super::{form, http, keep, secure_url, token_request_told, AccessToken, OAuthClient, TokenFailure, TokenResponse};
 
-/// The waits before asking again after a refresh that failed without a word from the server.
+/// The waits before asking again after a refresh that failed without a word from the server, once a
+/// try may have reached it.
 const RETRY_AFTER: [std::time::Duration; 2] = [std::time::Duration::from_secs(1), std::time::Duration::from_secs(3)];
 /// No retry after this long since the first try: the server's 60 s for a retry with the old
 /// token run from its rotation, and a try can take up to 30 s.
 const RETRY_WINDOW: std::time::Duration = std::time::Duration::from_secs(25);
+/// How long a failed refresh is the answer for the callers that waited for it: they do not each
+/// try again in turn (offline, every one of them would wait as long as the first).
+const FAILURE_SHARED: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Cheap to clone. Owns the in-memory access token and the renewal logic.
 #[derive(Clone)]
@@ -33,6 +37,8 @@ struct Inner {
     /// the previous one, so this is the only valid grant: used before the store's and saved
     /// again later. Never held across an await, so `is_signed_in` can read it without waiting.
     unsaved: Mutex<Option<String>>,
+    /// The last refresh that failed, and when it ended. Written and read only under `access`.
+    failed: Mutex<Option<(Instant, Error)>>,
 }
 
 impl Tokens {
@@ -55,7 +61,13 @@ impl Tokens {
     }
 
     fn build(client: OAuthClient, secrets: Arc<dyn SecretStore>, access: Option<AccessToken>) -> Self {
-        let inner = Inner { client, secrets, access: tokio::sync::Mutex::new(access), unsaved: Mutex::new(None) };
+        let inner = Inner {
+            client,
+            secrets,
+            access: tokio::sync::Mutex::new(access),
+            unsaved: Mutex::new(None),
+            failed: Mutex::new(None),
+        };
         Tokens { inner: Arc::new(inner) }
     }
 
@@ -130,11 +142,23 @@ impl Inner {
         *cached = None;
     }
 
+    /// The failure of a refresh that ended after `asked` (while this caller waited for the lock)
+    /// and not long ago.
+    fn failure_since(&self, asked: Instant) -> Option<Error> {
+        let failed = self.failed.lock().unwrap();
+        failed.as_ref().filter(|(at, _)| *at >= asked && at.elapsed() < FAILURE_SHARED).map(|(_, e)| e.clone())
+    }
+
     async fn refresh_or_cached(&self) -> Result<AccessToken> {
+        let asked = Instant::now();
         let mut cached = self.access.lock().await; // held across the refresh: one rotation at a time
         if let Some(t) = cached.as_ref().filter(|t| Instant::now() < t.renew_at) {
             self.retry_unsaved();
             return Ok(t.clone());
+        }
+        // The refresh this caller waited for failed just now: that is its answer too.
+        if let Some(e) = self.failure_since(asked) {
+            return Err(e);
         }
         let refresh = match self.current_refresh() {
             Ok(Some(r)) if !self.client.client_id.is_empty() => r,
@@ -143,28 +167,38 @@ impl Inner {
         };
         let started = Instant::now();
         let mut retries = RETRY_AFTER.iter();
+        let mut maybe_rotated = false;
         let token = loop {
-            let answer = token_request(
+            let answer = token_request_told(
                 &self.client.token_endpoint,
                 &[("grant_type", "refresh_token"), ("refresh_token", &refresh), ("client_id", &self.client.client_id)],
             )
             .await;
             match answer {
                 Ok(t) => break t,
-                Err(e @ Error::SignInNeeded { .. }) => {
+                Err(TokenFailure { error: e @ Error::SignInNeeded { .. }, .. }) => {
                     // The server no longer takes this grant: drop it, so the app offers sign-in again.
                     self.forget(&mut cached);
                     return Err(e);
                 }
                 // The answer may have been lost after the server rotated the grant. Stalwart (1.2.2
                 // on) takes the old token again as a retry only within 60 s of the rotation and
-                // revokes the grant for it later, so the retry comes now, not at the next sync.
-                Err(e) => match retries.next().filter(|_| started.elapsed() < RETRY_WINDOW) {
-                    Some(wait) => tokio::time::sleep(*wait).await,
-                    None => return Err(e),
-                },
+                // revokes the grant for it later, so the retry comes now, not at the next sync. A
+                // request that never reached the server (no connection) cannot have rotated
+                // anything: unless an earlier try may have, there is nothing to ask again for.
+                Err(TokenFailure { error, reached }) => {
+                    maybe_rotated |= reached;
+                    match retries.next().filter(|_| maybe_rotated && started.elapsed() < RETRY_WINDOW) {
+                        Some(wait) => tokio::time::sleep(*wait).await,
+                        None => {
+                            *self.failed.lock().unwrap() = Some((Instant::now(), error.clone()));
+                            return Err(error);
+                        }
+                    }
+                }
             }
         };
+        *self.failed.lock().unwrap() = None;
         // The new access token is good whatever happens to the store below.
         let t = keep(&token);
         *cached = Some(t.clone());

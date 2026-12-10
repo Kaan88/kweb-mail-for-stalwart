@@ -131,8 +131,14 @@ struct Inner {
 const DEFAULT_IDENTITY_KEY: &str = "default_identity";
 
 /// The longest a send waits for the server to take over the hold: a connection that is not
-/// there should not keep the user waiting, and the message is held here meanwhile.
+/// there should not keep the user waiting, and the message is held here meanwhile. It does not
+/// depend on the undo time: the window is counted from when the server took the message (or,
+/// when it did not, from the end of the call), so a slow hand-over no longer eats into it.
 const HAND_OVER_BUDGET: Duration = Duration::from_secs(8);
+
+/// [`HAND_OVER_BUDGET`] for a signed or encrypted message, whose whole finished bytes (files
+/// included) go up in the call.
+const HAND_OVER_BUDGET_PROTECTED: Duration = Duration::from_secs(15);
 
 /// The longest a reply or forward waits for the delivery headers of its source: they only
 /// improve the choice of the sender, so a slow or absent server must not hold the draft back.
@@ -869,6 +875,13 @@ impl Core {
 }
 
 impl Core {
+    /// For tests: as if the time had passed in which a submission request without an answer may
+    /// still be carried out by the server (`Store::submit_quiet_passed`).
+    #[doc(hidden)]
+    pub fn submit_quiet_passed(&self) {
+        self.store.submit_quiet_passed();
+    }
+
     /// [`Core::send`], with the passphrase typed for it (see `crypto_send`).
     fn send_with(&self, draft: Draft, delay_secs: u32, typed: &crypto_send::Typed) -> Result<PendingSend> {
         let account_id = self.account_id()?;
@@ -885,17 +898,28 @@ impl Core {
         }
         let draft = self.prepared_draft(&account_id, draft)?;
         let at = now();
-        let send_at = at + i64::from(delay_secs);
+        // A second tap on a message that is on its way already changes nothing (its time included).
+        let on_its_way =
+            self.store.draft_get(&account_id, &draft.id)?.is_some_and(|r| !r.discarded && r.state != DraftState::Draft);
+        let hand_over = (1..=jmap::MAX_HOLD_SECS).contains(&delay_secs) && !on_its_way;
+        let budget = if draft.protection.any() { HAND_OVER_BUDGET_PROTECTED } else { HAND_OVER_BUDGET };
+        // Until the hand-over below is done the row waits longer than the window and its budget, so no pass sends it
+        // meanwhile; the hand-over or the end of the call sets the real time (the window counted from then).
+        let provisional = if hand_over { budget.as_secs() as i64 + 1 } else { 0 };
+        let send_at = |t: i64| t + i64::from(delay_secs) + provisional;
         // A signed or encrypted message is made now, before anything is stored as sending: when it cannot be
         // made (a key, a passphrase, a recipient's key is missing) the error is returned and the draft stays as it is.
         let mut pending = if draft.protection.any() {
             let raw = self.protected_message(&account_id, &draft, typed)?;
-            self.store.draft_send_protected(&account_id, &draft, &raw, send_at, at)?
+            self.store.draft_send_protected(&account_id, &draft, &raw, send_at(now()), at)?
         } else {
-            self.store.draft_send(&account_id, &draft, send_at, at)?
+            self.store.draft_send(&account_id, &draft, send_at(now()), at)?
         };
-        if (1..=jmap::MAX_HOLD_SECS).contains(&delay_secs) {
-            self.hand_over(&account_id, &draft.id, delay_secs);
+        if hand_over {
+            self.hand_over(&account_id, &draft.id, delay_secs, budget);
+            // Not taken by the server (no connection, a refusal that may pass, too slow): held here for the
+            // whole window from now. A row the hand-over did take has its time already (`compose::later`).
+            self.store.draft_wait_here(&account_id, &draft.id, now() + 1 + i64::from(delay_secs))?;
             match self.store.draft_get(&account_id, &draft.id)? {
                 // The server refused it: the user is told now, and has the draft back.
                 Some(row) if row.state == DraftState::Draft => {
@@ -909,9 +933,10 @@ impl Core {
                 _ => {}
             }
         }
-        self.poke_in(delay_secs);
+        let wait = u32::try_from((pending.send_at - now()).max(0)).unwrap_or(u32::MAX);
+        self.poke_in(wait);
         // The server's release is not to the second: once more a little later, for the row.
-        self.poke_in(delay_secs.saturating_add(3));
+        self.poke_in(wait.saturating_add(3));
         Ok(pending)
     }
 }
@@ -1140,14 +1165,14 @@ impl Core {
     /// and the message is held here and settled by the passes.
     ///
     /// One budget covers all of it (waiting for a pass that is running, renewing the token,
-    /// making the connection, the work, and a second try after a 401), and it is never more than
-    /// half of the undo window: the caller gets its answer with most of the window left.
-    fn hand_over(&self, account_id: &str, draft_id: &str, delay_secs: u32) {
+    /// making the connection, the work, and a second try after a 401). The server is asked to hold
+    /// the message for the whole window counted from the request that hands it over, so the time
+    /// all this took is not taken from the user's undo.
+    fn hand_over(&self, account_id: &str, draft_id: &str, delay_secs: u32, budget: Duration) {
         let (store, account, id) = (&self.store, account_id, draft_id);
-        let budget = HAND_OVER_BUDGET.min(Duration::from_secs(u64::from(delay_secs / 2).max(1)));
         let _ = self.with_connection_within(Some(budget), |conn| async move {
             let _sending = store.send_lock().lock().await;
-            compose::later::hand_over(&conn, store, account, id, now()).await
+            compose::later::hand_over(&conn, store, account, id, now(), delay_secs).await
         });
     }
 

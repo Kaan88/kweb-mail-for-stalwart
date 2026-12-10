@@ -130,6 +130,11 @@ struct Shared {
     fail_submission_queries: AtomicUsize,
     /// How many more read-backs of one submission's `deliveryStatus` are answered with a 500.
     fail_delivery_reads: AtomicUsize,
+    /// See [`MockServer::slow_message_copies`].
+    copy_delay_ms: AtomicU64,
+    /// See [`MockServer::carry_out_next_submission_late`].
+    late_submission_ms: AtomicU64,
+    fail_copies: AtomicUsize,
     /// The well-known URL answers with a redirect to the session, as Stalwart does.
     redirect_session: AtomicBool,
     down: AtomicBool,
@@ -191,6 +196,9 @@ impl MockServer {
             lose_submission_answer: AtomicBool::new(false),
             fail_submission_queries: AtomicUsize::new(0),
             fail_delivery_reads: AtomicUsize::new(0),
+            copy_delay_ms: AtomicU64::new(0),
+            late_submission_ms: AtomicU64::new(0),
+            fail_copies: AtomicUsize::new(0),
             redirect_session: AtomicBool::new(false),
             down: AtomicBool::new(false),
             counts: Mutex::new(HashMap::new()),
@@ -737,6 +745,21 @@ impl MockServer {
     /// lost: the client gets a 500. The message is sent all the same.
     pub fn lose_next_submission_answer(&self) {
         self.shared.lose_submission_answer.store(true, Ordering::SeqCst);
+    }
+
+    /// Requests that make a message (`Email/set` with a `create`, as a draft copy is made) take
+    /// `delay` to answer, and the next `fail` of them are then answered with a 500, unexecuted: a
+    /// slow network in front of the send.
+    pub fn slow_message_copies(&self, delay: Duration, fail: usize) {
+        self.shared.copy_delay_ms.store(delay.as_millis() as u64, Ordering::SeqCst);
+        self.shared.fail_copies.store(fail, Ordering::SeqCst);
+    }
+
+    /// The next request that creates a submission is answered at once with a 504 (a gateway that
+    /// gave up waiting) and carried out by the server `after` that, as if it had been held up on the
+    /// way: a question asked meanwhile finds no submission.
+    pub fn carry_out_next_submission_late(&self, after: Duration) {
+        self.shared.late_submission_ms.store(after.as_millis() as u64, Ordering::SeqCst);
     }
 
     /// The next `n` requests that ask `EmailSubmission/query` fail with a 500 before they run: the
@@ -1807,6 +1830,14 @@ async fn jmap(State(s): State<Arc<Shared>>, headers: HeaderMap, body: Bytes) -> 
     {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     }
+    let makes_message = |c: &Value| c[0] == "Email/set" && c[1]["create"].as_object().is_some_and(|m| !m.is_empty());
+    if calls.iter().any(makes_message) {
+        let delay = s.copy_delay_ms.load(Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(delay)).await;
+        if s.fail_copies.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
+    }
     let reads_delivery = |c: &Value| c[0] == "EmailSubmission/get" && c[1]["properties"] == json!(["deliveryStatus"]);
     if calls.iter().any(reads_delivery)
         && s.fail_delivery_reads.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok()
@@ -1831,6 +1862,29 @@ async fn jmap(State(s): State<Arc<Shared>>, headers: HeaderMap, body: Bytes) -> 
         tokio::time::sleep(Duration::from_millis(delay)).await;
         if s.calendar_refused.load(Ordering::SeqCst) {
             return StatusCode::UNAUTHORIZED.into_response();
+        }
+    }
+    let creates_submission =
+        |c: &Value| c[0] == "EmailSubmission/set" && c[1]["create"].as_object().is_some_and(|m| !m.is_empty());
+    if calls.iter().any(creates_submission) {
+        let late = s.late_submission_ms.swap(0, Ordering::SeqCst);
+        if late > 0 {
+            let (shared, calls) = (s.clone(), calls.clone());
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(late)).await;
+                let mut responses: Vec<(String, Value, String)> = Vec::new();
+                for call in &calls {
+                    let (Some(name), Some(args), Some(id)) = (call[0].as_str(), call.get(1), call[2].as_str()) else {
+                        continue;
+                    };
+                    shared.count(name);
+                    if let Ok(list) = resolve_refs(args, &responses).and_then(|args| call_method(&shared, name, &args))
+                    {
+                        responses.extend(list.into_iter().map(|(n, v)| (n, v, id.to_string())));
+                    }
+                }
+            });
+            return StatusCode::GATEWAY_TIMEOUT.into_response();
         }
     }
     let mut responses: Vec<(String, Value, String)> = Vec::new();
