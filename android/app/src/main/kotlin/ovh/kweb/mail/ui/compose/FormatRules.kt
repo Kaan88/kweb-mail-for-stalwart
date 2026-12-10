@@ -161,6 +161,33 @@ object FormatRules {
         return out
     }
 
+    /** A saved selection ([start, end]) put back onto a text of [length]: both ends kept inside it. */
+    fun clampedRange(saved: IntArray, length: Int): androidx.compose.ui.text.TextRange {
+        val start = saved.getOrElse(0) { 0 }.coerceIn(0, length)
+        val end = saved.getOrElse(1) { start }.coerceIn(0, length)
+        return androidx.compose.ui.text.TextRange(start, end)
+    }
+
+    /** The names a set of styles is saved under ("bold", "italic", "underline"); a link is not a style kept for the next word. */
+    fun styleNames(styles: Set<FormatKind>): List<String> = styles.mapNotNull {
+        when (it) {
+            is FormatKind.Bold -> "bold"
+            is FormatKind.Italic -> "italic"
+            is FormatKind.Underline -> "underline"
+            is FormatKind.Link -> null
+        }
+    }.sorted()
+
+    /** The styles of [names] (see [styleNames]); an unknown name is left out. */
+    fun stylesNamed(names: List<String>): Set<FormatKind> = names.mapNotNull {
+        when (it) {
+            "bold" -> FormatKind.Bold
+            "italic" -> FormatKind.Italic
+            "underline" -> FormatKind.Underline
+            else -> null
+        }
+    }.toSet()
+
     /** Whether the whole of [start] until [end] is drawn with [kind]. */
     fun covers(formats: List<TextFormat>, kind: FormatKind, start: Int, end: Int): Boolean {
         if (start >= end) return false

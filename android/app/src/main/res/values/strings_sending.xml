@@ -61,6 +61,11 @@
     <string name="send_sending">Sending…</string>
     <string name="send_undo_too_late">It has already gone out.</string>
     <string name="send_undo_failed">The message could not be taken back.</string>
+    <plurals name="send_sending_in">
+        <item quantity="one">Sending in %d second…</item>
+        <item quantity="other">Sending in %d seconds…</item>
+    </plurals>
+    <string name="send_undo_named">Undo sending %1$s</string>
     <string name="outbox_failed">A message could not be sent</string>
     <string name="outbox_open">Open</string>
     <plurals name="outbox_waiting">

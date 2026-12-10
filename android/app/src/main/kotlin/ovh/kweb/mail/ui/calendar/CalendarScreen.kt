@@ -285,6 +285,7 @@ fun CalendarScreen(
         bottomBar = bottomBar,
         snackbarHost = {
             Column {
+                ovh.kweb.mail.ui.sending.SendingBars()
                 SnackbarHost(snackbar)
                 SnackbarHost(appSnackbar)
             }

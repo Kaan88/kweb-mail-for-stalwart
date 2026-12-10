@@ -121,6 +121,10 @@ Usage:
                               write rules JSON, write script text, switch, remove kweb-filters
   kweb send <to> <subject> <text>
                               send a plain message now (no undo delay)
+  kweb send-timed <undo-seconds> <to> <subject>
+                              send a short plain message as the app does (held back by the
+                              server for the Undo time) and say how long each step took; to
+                              your own address it also waits for it in the Inbox
   kweb send-at <minutes-from-now> <to> <subject> <text>
                               hand a plain message to the server to send in that many minutes
                               (1 to 10080: the server holds it for seven days at most)
@@ -252,6 +256,7 @@ pub enum Command {
     Label(Label),
     Send { to: String, subject: String, text: String },
     SendAt { minutes: u32, to: String, subject: String, text: String },
+    SendTimed { undo: u32, to: String, subject: String },
     Scheduled,
     Unschedule { id: String },
     Identity(Identity),
@@ -494,6 +499,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         "label" => label(rest).map(Command::Label),
         "send" => send(rest),
         "send-at" => send_at(rest),
+        "send-timed" => send_timed(rest),
         "scheduled" => no_args(rest, Command::Scheduled),
         "unschedule" => one_arg(name, "id", rest).map(|id| Command::Unschedule { id }),
         "identity" => identity(rest).map(Command::Identity),
@@ -831,6 +837,22 @@ fn send(rest: &[String]) -> Result<Command, String> {
         [_, _, _] => Err("send needs a <to> address".into()),
         [_, _, _, extra, ..] => Err(format!("unexpected argument '{extra}'")),
         _ => Err("send needs <to> <subject> <text>".into()),
+    }
+}
+
+fn send_timed(rest: &[String]) -> Result<Command, String> {
+    match rest {
+        [undo, to, subject] => {
+            let undo: u32 = undo.trim().parse().map_err(|_| "send-timed needs the Undo seconds as a whole number")?;
+            if !(1..=60).contains(&undo) {
+                return Err("send-timed takes 1 to 60 Undo seconds".into());
+            }
+            if to.trim().is_empty() {
+                return Err("send-timed needs a <to> address".into());
+            }
+            Ok(Command::SendTimed { undo, to: to.clone(), subject: subject.clone() })
+        }
+        _ => Err("send-timed needs <undo-seconds> <to> <subject>".into()),
     }
 }
 
@@ -1387,6 +1409,18 @@ mod tests {
             &["send-at", "3", " ", "s", "t"],
             &["send-at", "3", "a@b", "s"],
             &["send-at", "3", "a@b", "s", "t", "u"],
+        ] {
+            assert!(p(bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(
+            p(&["send-timed", "5", "bo@example.test", "Hi"]),
+            Ok(Command::SendTimed { undo: 5, to: "bo@example.test".into(), subject: "Hi".into() })
+        );
+        for bad in [
+            &["send-timed", "0", "a@b", "s"][..],
+            &["send-timed", "61", "a@b", "s"],
+            &["send-timed", "5", " ", "s"],
+            &["send-timed", "5", "a@b"],
         ] {
             assert!(p(bad).is_err(), "{bad:?}");
         }

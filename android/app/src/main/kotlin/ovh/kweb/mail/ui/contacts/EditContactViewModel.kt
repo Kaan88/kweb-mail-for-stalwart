@@ -44,6 +44,8 @@ class EditContactViewModel(
     private val contactId: String?,
     /** The owner's account when the contact is in an address book shared with the user; null for the user's own. */
     account: String? = null,
+    /** A new contact starts with this name and address; it counts as a change, so leaving asks. */
+    private val prefill: uniffi.kweb_core.Address? = null,
 ) : AndroidViewModel(app) {
     private val backend = contactFormBackend({ session.core }, account)
     private val stateFlow = MutableStateFlow(EditContactState(creating = contactId == null))
@@ -92,8 +94,9 @@ class EditContactViewModel(
                         stateFlow.update { it.copy(phase = EditContactPhase.NO_BOOK) }
                         return@launch
                     }
-                    val form = ContactForms.blank(book.id)
-                    stateFlow.update { it.copy(phase = EditContactPhase.READY, form = form, initial = form, books = writable) }
+                    val blank = ContactForms.blank(book.id)
+                    val form = prefill?.let { ContactForms.prefilled(blank, it) } ?: blank
+                    stateFlow.update { it.copy(phase = EditContactPhase.READY, form = form, initial = blank, books = writable) }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -107,9 +110,13 @@ class EditContactViewModel(
         }
     }
 
-    /** Changes the form; the error shown is about the form as it was, so it goes. */
+    /**
+     * Changes the form; the error shown is about the form as it was, so it goes. Nothing changes while a save runs (it
+     * sends the form as it was when Save was tapped, and the screen closes after it, so a change then would be lost).
+     */
     fun edit(change: (ContactForm) -> ContactForm) = stateFlow.update { state ->
-        state.form?.let { state.copy(form = change(it), error = null) } ?: state
+        val changed = ovh.kweb.mail.ui.FormEdits.changed(state.saving, state.form, change)
+        if (changed === state.form) state else state.copy(form = changed, error = null)
     }
 
     fun dismissError() = stateFlow.update { it.copy(error = null) }

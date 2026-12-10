@@ -75,6 +75,36 @@ object Recipients {
         return existing + added.filter { seen.add(it.email.lowercase()) }
     }
 
+    /** [existing] with [old] swapped for [replacement] in its place; when [replacement] is there already, [old] just goes. */
+    fun replace(existing: List<Address>, old: Address, replacement: Address): List<Address> {
+        val taken = existing.any { it != old && it.email.equals(replacement.email, ignoreCase = true) }
+        return if (taken) existing - old else existing.map { if (it == old) replacement else it }
+    }
+
+    /**
+     * What a chip says: the name, or the address when there is no name, or when another chip of the field has the same name
+     * (two "Alex" chips must be told apart).
+     */
+    fun chipLabel(address: Address, all: List<Address>): String {
+        val label = address.name.trim().ifEmpty { address.email.trim() }
+        if (address.name.isBlank()) return label
+        val twin = all.any { !it.email.equals(address.email, ignoreCase = true) && it.name.trim().equals(label, ignoreCase = true) }
+        return if (twin) address.email.trim() else label
+    }
+
+    /**
+     * Which suggestion a hardware key moves the highlight to: Down the next, Up the one before, both stopping at the ends.
+     * [index] is the one highlighted now (-1: none); [count] the suggestions shown.
+     */
+    fun moveHighlight(index: Int, count: Int, down: Boolean): Int = when {
+        count <= 0 -> -1
+        down -> (index + 1).coerceAtMost(count - 1)
+        else -> (index - 1).coerceAtLeast(0)
+    }
+
+    /** The suggestion Enter or Tab takes: the highlighted one, when the menu shows and the highlight is on one of it. */
+    fun picked(suggestions: List<Address>, index: Int): Address? = suggestions.getOrNull(index)
+
     /** The text left in a field is not an address (and not nothing): it must be fixed or cleared before sending. */
     fun blocksSend(rest: String): Boolean = rest.isNotBlank() && parse(rest) == null
 

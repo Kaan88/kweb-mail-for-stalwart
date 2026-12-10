@@ -173,6 +173,8 @@ fun ThreadScreen(
     val unsubscribes by vm.unsubscribe.state.collectAsStateWithLifecycle()
     val cryptos by vm.crypto.state.collectAsStateWithLifecycle()
     var cryptoId by rememberSaveable { mutableStateOf<String?>(null) }
+    // The address a tap in a message's header opened the sheet for.
+    var addressShown by remember { mutableStateOf<uniffi.kweb_core.Address?>(null) }
     val senderChecks by vm.senders.state.collectAsStateWithLifecycle()
     var senderId by rememberSaveable { mutableStateOf<String?>(null) }
     // The passphrase prompt: only the page the user is on asks, once per message until the user asks again from the chip.
@@ -703,6 +705,7 @@ fun ThreadScreen(
                         },
                         actions = CardActions(
                             onCryptoChip = { cryptoId = header.id },
+                            onAddress = { addressShown = it },
                             onSenderChip = { senderId = header.id },
                             onLabels = { labelsTarget = header.id },
                             onUnsubscribe = { unsubscribeId = header.id },
@@ -834,6 +837,7 @@ fun ThreadScreen(
         val check = senderChecks[id]
         if (check == null) senderId = null else ovh.kweb.mail.ui.sender.SenderSheet(check, onDismiss = { senderId = null })
     }
+    addressShown?.let { shown -> ovh.kweb.mail.ui.address.AddressSheet(shown, onDismiss = { addressShown = null }) }
     cryptoId?.let { id ->
         val ui = cryptos[id]
         if (ui == null) {

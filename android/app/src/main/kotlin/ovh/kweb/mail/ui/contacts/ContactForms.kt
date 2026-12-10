@@ -32,6 +32,12 @@ object ContactForms {
     /** A new contact in [addressBookId], with one empty line for a mail address. */
     fun blank(addressBookId: String): ContactForm = ContactForm(addressBookId, emails = listOf(FormRow(0, "", "")))
 
+    /** [blank] with the name and the mail address of [address] (a sender or recipient the user wants to keep). */
+    fun prefilled(blank: ContactForm, address: uniffi.kweb_core.Address): ContactForm {
+        val (given, family) = ovh.kweb.mail.ui.address.AddressRules.nameParts(address)
+        return blank.copy(givenName = given, familyName = family, emails = listOf(FormRow(0, "", address.email.trim())))
+    }
+
     /**
      * A card that has only a full name (nothing in the two name fields) shows that name in the two fields, split at
      * the first space, so the form does not look as if the contact had no name. Nothing is sent for it unless the user

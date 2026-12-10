@@ -105,7 +105,12 @@ fun ContactsScreen(
             }
         },
         bottomBar = bottomBar,
-        snackbarHost = { SnackbarHost(appSnackbar) },
+        snackbarHost = {
+            androidx.compose.foundation.layout.Column {
+                ovh.kweb.mail.ui.sending.SendingBars()
+                SnackbarHost(appSnackbar)
+            }
+        },
         floatingActionButton = {
             ovh.kweb.mail.ui.list.KwebFab(Icons.Filled.Add, stringResource(R.string.contacts_add), onClick = onAddContact)
         },

@@ -87,8 +87,11 @@ sealed interface Route {
     /** One contact. */
     data class Contact(val contactId: String) : Route
 
-    /** The form for a new contact ([contactId] null) or for changing one; [account] as for [EditEvent]. */
-    data class EditContact(val contactId: String?, val account: String? = null) : Route
+    /**
+     * The form for a new contact ([contactId] null) or for changing one; [account] as for [EditEvent]. [prefill]: a new
+     * contact starts with this name and address (the address sheet's "Add to contacts"); the user saves it himself.
+     */
+    data class EditContact(val contactId: String?, val account: String? = null, val prefill: uniffi.kweb_core.Address? = null) : Route
 
     /** Whom one thing of the user's own is shared with: a mail folder, calendar, address book or file folder [id], called [name]. */
     data class Share(val kind: uniffi.kweb_core.ShareKind, val id: String, val name: String) : Route
@@ -279,8 +282,10 @@ object BackStack {
     fun forCompose(draftId: String): List<Route> = initial + Route.Compose(draftId)
 
     /**
-     * After a message was sent: the mail list, where Undo is offered, whatever the message was
-     * written from (a thread, a search, an Undo that opened it again).
+     * After a message was sent: back to where it was written from (a thread, a contact, the list), as the
+     * sending bar with Undo is shown over every screen. Every compose screen on top goes (one opened by an
+     * Undo over another is the same message's); a stack of nothing else is the list.
      */
-    fun afterSend(homeOn: Boolean = false): List<Route> = withBase(initial, homeOn)
+    fun afterSend(stack: List<Route>, homeOn: Boolean = false): List<Route> =
+        withBase(stack.dropLastWhile { it is Route.Compose }.ifEmpty { initial }, homeOn)
 }
