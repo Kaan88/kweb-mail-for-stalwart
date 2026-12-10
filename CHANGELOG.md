@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.7
+
+- Compose: a recipient takes one line again (since 0.3.6 an empty line followed each recipient field); the field labels no longer wrap with large text, sit level with the chips, and a chip keeps its remove button at the largest text size.
+
 ## 0.3.6
 
 - Sending: "Sending in 5 seconds… Undo" shows on whatever screen you are on, also above a conversation's Reply bar; 5 seconds is the new default and counts from when the bar appears; after Send you return to where you wrote the message. When the server's answer is lost, Undo stays on offer and is carried out as soon as the outcome is known, and a message is still never sent twice.
