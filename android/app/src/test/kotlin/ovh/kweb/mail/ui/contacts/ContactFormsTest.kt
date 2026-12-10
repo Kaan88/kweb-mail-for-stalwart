@@ -146,4 +146,13 @@ class ContactFormsTest {
         assertEquals("Ayşe D.", ContactForms.merge(stored, stored.copy(notes = "x"), current).name)
         assertEquals("Ayşe Yılmaz", ContactForms.merge(stored, stored.copy(name = "Ayşe Yılmaz", familyName = "Yılmaz"), current).name)
     }
+
+    @Test fun aNewContactFromAnAddressHasItsNameAndAddress() {
+        val form = ContactForms.prefilled(ContactForms.blank("book"), uniffi.kweb_core.Address("Ada Lovelace", " ada@x "))
+        assertEquals("Ada", form.givenName)
+        assertEquals("Lovelace", form.familyName)
+        assertEquals(listOf("ada@x"), form.emails.map { it.value })
+        // It is a change: leaving asks first.
+        assertTrue(ContactForms.isChanged(form, ContactForms.blank("book")))
+    }
 }

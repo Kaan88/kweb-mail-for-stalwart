@@ -515,6 +515,7 @@ fun MailListScreen(
             bottomBar = bottomBar,
             snackbarHost = {
                 Column {
+                    ovh.kweb.mail.ui.sending.SendingBars()
                     SnackbarHost(snackbar)
                     SnackbarHost(appSnackbar)
                 }
@@ -531,10 +532,8 @@ fun MailListScreen(
                 if (current?.role == "inbox" && state.selectedLabelId == null && !selecting) NotificationsOffBar(onOpenDeliveryCheck)
                 // A message the server refused comes first, then a quiet count of what is only waiting.
                 state.failedDraftId?.let { id -> OutboxBar(failed = true, count = 0, onClick = { onCompose(id) }) }
-                // The message held back for Undo has its own bar; the count is of the others.
-                state.holding?.let { SendingBar(onUndo = { vm.undoSend(it.draftId) }) }
-                val others = state.waiting - if (state.holding != null) 1 else 0
-                if (others > 0) OutboxBar(failed = false, count = others, onClick = null)
+                // A message still in its Undo time has the app's sending bar; the count is of the others.
+                if (state.waiting > 0) OutboxBar(failed = false, count = state.waiting, onClick = null)
                 PullToRefreshBox(
                     isRefreshing = state.refreshing,
                     onRefresh = vm::refresh,
@@ -778,28 +777,6 @@ private fun NotificationsOffBar(onOpen: () -> Unit) {
 }
 
 /** "Sending…" with Undo, for as long as the core holds the message back. */
-@Composable
-private fun SendingBar(onUndo: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 4.dp)
-            .clip(RoundedCornerShape(14.dp))
-            .background(colors.inverseSurface)
-            .padding(start = 14.dp, end = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            stringResource(R.string.send_sending),
-            modifier = Modifier.weight(1f),
-            color = colors.inverseOnSurface,
-            style = MaterialTheme.typography.labelLarge,
-        )
-        TextButton(onClick = onUndo) { Text(stringResource(R.string.action_undo), color = colors.inversePrimary) }
-    }
-}
-
 /** The rounded "Search mail" field with the account's round avatar at its right end. */
 @Composable
 private fun SearchPill(

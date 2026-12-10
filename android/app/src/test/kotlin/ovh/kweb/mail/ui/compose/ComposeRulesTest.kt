@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import uniffi.kweb_core.PendingSend
 import uniffi.kweb_core.Address
 import uniffi.kweb_core.Attachment
 import uniffi.kweb_core.Draft
@@ -84,7 +85,8 @@ class ComposeRulesTest {
     }
 
     @Test fun undoIsOfferedForWhatIsLeftOfTheHoldBack() {
-        assertEquals(10_000L, SendRules.remainingMillis(sendAtSeconds = 110, nowMillis = 100_000))
+        assertEquals(10_000L, SendRules.remainingMillis(sendAtSeconds = 110, nowMillis = 100_000, holdSeconds = 10))
+        assertEquals(5_000L, SendRules.remainingMillis(sendAtSeconds = 110, nowMillis = 100_000))
         assertEquals(4_000L, SendRules.remainingMillis(sendAtSeconds = 104, nowMillis = 100_000))
         assertEquals(0L, SendRules.remainingMillis(sendAtSeconds = 99, nowMillis = 100_000))
         assertEquals(30_000L, SendRules.remainingMillis(sendAtSeconds = 130, nowMillis = 100_000, holdSeconds = 30))
@@ -92,7 +94,40 @@ class ComposeRulesTest {
     }
 
     @Test fun aClockThatIsOffDoesNotKeepTheSnackbarForMinutes() =
-        assertEquals(10_000L, SendRules.remainingMillis(sendAtSeconds = 100 + 600, nowMillis = 100_000))
+        assertEquals(10_000L, SendRules.remainingMillis(sendAtSeconds = 100 + 600, nowMillis = 100_000, holdSeconds = 10))
+
+    @Test fun theBarCountsWholeSecondsDownAndNeverShowsZeroWhileTimeIsLeft() {
+        assertEquals(5, SendRules.secondsLeft(sendAtSeconds = 105, nowMillis = 100_000, holdSeconds = 5))
+        assertEquals(3, SendRules.secondsLeft(sendAtSeconds = 105, nowMillis = 102_100, holdSeconds = 5))
+        assertEquals(1, SendRules.secondsLeft(sendAtSeconds = 105, nowMillis = 104_990, holdSeconds = 5))
+        assertEquals(0, SendRules.secondsLeft(sendAtSeconds = 105, nowMillis = 105_000, holdSeconds = 5))
+        // A clock that is off: never more than the user's Undo time.
+        assertEquals(20, SendRules.secondsLeft(sendAtSeconds = 900, nowMillis = 100_000, holdSeconds = 20))
+    }
+
+    @Test fun everyMessageInItsWindowHasItsOwnBarInTheOrderTheyLeave() {
+        val pending = listOf(PendingSend("a", "s", 103), PendingSend("b", "s", 101), PendingSend("c", "s", 99))
+        assertEquals(listOf("b", "a"), SendRules.inWindow(pending, 100_000, 5).map { it.draftId })
+        assertEquals(emptyList<String>(), SendRules.inWindow(pending, 103_000, 5).map { it.draftId })
+        // The user's longer Undo time keeps a message that leaves later in its window.
+        assertEquals(listOf("a"), SendRules.inWindow(listOf(PendingSend("a", "s", 125)), 100_000, 30).map { it.draftId })
+    }
+
+    @Test fun theQuietCountHasOnlyWhatIsPastItsUndo() {
+        val pending = listOf(PendingSend("a", "s", 103), PendingSend("b", "s", 99), PendingSend("c", "s", 50))
+        assertEquals(2, SendRules.waitingAfterWindow(pending, 100_000, 5))
+        assertEquals(3_000L, SendRules.nextWindowEnd(pending, 100_000, 5))
+        assertEquals(null, SendRules.nextWindowEnd(pending, 103_000, 5))
+        assertEquals(0, SendRules.waitingAfterWindow(emptyList(), 0, 5))
+    }
+
+    @Test fun aMessageAnnouncedTwiceHasOneBar() {
+        val first = PendingSend("a", "s", 105)
+        val held = SendRules.withHeld(SendRules.withHeld(emptyList(), first), first.copy(sendAt = 106))
+        assertEquals(1, held.size)
+        assertEquals(106L, held.single().sendAt)
+        assertEquals(listOf("b", "a"), SendRules.withHeld(held, PendingSend("b", "s", 104)).map { it.draftId })
+    }
 
     @Test fun aPrefilledRecipientAloneIsStillAnUntouchedMessage() {
         val opened = draft()

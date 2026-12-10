@@ -44,7 +44,7 @@ object ActionRules {
 
     /** The choices of the time Undo of a send lasts, in seconds. */
     val UNDO_CHOICES = listOf(5, 10, 20, 30)
-    const val DEFAULT_UNDO_SECONDS = 10
+    const val DEFAULT_UNDO_SECONDS = 5
 
     /** A stored value outside the choices is the default. */
     fun undoSeconds(stored: Int): Int = if (stored in UNDO_CHOICES) stored else DEFAULT_UNDO_SECONDS

@@ -46,11 +46,11 @@ class ActionRulesTest {
 
     @Test fun theUndoTimeIsOneOfTheChoices() {
         assertEquals(listOf(5, 10, 20, 30), ActionRules.UNDO_CHOICES)
-        assertEquals(10, ActionRules.DEFAULT_UNDO_SECONDS)
+        assertEquals(5, ActionRules.DEFAULT_UNDO_SECONDS)
         for (n in ActionRules.UNDO_CHOICES) assertEquals(n, ActionRules.undoSeconds(n))
-        assertEquals(10, ActionRules.undoSeconds(0))
-        assertEquals(10, ActionRules.undoSeconds(7))
-        assertEquals(10, ActionRules.undoSeconds(600))
+        assertEquals(5, ActionRules.undoSeconds(0))
+        assertEquals(5, ActionRules.undoSeconds(7))
+        assertEquals(5, ActionRules.undoSeconds(600))
         assertTrue(ActionRules.DEFAULT_UNDO_SECONDS in ActionRules.UNDO_CHOICES)
     }
 

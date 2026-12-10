@@ -519,4 +519,17 @@ class FormatRulesTest {
         assertEquals(listOf(bold(9, 10)), result.formats)
         assertEquals("b", result.text.substring(9, 10))
     }
+
+    @Test fun theStylesKeptForTheNextWordAreSavedByName() {
+        val styles = setOf(uniffi.kweb_core.FormatKind.Italic, uniffi.kweb_core.FormatKind.Bold, uniffi.kweb_core.FormatKind.Link("https://x"))
+        val names = FormatRules.styleNames(styles)
+        assertEquals(listOf("bold", "italic"), names)
+        assertEquals(setOf(uniffi.kweb_core.FormatKind.Bold, uniffi.kweb_core.FormatKind.Italic), FormatRules.stylesNamed(names + "strange"))
+    }
+
+    @Test fun aSavedCursorIsKeptInsideTheText() {
+        assertEquals(androidx.compose.ui.text.TextRange(3, 5), FormatRules.clampedRange(intArrayOf(3, 5), 10))
+        assertEquals(androidx.compose.ui.text.TextRange(4, 4), FormatRules.clampedRange(intArrayOf(7, 9), 4))
+        assertEquals(androidx.compose.ui.text.TextRange(0, 0), FormatRules.clampedRange(intArrayOf(), 4))
+    }
 }

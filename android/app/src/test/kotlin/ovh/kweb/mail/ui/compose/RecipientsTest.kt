@@ -160,4 +160,39 @@ class RecipientsTest {
         assertFalse(Recipients.isMarked("a@b.c", rejectedBefore = true))
         assertFalse(Recipients.isMarked("", rejectedBefore = true))
     }
+
+    @Test fun switchingAnAddressKeepsItsPlace() {
+        val a = Address("A", "a@x")
+        val b = Address("B", "b@x")
+        val c = Address("C", "c@x")
+        assertEquals(listOf(a, Address("B", "b2@x"), c), Recipients.replace(listOf(a, b, c), b, Address("B", "b2@x")))
+        // Switched to an address that is already a recipient: the old one just goes.
+        assertEquals(listOf(a, c), Recipients.replace(listOf(a, b, c), b, Address("B", "C@x")))
+    }
+
+    @Test fun twoChipsWithOneNameShowTheirAddresses() {
+        val work = Address("Alex", "alex@work.org")
+        val home = Address("alex", "alex@home.org")
+        val other = Address("Sam", "sam@x")
+        val all = listOf(work, home, other)
+        assertEquals("alex@work.org", Recipients.chipLabel(work, all))
+        assertEquals("alex@home.org", Recipients.chipLabel(home, all))
+        assertEquals("Sam", Recipients.chipLabel(other, all))
+        assertEquals("n@x", Recipients.chipLabel(Address("", "n@x"), all))
+    }
+
+    @Test fun theArrowKeysMoveTheHighlightAndStopAtTheEnds() {
+        assertEquals(1, Recipients.moveHighlight(0, 3, down = true))
+        assertEquals(2, Recipients.moveHighlight(2, 3, down = true))
+        assertEquals(0, Recipients.moveHighlight(0, 3, down = false))
+        assertEquals(0, Recipients.moveHighlight(-1, 3, down = true))
+        assertEquals(-1, Recipients.moveHighlight(0, 0, down = true))
+    }
+
+    @Test fun enterTakesTheHighlightedSuggestion() {
+        val list = listOf(Address("A", "a@x"), Address("B", "b@x"))
+        assertEquals(list[1], Recipients.picked(list, 1))
+        assertEquals(null, Recipients.picked(list, 5))
+        assertEquals(null, Recipients.picked(emptyList(), 0))
+    }
 }

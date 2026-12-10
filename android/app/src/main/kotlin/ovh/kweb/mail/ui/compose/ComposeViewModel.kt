@@ -504,6 +504,12 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
         refreshCheck()
     }
 
+    /** The address sheet switched a recipient to another address of the same contact: it takes the old one's place. */
+    fun replace(field: Field, old: Address, replacement: Address) {
+        edit { it.withAddresses(field, Recipients.replace(it.addresses(field), old, replacement)) }
+        refreshCheck()
+    }
+
     /** A suggestion was picked: it becomes a chip and the typed text goes. */
     fun pick(field: Field, address: Address) {
         edit { it.withAddresses(field, Recipients.merge(it.addresses(field), listOf(address))).withText(field, "") }
@@ -891,6 +897,7 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
                 val protected = state.protection.let { it.sign || it.encrypt }
                 when (action) {
                     ComposeAction.SendNow -> {
+                        val started = android.os.SystemClock.elapsedRealtime()
                         val pending = withContext(Dispatchers.IO) {
                             // Assembled once the save or upload in front of it has finished, so it carries what they changed.
                             lock.withLock {
@@ -900,7 +907,9 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
                                 else acct.core.send(draft, undoSeconds)
                             }
                         }
-                        // The message is with the core whatever became of the screen: the list must hear of it.
+                        // How long the Send button waited (the server is handed the message within the call); no content.
+                        Log.d(Background.TAG, "send call took ${android.os.SystemClock.elapsedRealtime() - started} ms")
+                        // The message is with the core whatever became of the screen: the sending bar must hear of it.
                         Outbox.announce(acct.record.id, pending)
                         if (mine != epoch) return@launch
                         update { it.copy(cardPrompt = null) }

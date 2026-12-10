@@ -60,7 +60,14 @@ class BackStackTest {
         assertEquals(once, BackStack.push(once, Route.Compose("d1")))
     }
 
-    @Test fun sendingReturnsToTheList() = assertEquals(BackStack.initial, BackStack.afterSend())
+    @Test fun sendingReturnsToWhereTheMessageWasWritten() {
+        val thread = Route.Thread("t", "inbox", null)
+        assertEquals(listOf(Route.MailList, thread), BackStack.afterSend(listOf(Route.MailList, thread, Route.Compose("d"))))
+        assertEquals(BackStack.initial, BackStack.afterSend(BackStack.forCompose("d")))
+        // An Undo opened the message again over the first compose screen: both go.
+        assertEquals(listOf(Route.MailList, thread), BackStack.afterSend(listOf(Route.MailList, thread, Route.Compose("d"), Route.Compose("d2"))))
+        assertEquals(listOf(Route.MailList, Route.Contact("c")), BackStack.afterSend(listOf(Route.MailList, Route.Contact("c"), Route.Compose("d"))))
+    }
 
     @Test fun settingsIsAScreenOverTheList() =
         assertEquals(listOf(Route.MailList, Route.Settings), BackStack.push(BackStack.initial, Route.Settings))
@@ -104,8 +111,8 @@ class BackStackTest {
     @Test fun backFromAReminderGoesToTheAgenda() =
         assertEquals(BackStack.switchTo(Route.Calendar), BackStack.pop(BackStack.forReminder("e7", null)))
 
-    @Test fun sendingStillReturnsToTheMailList() =
-        assertEquals(BackStack.initial, BackStack.afterSend())
+    @Test fun sendingFromTheListStillReturnsToTheMailList() =
+        assertEquals(BackStack.initial, BackStack.afterSend(BackStack.initial + Route.Compose("d")))
 
     @Test fun aReminderOfARepeatingEventOpensThatOccurrence() =
         assertEquals(Route.Event("e7", "2026-11-19T10:00:00"), BackStack.forReminder("e7", "2026-11-19T10:00:00").last())
@@ -251,7 +258,8 @@ class BackStackTest {
         val thread = BackStack.forNotification("t", "inbox", "m")
         assertEquals(listOf(Route.Home, Route.MailList) + thread.drop(1), BackStack.withBase(thread, true))
         assertEquals(listOf(Route.Home, Route.Calendar, Route.Event("e", null)), BackStack.withBase(BackStack.forReminder("e", null), true))
-        assertEquals(listOf(Route.Home, Route.MailList), BackStack.afterSend(true))
+        assertEquals(listOf(Route.Home, Route.MailList), BackStack.afterSend(listOf(Route.Compose("d")), true))
+        assertEquals(listOf(Route.Home, Route.Calendar), BackStack.afterSend(listOf(Route.Home, Route.Calendar, Route.Compose("d")), true))
         assertEquals(listOf(Route.Home, Route.Calendar), BackStack.withBase(listOf(Route.Home, Route.Calendar), true))
         assertEquals(thread, BackStack.withBase(thread, false))
         // Over a form the stack stays as it is; otherwise Home goes underneath.
