@@ -6,7 +6,10 @@
 //! row, works on the network without any lock, and writes back conditionally (see
 //! [`Store::draft_saved`]), so an edit made meanwhile is never lost.
 
-use std::time::Instant;
+use std::{
+    collections::{HashMap, HashSet},
+    time::{Duration, Instant},
+};
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
 use serde::{Deserialize, Serialize};
@@ -773,6 +776,68 @@ pub const DIRECTORY_EVERY: std::time::Duration = std::time::Duration::from_secs(
 
 fn directory_due(last: Option<Instant>, now: Instant) -> bool {
     last.is_none_or(|at| now.saturating_duration_since(at) >= DIRECTORY_EVERY)
+}
+
+/// How long a request that creates a submission and got no answer may still be carried out by the
+/// server: until then a message whose submission the server does not show is not submitted again
+/// (nor given back by an undo). The client gives up on a request after 30 s; this is twice that.
+pub const SUBMIT_QUIET: Duration = Duration::from_secs(60);
+
+/// The submissions this process asked for whose answer did not come, by `<account>/<draft id>`.
+/// Kept in memory: after a restart every row still `submitting` counts as asked for when the store
+/// was opened, since a request of the process before may still be on its way.
+pub(super) struct OpenSubmits {
+    opened: Instant,
+    asked: HashMap<String, Instant>,
+    answered: HashSet<String>,
+}
+
+impl OpenSubmits {
+    pub(super) fn new() -> Self {
+        OpenSubmits { opened: Instant::now(), asked: HashMap::new(), answered: HashSet::new() }
+    }
+}
+
+fn submit_key(account_id: &str, id: &str) -> String {
+    format!("{account_id}/{id}")
+}
+
+impl Store {
+    /// A request that creates the submission of this draft is about to go out.
+    pub fn submit_asked(&self, account_id: &str, id: &str) {
+        let key = submit_key(account_id, id);
+        let mut open = self.submits.lock().unwrap_or_else(|e| e.into_inner());
+        open.answered.remove(&key);
+        open.asked.insert(key, Instant::now());
+    }
+
+    /// The server answered the request of [`Store::submit_asked`]: what it did is what it says.
+    pub fn submit_answered(&self, account_id: &str, id: &str) {
+        let key = submit_key(account_id, id);
+        let mut open = self.submits.lock().unwrap_or_else(|e| e.into_inner());
+        open.asked.remove(&key);
+        open.answered.insert(key);
+    }
+
+    /// Whether a request that creates this draft's submission may still be carried out by the
+    /// server: asked without an answer less than [`SUBMIT_QUIET`] ago (or before this process).
+    pub fn submit_may_be_on_its_way(&self, account_id: &str, id: &str) -> bool {
+        let key = submit_key(account_id, id);
+        let open = self.submits.lock().unwrap_or_else(|e| e.into_inner());
+        if open.answered.contains(&key) {
+            return false;
+        }
+        open.asked.get(&key).copied().unwrap_or(open.opened).elapsed() < SUBMIT_QUIET
+    }
+
+    /// For tests: as if [`SUBMIT_QUIET`] had passed since every request asked so far.
+    #[doc(hidden)]
+    pub fn submit_quiet_passed(&self) {
+        let Some(long_ago) = Instant::now().checked_sub(SUBMIT_QUIET) else { return };
+        let mut open = self.submits.lock().unwrap_or_else(|e| e.into_inner());
+        open.opened = open.opened.min(long_ago);
+        open.asked.values_mut().for_each(|at| *at = (*at).min(long_ago));
+    }
 }
 
 fn unix_now() -> i64 {

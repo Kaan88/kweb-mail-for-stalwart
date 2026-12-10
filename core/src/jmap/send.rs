@@ -53,6 +53,15 @@ pub struct HeaderIds {
     pub references: Vec<String>,
 }
 
+/// A submission that failed (see [`Connection::submit_told`]).
+#[derive(Debug)]
+pub struct SubmitFailure {
+    pub error: Error,
+    /// The server answered the request that creates the submission: what it did is known (and
+    /// asking it tells). False when the request may still be carried out.
+    pub answered: bool,
+}
+
 /// A message the server took to send.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Submitted {
@@ -291,36 +300,53 @@ impl Connection {
         held: Option<&Held>,
         protect: &[String],
     ) -> Result<Submitted> {
+        self.submit_told(identity_id, email_id, drafts_id, sent_id, held, protect).await.map_err(|f| f.error)
+    }
+
+    /// [`Connection::submit_with`], saying of a failure whether the server answered the request
+    /// that creates the submission. Without an answer (no connection, a timeout, a gateway's 5xx,
+    /// or a caller that gave up) the request may still be carried out later: see
+    /// `compose::flush::send_one`.
+    pub async fn submit_told(
+        &self,
+        identity_id: &str,
+        email_id: &str,
+        drafts_id: &str,
+        sent_id: Option<&str>,
+        held: Option<&Held>,
+        protect: &[String],
+    ) -> std::result::Result<Submitted, SubmitFailure> {
+        let answered = |error| SubmitFailure { error, answered: true };
         let mut args =
             submission_args(&self.account_for(SUBMISSION_CAPABILITY), identity_id, email_id, drafts_id, sent_id);
         if let Some(held) = held {
             args["create"][CREATE_ID]["envelope"] = held.envelope();
         }
         let capabilities = [MAIL_CAPABILITY, SUBMISSION_CAPABILITY];
-        let mut responses = self.call(&capabilities, &[("EmailSubmission/set", args.clone())]).await?;
-        if not_created_kind(response(&responses, "EmailSubmission/set")?) == Some("overQuota") {
+        let mut responses = self.call_told(&capabilities, &[("EmailSubmission/set", args.clone())]).await?;
+        if not_created_kind(response(&responses, "EmailSubmission/set").map_err(answered)?) == Some("overQuota") {
             let freed = self.prune_submissions(protect).await.unwrap_or(0);
             if freed == 0 {
-                return Err(Error::invalid(
+                return Err(answered(Error::invalid(
                     "the server keeps a record of every message sent and its limit is reached; none could be cleared. Ask the administrator to raise the limit (maxSubmissions) or to clear old records",
-                ));
+                )));
             }
-            responses = self.call(&capabilities, &[("EmailSubmission/set", args)]).await?;
+            responses = self.call_told(&capabilities, &[("EmailSubmission/set", args)]).await?;
         }
-        let set = response(&responses, "EmailSubmission/set")?;
+        let set = response(&responses, "EmailSubmission/set").map_err(answered)?;
         let submission = match created_id(set) {
             Ok(id) => id,
             // The server answered, and the answer is no: the message was not sent. Whatever
             // the reason is called, the user has to see it and get the draft back; only a
             // rate limit is worth waiting out. A full list of records is not cured by waiting.
             Err(e) => {
-                return Err(match (not_created_kind(set), e) {
+                return Err(answered(match (not_created_kind(set), e) {
                     (Some("overQuota"), _) => Error::invalid(
                         "the server keeps a record of every message sent and its limit is still reached: ask the administrator to raise it (maxSubmissions)",
                     ),
                     (Some(kind), Error::Temporary { msg }) if kind != "rateLimit" => Error::invalid(msg),
                     (_, e) => e,
-                })
+                }))
             }
         };
         // What the server did with the recipients, asked in a request of its own. When that
@@ -329,17 +355,17 @@ impl Connection {
         let delivery = match self.delivery_of(&submission).await {
             Ok(delivery) => delivery,
             Err(Error::Invalid { .. }) => {
-                return Err(Error::temporary(
+                return Err(answered(Error::temporary(
                     "the server took the message but did not say what it did with the recipients",
-                ))
+                )))
             }
-            Err(e) => return Err(e),
+            Err(e) => return Err(answered(e)),
         };
         if delivery.none_accepted() {
             // Nothing was queued, yet the message was moved to Sent: put it back, drop the record.
             let _ = self.restore_draft(email_id, drafts_id).await;
             let _ = self.destroy_submissions(&[submission]).await;
-            return Err(Error::invalid(delivery.reason()));
+            return Err(answered(Error::invalid(delivery.reason())));
         }
         // The move to Sent rides on the submission and can fail on its own. The message is
         // sent either way; a copy left marked as a draft is put right, as far as that goes.
@@ -348,6 +374,24 @@ impl Connection {
             let _ = self.unmark_draft(email_id).await;
         }
         Ok(Submitted { id: submission, refused: delivery.refused })
+    }
+
+    /// [`Connection::call`] for a request whose answer decides whether something happened on the
+    /// server: a failure says whether the server answered it. A method's error and a 401 are answers
+    /// (nothing was done); no connection, a timeout, a 5xx or an answer that is not JMAP are not.
+    async fn call_told(
+        &self,
+        capabilities: &[&str],
+        calls: &[(&str, Value)],
+    ) -> std::result::Result<Vec<(String, Value)>, SubmitFailure> {
+        let what = calls.first().map_or("request", |(name, _)| name);
+        match self.call_keeping_errors(capabilities, calls).await {
+            Ok(responses) => match responses.iter().find(|(name, _)| name == "error") {
+                Some((_, args)) => Err(SubmitFailure { error: method_error(what, args), answered: true }),
+                None => Ok(responses),
+            },
+            Err(e) => Err(SubmitFailure { answered: super::is_unauthorized(&e), error: e }),
+        }
     }
 
     /// Takes the draft mark off a message that was sent.

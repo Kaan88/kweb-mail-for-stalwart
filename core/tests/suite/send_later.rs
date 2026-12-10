@@ -449,6 +449,13 @@ fn a_call_that_died_between_the_steps_leaves_a_draft_or_a_held_message_never_bot
     let copy = row.draft.server_id.clone().unwrap();
     store.draft_saved(&account, &second.id, &copy, row.rev).unwrap();
     assert!(store.draft_begin_schedule(&account, &second.id, row.rev, &copy).unwrap());
+    // The request may still be on its way to the server: the row waits, kept, and nothing is sent.
+    rig.sync();
+    assert!(rig.core.drafts().unwrap().is_empty(), "not given back while the server may still take it");
+    assert!(store.draft_get(&account, &second.id).unwrap().is_some(), "never neither");
+    assert!(rig.server.held().is_empty() && rig.server.submissions().is_empty());
+    // Once that can no longer be: the server holds nothing, so it is a draft again.
+    rig.core.submit_quiet_passed();
     rig.sync();
     assert_eq!(rig.core.drafts().unwrap().len(), 1, "the server holds nothing: a draft again");
     assert!(rig.server.held().is_empty() && rig.server.submissions().is_empty());
@@ -673,6 +680,37 @@ fn a_hand_over_that_fails_late_holds_the_message_here_for_the_whole_window() {
     rig.sync();
     assert_eq!(rig.server.submissions().len(), 1, "never twice");
     assert!(rig.core.pending_sends().unwrap().is_empty());
+}
+
+#[test]
+fn a_submission_the_server_carries_out_after_the_hand_over_gave_up_is_made_once() {
+    let rig = Rig::synced();
+    let draft = rig.note("Late at the server");
+    // The request that hands it over reaches the server, but the answer is a gateway's 504 and the
+    // server carries it out a moment later: the call cannot know whether it will.
+    rig.server.carry_out_next_submission_late(Duration::from_millis(1500));
+    let pending = rig.core.send(draft.clone(), 3600).unwrap();
+    assert!(rig.server.held().is_empty(), "not carried out yet");
+    assert_eq!(rig.core.pending_sends().unwrap(), vec![pending]);
+    // A pass now finds no submission and the copy still a draft, and submits nothing.
+    rig.sync();
+    assert!(rig.server.held().is_empty() && rig.server.submissions().is_empty(), "not submitted a second time");
+    // Nor does an undo give the draft back while the server may still take it.
+    assert!(matches!(rig.core.undo_send(draft.id.clone()), Err(Error::Temporary { .. })));
+    assert!(rig.core.drafts().unwrap().is_empty());
+
+    // The server carries out the first request: one held message, and passes find it.
+    std::thread::sleep(Duration::from_millis(1800));
+    assert_eq!(rig.server.held().len(), 1);
+    rig.sync();
+    rig.sync();
+    assert_eq!(rig.server.held().len(), 1, "exactly one submission");
+    assert_eq!(rig.server.all_submission_records().len(), 1);
+    // And the undo takes that one back.
+    let back = rig.core.undo_send(draft.id).unwrap();
+    assert_eq!(back.subject, "Late at the server");
+    assert!(rig.server.held().is_empty() && rig.server.submissions().is_empty());
+    assert_eq!(rig.server.cancelled().len(), 1);
 }
 
 #[test]

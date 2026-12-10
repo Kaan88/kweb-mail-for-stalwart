@@ -875,6 +875,13 @@ impl Core {
 }
 
 impl Core {
+    /// For tests: as if the time had passed in which a submission request without an answer may
+    /// still be carried out by the server (`Store::submit_quiet_passed`).
+    #[doc(hidden)]
+    pub fn submit_quiet_passed(&self) {
+        self.store.submit_quiet_passed();
+    }
+
     /// [`Core::send`], with the passphrase typed for it (see `crypto_send`).
     fn send_with(&self, draft: Draft, delay_secs: u32, typed: &crypto_send::Typed) -> Result<PendingSend> {
         let account_id = self.account_id()?;

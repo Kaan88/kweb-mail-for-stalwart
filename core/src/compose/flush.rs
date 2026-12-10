@@ -9,9 +9,12 @@
 //!   is read, the server is asked, and the row is written back conditionally, so an edit made
 //!   meanwhile is not lost.
 //! - A message is sent from a server copy that is current, and the send is recorded before it is
-//!   made (`submitting`). A send whose answer was lost is settled by asking the server whether
-//!   the copy is still a draft, so it is never sent twice. Once the server has accepted a
-//!   message its row is gone, whatever fails after.
+//!   made (`submitting`). A send whose answer was lost is settled by asking the server for the
+//!   copy's submissions, then whether the copy is still a draft, so it is never sent twice. A
+//!   request that got no answer may still be carried out by the server after that question
+//!   (a gateway timed out, the user's call gave up): until [`crate::store::SUBMIT_QUIET`] has
+//!   passed such a message is not submitted again, only asked about. Once the server has
+//!   accepted a message its row is gone, whatever fails after.
 //! - A message the server holds back (a send with an undo window, or a scheduled one) is
 //!   proved the same way: by a submission that was not cancelled. Until it is due its row
 //!   stays (`held`), so the user can take it back; a message being scheduled that the server
@@ -415,6 +418,9 @@ pub(super) async fn send_one(
             }
             Settled::Held => return store.draft_held(account_id, &row.draft.id),
             Settled::Cancelled => return put_back(conn, store, account_id, &row, drafts_id, changed).await,
+            // The server shows no submission, but a request that got no answer may still make one:
+            // nothing is submitted again until that is ruled out, the next pass asks again.
+            Settled::NotSent if store.submit_may_be_on_its_way(account_id, &row.draft.id) => return Ok(()),
             Settled::NotSent => {}
             Settled::Lost => {
                 store.draft_copy_lost(account_id, &row.draft.id)?;
@@ -470,7 +476,14 @@ pub(super) async fn send_one(
         None => None,
     };
     let protect = super::later::protected_copies(store, account_id)?;
-    match conn.submit_with(&row.draft.identity_id, copy, drafts_id, sent, held.as_ref(), &protect).await {
+    // Until the server answers, the request may be carried out later than any question about it
+    // (and a caller that gives up never gets here): see `submit_may_be_on_its_way`.
+    store.submit_asked(account_id, &row.draft.id);
+    let submitted = conn.submit_told(&row.draft.identity_id, copy, drafts_id, sent, held.as_ref(), &protect).await;
+    if submitted.as_ref().err().is_none_or(|f| f.answered) {
+        store.submit_answered(account_id, &row.draft.id);
+    }
+    match submitted.map_err(|f| f.error) {
         // Held by the server: the row stays until its time, for the undo.
         Ok(submitted) if hold.is_some() => {
             note_refused(store, account_id, copy, &submitted.refused);
@@ -512,6 +525,8 @@ async fn settle_scheduled(
             refused_back(conn, store, account_id, row, drafts_id, &records, changed).await.map(drop)
         }
         Settled::Cancelled => put_back(conn, store, account_id, row, drafts_id, changed).await,
+        // As for a send: not given back while a request without an answer may still make it.
+        Settled::NotSent if store.submit_may_be_on_its_way(account_id, &row.draft.id) => Ok(()),
         Settled::NotSent => {
             store.draft_revert(account_id, &row.draft.id)?;
             *changed = true;
