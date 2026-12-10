@@ -34,6 +34,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
@@ -107,6 +108,8 @@ fun AddressSheet(
 ) {
     val nav = LocalAddressNav.current
     val session = LocalAccountSession.current
+    // The account shown when a hide finishes, not the one this sheet was composed with.
+    val current by rememberUpdatedState(session)
     val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
     val openedFor = remember { session.record.id }
@@ -125,7 +128,7 @@ fun AddressSheet(
         scope.launch { state.hide() }.invokeOnCompletion { cause ->
             onDismiss()
             // A hide that was cancelled (Back during the animation) runs nothing, and nothing runs for another account.
-            if (cause == null && AddressRules.sameAccount(openedFor, session.record.id)) then()
+            if (cause == null && AddressRules.sameAccount(openedFor, current.record.id)) then()
         }
     }
     val copy = rememberCopier(sensitive = false, onCopied = {})
