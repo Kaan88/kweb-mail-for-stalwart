@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use super::Store;
 use crate::{
-    model::{Address, Attachment, Draft, DraftQuote, Identity, PendingSend},
+    model::{Address, Attachment, Draft, DraftQuote, Identity, PendingSend, UndoReport},
     Error, Result,
 };
 
@@ -90,10 +90,13 @@ pub struct DraftRow {
     /// The finished, signed or encrypted message was made when the user sent it and is stored with the row
     /// (`Store::draft_raw` reads it). Such a row is only ever sent from those bytes: see `compose::flush`.
     pub protected: bool,
+    /// The user asked to take it back while it was not known whether the server had it: see
+    /// [`Store::draft_want_back`].
+    pub take_back: bool,
 }
 
 const COLUMNS: &str =
-    "draft, server_id, send_error, state, send_at, dirty, discarded, rev, threading, raw IS NOT NULL, quote, formats";
+    "draft, server_id, send_error, state, send_at, dirty, discarded, rev, threading, raw IS NOT NULL, quote, formats, take_back";
 
 fn json_error(e: serde_json::Error) -> Error {
     Error::store(e.to_string())
@@ -130,6 +133,7 @@ fn from_row(r: &Row) -> rusqlite::Result<Option<DraftRow>> {
         rev: r.get(7)?,
         threading: threading.and_then(|t| serde_json::from_str(&t).ok()),
         protected: r.get(9)?,
+        take_back: r.get(12)?,
     }))
 }
 
@@ -184,7 +188,7 @@ fn write_user_draft(c: &Connection, account_id: &str, draft: &Draft, now: i64, w
         "INSERT INTO drafts (account_id, id, draft, send_error, updated_at, state, send_at, dirty, rev, formats)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, 1, ?8)
          ON CONFLICT(account_id, id) DO UPDATE SET draft = ?3, send_error = ?4, updated_at = ?5, state = ?6,
-             send_at = ?7, dirty = 1, rev = rev + 1, raw = NULL, formats = ?8",
+             send_at = ?7, dirty = 1, rev = rev + 1, raw = NULL, formats = ?8, take_back = 0",
         params![account_id, draft.id, json, error, now, w.state.column(), w.send_at, formats],
     )?;
     Ok(())
@@ -365,13 +369,25 @@ impl Store {
             let rows = load_all(c, account_id, "state != 'draft' AND discarded = 0", "send_at, id")?;
             // A message being scheduled is not waiting yet, and one the server held back whose
             // time has come is on its way, not waiting.
+            // One the user asked to take back waits until it is.
             let waiting = |row: &&DraftRow| match row.state {
                 DraftState::Scheduling | DraftState::ScheduleSubmitting => false,
-                DraftState::Held => row.send_at.is_some_and(|at| at > now),
+                DraftState::Held => row.take_back || row.send_at.is_some_and(|at| at > now),
                 _ => true,
             };
-            Ok(rows.iter().filter(waiting).map(pending).collect())
+            Ok(rows.iter().filter(waiting).map(|row| self.pending_now(account_id, row, now)).collect())
         })
+    }
+
+    /// [`pending`], with the time until which it is not known whether the server has it.
+    fn pending_now(&self, account_id: &str, row: &DraftRow, now: i64) -> PendingSend {
+        let mut out = pending(row);
+        if row.state == DraftState::Submitting {
+            if let Some(left) = self.submit_quiet_left(account_id, &row.draft.id) {
+                out.unsure_until = now + left.as_secs() as i64 + 1;
+            }
+        }
+        out
     }
 
     /// Throws a draft away: it is gone from every list at once and the pass removes its server
@@ -479,7 +495,7 @@ impl Store {
         self.read(|c| {
             let due = format!(
                 "discarded = 0 AND (state IN ('submitting', 'scheduling', 'schedule_submitting')
-                 OR (state IN ('sending', 'held') AND send_at <= {now}))"
+                 OR (state IN ('sending', 'held') AND send_at <= {now}) OR (state = 'held' AND take_back = 1))"
             );
             load_all(c, account_id, &due, "send_at, id")
         })
@@ -654,7 +670,7 @@ impl Store {
     pub fn draft_revert(&self, account_id: &str, id: &str) -> Result<()> {
         self.write(|c| {
             c.execute(
-                "UPDATE drafts SET state = 'draft', send_at = NULL, raw = NULL
+                "UPDATE drafts SET state = 'draft', send_at = NULL, raw = NULL, take_back = 0
                  WHERE account_id = ?1 AND id = ?2 AND state IN ('scheduling', 'schedule_submitting')",
                 [account_id, id],
             )?;
@@ -671,7 +687,7 @@ impl Store {
                 // A protected message's copy on the server is the finished one, not a draft the user can
                 // edit: it is always made again from the text (and removed, if it must not be kept).
                 "UPDATE drafts SET state = 'draft', send_at = NULL, dirty = CASE WHEN raw IS NOT NULL THEN 1 ELSE ?3 END,
-                     raw = NULL
+                     raw = NULL, take_back = 0
                  WHERE account_id = ?1 AND id = ?2 AND state IN ('held', 'submitting') AND discarded = 0",
                 params![account_id, id, dirty],
             )?;
@@ -682,11 +698,48 @@ impl Store {
         })
     }
 
+    /// The user asked to take back a message whose fate is not known yet (its hand-over got no
+    /// answer, or the server could not be asked): the passes take it back once it is, and say how
+    /// it went ([`Store::undo_report`]). False when the row is not such a message.
+    pub fn draft_want_back(&self, account_id: &str, id: &str) -> Result<bool> {
+        self.write(|c| {
+            let changed = c.execute(
+                "UPDATE drafts SET take_back = 1
+                 WHERE account_id = ?1 AND id = ?2 AND state IN ('submitting', 'held') AND discarded = 0",
+                [account_id, id],
+            )?;
+            Ok(changed > 0)
+        })
+    }
+
+    /// Keeps how a take-back the user asked for ended (see [`Store::draft_want_back`]), for the app
+    /// to say: `taken_back` when the message is a draft again, else it had gone out.
+    pub fn undo_report(&self, account_id: &str, draft_id: &str, subject: &str, taken_back: bool) -> Result<()> {
+        let value = serde_json::json!({ "subject": subject, "taken_back": taken_back }).to_string();
+        self.kv_set(account_id, &format!("{UNDO_REPORT}{draft_id}"), &value)
+    }
+
+    /// The reports of [`Store::undo_report`] not yet taken, which are forgotten now.
+    pub fn undo_reports_take(&self, account_id: &str) -> Result<Vec<UndoReport>> {
+        let mut out = Vec::new();
+        for key in self.kv_keys_with_prefix(account_id, UNDO_REPORT)? {
+            let value = self.kv_get(account_id, &key)?.unwrap_or_default();
+            self.kv_delete(account_id, &key)?;
+            let v: serde_json::Value = serde_json::from_str(&value).unwrap_or_default();
+            out.push(UndoReport {
+                draft_id: key[UNDO_REPORT.len()..].to_string(),
+                subject: v["subject"].as_str().unwrap_or_default().to_string(),
+                taken_back: v["taken_back"].as_bool().unwrap_or(false),
+            });
+        }
+        Ok(out)
+    }
+
     /// The server refused the message for good: it is a draft again, with the reason.
     pub fn draft_refused(&self, account_id: &str, id: &str, error: &str) -> Result<()> {
         self.write(|c| {
             c.execute(
-                "UPDATE drafts SET state = 'draft', send_at = NULL, send_error = ?3, dirty = 1, raw = NULL
+                "UPDATE drafts SET state = 'draft', send_at = NULL, send_error = ?3, dirty = 1, raw = NULL, take_back = 0
                  WHERE account_id = ?1 AND id = ?2",
                 [account_id, id, error],
             )?;
@@ -783,6 +836,9 @@ fn directory_due(last: Option<Instant>, now: Instant) -> bool {
 /// (nor given back by an undo). The client gives up on a request after 30 s; this is twice that.
 pub const SUBMIT_QUIET: Duration = Duration::from_secs(60);
 
+/// The key prefix (in the account's key/value table) of the reports of [`Store::undo_report`].
+const UNDO_REPORT: &str = "undo_report:";
+
 /// The submissions this process asked for whose answer did not come, by `<account>/<draft id>`.
 /// Kept in memory: after a restart every row still `submitting` counts as asked for when the store
 /// was opened, since a request of the process before may still be on its way.
@@ -790,11 +846,22 @@ pub(super) struct OpenSubmits {
     opened: Instant,
     asked: HashMap<String, Instant>,
     answered: HashSet<String>,
+    /// The soonest a pass that waited for one of them can go on (see [`Store::submit_deferring`]).
+    deferred: Option<Instant>,
 }
 
 impl OpenSubmits {
     pub(super) fn new() -> Self {
-        OpenSubmits { opened: Instant::now(), asked: HashMap::new(), answered: HashSet::new() }
+        OpenSubmits { opened: Instant::now(), asked: HashMap::new(), answered: HashSet::new(), deferred: None }
+    }
+
+    /// How much is left of the quiet time of `key`; `None` when none is.
+    fn quiet_left(&self, key: &str) -> Option<Duration> {
+        if self.answered.contains(key) {
+            return None;
+        }
+        let since = self.asked.get(key).copied().unwrap_or(self.opened);
+        SUBMIT_QUIET.checked_sub(since.elapsed()).filter(|left| !left.is_zero())
     }
 }
 
@@ -822,16 +889,37 @@ impl Store {
     /// Whether a request that creates this draft's submission may still be carried out by the
     /// server: asked without an answer less than [`SUBMIT_QUIET`] ago (or before this process).
     pub fn submit_may_be_on_its_way(&self, account_id: &str, id: &str) -> bool {
-        let key = submit_key(account_id, id);
-        let open = self.submits.lock().unwrap_or_else(|e| e.into_inner());
-        if open.answered.contains(&key) {
-            return false;
+        self.submit_quiet_left(account_id, id).is_some()
+    }
+
+    /// How long a request that creates this draft's submission may still be carried out by the
+    /// server (see [`Store::submit_may_be_on_its_way`]); `None` when it cannot be any more.
+    pub fn submit_quiet_left(&self, account_id: &str, id: &str) -> Option<Duration> {
+        self.submits.lock().unwrap_or_else(|e| e.into_inner()).quiet_left(&submit_key(account_id, id))
+    }
+
+    /// A pass waits for this draft's quiet time: the soonest it can go on is remembered, so that the
+    /// live connection runs a pass then ([`Store::submit_deferred_until`]).
+    pub fn submit_deferring(&self, account_id: &str, id: &str) {
+        let mut open = self.submits.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(left) = open.quiet_left(&submit_key(account_id, id)) {
+            let at = Instant::now() + left + Duration::from_secs(1);
+            open.deferred = Some(open.deferred.map_or(at, |d| d.min(at)));
         }
-        open.asked.get(&key).copied().unwrap_or(open.opened).elapsed() < SUBMIT_QUIET
+    }
+
+    /// The pass that is starting looks again at whatever it waited for.
+    pub fn submit_deferred_clear(&self) {
+        self.submits.lock().unwrap_or_else(|e| e.into_inner()).deferred = None;
+    }
+
+    /// When a pass that waited for a quiet time can go on; `None` when none waits.
+    pub fn submit_deferred_until(&self) -> Option<Instant> {
+        self.submits.lock().unwrap_or_else(|e| e.into_inner()).deferred
     }
 
     /// For tests: as if [`SUBMIT_QUIET`] had passed since every request asked so far.
-    #[doc(hidden)]
+    #[cfg(any(test, feature = "test-hooks"))]
     pub fn submit_quiet_passed(&self) {
         let Some(long_ago) = Instant::now().checked_sub(SUBMIT_QUIET) else { return };
         let mut open = self.submits.lock().unwrap_or_else(|e| e.into_inner());
@@ -849,6 +937,8 @@ fn pending(row: &DraftRow) -> PendingSend {
         draft_id: row.draft.id.clone(),
         subject: row.draft.subject.clone(),
         send_at: row.send_at.unwrap_or(0),
+        unsure_until: 0,
+        taking_back: row.take_back,
     }
 }
 

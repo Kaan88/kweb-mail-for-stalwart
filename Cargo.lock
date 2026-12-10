@@ -2096,6 +2096,7 @@ dependencies = [
  "html5ever",
  "jmap-client",
  "jni",
+ "kweb-core",
  "mail-parser",
  "p12-keystore",
  "p256",

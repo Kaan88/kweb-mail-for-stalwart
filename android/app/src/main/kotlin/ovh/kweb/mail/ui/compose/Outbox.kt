@@ -51,17 +51,47 @@ object SendRules {
         return if (left <= 0) 0 else ((left + 999) / 1000).toInt()
     }
 
-    /** The messages of [pending] whose Undo is still on offer at [nowMillis], in the order they leave. */
+    /** A bar that stays until the core lets go of its message: one being taken back. */
+    const val UNTIL_THE_CORE_SAYS = Long.MAX_VALUE
+
+    /**
+     * How long [pending]'s bar stays: its Undo time, or longer while it is not known whether the server has the message (its
+     * hand-over got no answer, so Undo must stay on offer whatever the send time says), or [UNTIL_THE_CORE_SAYS] for one being
+     * taken back. Zero when it has none.
+     */
+    fun barMillis(pending: PendingSend, nowMillis: Long, holdSeconds: Int): Long {
+        if (pending.takingBack) return UNTIL_THE_CORE_SAYS
+        val unsure = (pending.unsureUntil * 1000 - nowMillis).coerceAtLeast(0)
+        return maxOf(remainingMillis(pending.sendAt, nowMillis, holdSeconds), unsure)
+    }
+
+    /** What a bar says. */
+    sealed interface Bar {
+        /** "Sending in n seconds…" with Undo. */
+        data class Count(val seconds: Int) : Bar
+        /** "Sending…" with Undo: not known yet whether the server has it, and Undo still works. */
+        data object Unsure : Bar
+        /** "Taking it back…" without Undo: the core does it as soon as it can and says how it went. */
+        data object TakingBack : Bar
+    }
+
+    fun bar(pending: PendingSend, nowMillis: Long, holdSeconds: Int): Bar {
+        if (pending.takingBack) return Bar.TakingBack
+        val seconds = secondsLeft(pending.sendAt, nowMillis, holdSeconds)
+        return if (seconds > 0) Bar.Count(seconds) else Bar.Unsure
+    }
+
+    /** The messages of [pending] whose Undo is still on offer at [nowMillis] (or that are being taken back), in the order they leave. */
     fun inWindow(pending: List<PendingSend>, nowMillis: Long, holdSeconds: Int): List<PendingSend> =
-        pending.filter { remainingMillis(it.sendAt, nowMillis, holdSeconds) > 0 }.sortedBy { it.sendAt }
+        pending.filter { barMillis(it, nowMillis, holdSeconds) > 0 }.sortedBy { it.sendAt }
 
     /** What the list's quiet bar counts: the messages waiting to go out whose Undo has run out (the others have a bar of their own). */
     fun waitingAfterWindow(pending: List<PendingSend>, nowMillis: Long, holdSeconds: Int): Int =
-        pending.count { remainingMillis(it.sendAt, nowMillis, holdSeconds) <= 0 }
+        pending.count { barMillis(it, nowMillis, holdSeconds) <= 0 }
 
     /** How long until the first Undo of [pending] runs out (when the quiet count changes); null when none is on offer. */
     fun nextWindowEnd(pending: List<PendingSend>, nowMillis: Long, holdSeconds: Int): Long? =
-        pending.map { remainingMillis(it.sendAt, nowMillis, holdSeconds) }.filter { it > 0 }.minOrNull()
+        pending.map { barMillis(it, nowMillis, holdSeconds) }.filter { it in 1 until UNTIL_THE_CORE_SAYS }.minOrNull()
 
     /** [held] with [pending] in it once (a second announcement of the same draft replaces the first), in the order they leave. */
     fun withHeld(held: List<PendingSend>, pending: PendingSend): List<PendingSend> =

@@ -95,16 +95,21 @@ class SendingViewModel(app: Application, private val session: AccountSession) : 
         }
     }
 
-    /** [pending] goes out at its time unless taken back: its bar is shown until then. */
+    /**
+     * [pending] goes out at its time unless taken back: its bar is shown until then (or while it is not known whether the server has
+     * it, or until a take-back the core does later is done), and the core is asked again when the bar's time is over.
+     */
     private fun hold(pending: PendingSend) {
         if (pending.draftId in undoing) return
-        val left = SendRules.remainingMillis(pending.sendAt, System.currentTimeMillis(), holdSeconds)
+        val left = SendRules.barMillis(pending, System.currentTimeMillis(), holdSeconds)
         if (left <= 0) return
         heldFlow.update { SendRules.withHeld(it, pending) }
         ends.remove(pending.draftId)?.cancel()
+        if (left == SendRules.UNTIL_THE_CORE_SAYS) return
         ends[pending.draftId] = viewModelScope.launch {
             delay(left)
             drop(pending.draftId)
+            readCore()
         }
     }
 
@@ -132,7 +137,17 @@ class SendingViewModel(app: Application, private val session: AccountSession) : 
         } ?: return
         val ids = pending.map { it.draftId }.toSet()
         heldFlow.value.filter { it.draftId !in ids }.forEach { drop(it.draftId) }
-        SendRules.inWindow(pending, System.currentTimeMillis(), holdSeconds).forEach { if (heldFlow.value.none { h -> h.draftId == it.draftId }) hold(it) }
+        // Shown again with what the core says now (known since, or being taken back).
+        SendRules.inWindow(pending, System.currentTimeMillis(), holdSeconds).forEach { if (heldFlow.value.firstOrNull { h -> h.draftId == it.draftId } != it) hold(it) }
+        tellUndoReports()
+    }
+
+    /** How the take-backs that had to wait ended, each said once. */
+    private suspend fun tellUndoReports() {
+        val reports = withContext(Dispatchers.IO) { runCatching { session.core.undoReports() }.getOrDefault(emptyList()) }
+        reports.forEach {
+            eventChannel.send(SendingEvent.Message(if (it.takenBack) R.string.send_undo_late_done else R.string.send_undo_too_late))
+        }
     }
 
     /** Undo on a bar: the core hands the message back as a draft and the app opens it. Once per message. */
@@ -149,7 +164,11 @@ class SendingViewModel(app: Application, private val session: AccountSession) : 
                 eventChannel.send(SendingEvent.Message(R.string.send_undo_too_late))
             } catch (e: Exception) {
                 Log.w(Background.TAG, "undoing a send failed: ${e.javaClass.simpleName}")
-                eventChannel.send(SendingEvent.Message(R.string.send_undo_failed))
+                undoing.remove(draftId)
+                // Not known yet whether the server has it: the core keeps the wish and takes it back as soon as it can.
+                readCore()
+                val waiting = heldFlow.value.any { it.draftId == draftId && it.takingBack }
+                eventChannel.send(SendingEvent.Message(if (waiting) R.string.send_undo_pending else R.string.send_undo_failed))
             } finally {
                 undoing.remove(draftId)
             }
@@ -181,7 +200,7 @@ fun SendingBars(modifier: Modifier = Modifier) {
         held.forEach { pending ->
             SendingBar(
                 pending = pending,
-                seconds = SendRules.secondsLeft(pending.sendAt, now, holdSeconds),
+                bar = SendRules.bar(pending, now, holdSeconds),
                 named = held.size > 1,
                 onUndo = { vm.undo(pending.draftId) },
             )
@@ -190,7 +209,7 @@ fun SendingBars(modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun SendingBar(pending: PendingSend, seconds: Int, named: Boolean, onUndo: () -> Unit) {
+private fun SendingBar(pending: PendingSend, bar: SendRules.Bar, named: Boolean, onUndo: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val resources = LocalResources.current
     val sending = stringResource(R.string.send_sending)
@@ -216,7 +235,11 @@ private fun SendingBar(pending: PendingSend, seconds: Int, named: Boolean, onUnd
                 },
         ) {
             Text(
-                resources.getQuantityString(R.plurals.send_sending_in, seconds, seconds),
+                when (bar) {
+                    is SendRules.Bar.Count -> resources.getQuantityString(R.plurals.send_sending_in, bar.seconds, bar.seconds)
+                    SendRules.Bar.Unsure -> sending
+                    SendRules.Bar.TakingBack -> stringResource(R.string.send_taking_back)
+                },
                 color = colors.inverseOnSurface,
                 style = MaterialTheme.typography.labelLarge,
             )
@@ -230,9 +253,12 @@ private fun SendingBar(pending: PendingSend, seconds: Int, named: Boolean, onUnd
                 )
             }
         }
-        val undoLabel = if (named) stringResource(R.string.send_undo_named, subject) else stringResource(R.string.action_undo)
-        TextButton(onClick = onUndo, modifier = Modifier.semantics { contentDescription = undoLabel }) {
-            Text(stringResource(R.string.action_undo), color = colors.inversePrimary)
+        // One being taken back has no Undo: it was tapped, and the core does it as soon as it can.
+        if (bar != SendRules.Bar.TakingBack) {
+            val undoLabel = if (named) stringResource(R.string.send_undo_named, subject) else stringResource(R.string.action_undo)
+            TextButton(onClick = onUndo, modifier = Modifier.semantics { contentDescription = undoLabel }) {
+                Text(stringResource(R.string.action_undo), color = colors.inversePrimary)
+            }
         }
     }
 }

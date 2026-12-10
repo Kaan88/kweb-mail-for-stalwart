@@ -1100,7 +1100,16 @@ fn a_server_copy_counts_as_saved_only_if_the_draft_was_not_edited_meanwhile() {
 fn sending_holds_the_message_back_and_a_second_send_changes_nothing() {
     let st = s();
     let first = send_new(&st, &draft("d1"), 100, 90).unwrap();
-    assert_eq!(first, PendingSend { draft_id: "d1".into(), subject: "subject d1".into(), send_at: 100 });
+    assert_eq!(
+        first,
+        PendingSend {
+            draft_id: "d1".into(),
+            subject: "subject d1".into(),
+            send_at: 100,
+            unsure_until: 0,
+            taking_back: false
+        }
+    );
     assert!(st.drafts_list(A).unwrap().is_empty());
     assert_eq!(st.pending_sends(A).unwrap(), vec![first.clone()]);
     assert_eq!(send_new(&st, &draft("d1"), 500, 95).unwrap(), first, "a second tap does not move the time");
@@ -1637,8 +1646,8 @@ fn migration_fifteen_keeps_a_draft_made_before_the_html_quote() {
 
     assert_eq!(
         schema::migrate(&mut conn, schema::MIGRATIONS).unwrap(),
-        4,
-        "the quote, the formatting, the encrypted flag and the handled time"
+        5,
+        "the quote, the formatting, the encrypted flag, the handled time and the take-back wish"
     );
     let st = Store::init(conn).unwrap();
     let row = st.draft_get(A, "d1").unwrap().expect("the draft is still there");
@@ -1674,8 +1683,8 @@ fn migration_sixteen_keeps_a_draft_made_before_formatting() {
 
     assert_eq!(
         schema::migrate(&mut conn, schema::MIGRATIONS).unwrap(),
-        3,
-        "the formatting, the encrypted flag and the handled time"
+        4,
+        "the formatting, the encrypted flag, the handled time and the take-back wish"
     );
     let st = Store::init(conn).unwrap();
     let row = st.draft_get(A, "d1").unwrap().expect("the draft is still there");

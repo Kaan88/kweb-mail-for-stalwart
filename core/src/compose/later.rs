@@ -100,21 +100,36 @@ pub async fn take_back(conn: &Connection, store: &Store, account_id: &str, draft
         Standing::Cancelled => {}
         // The server has no submission. A send that never got there left the copy a draft: it
         // is the user's again. A held message without one has been dealt with elsewhere.
-        Standing::None if row.state == DraftState::Submitting => {
-            return match conn.copy_state(&copy).await? {
-                // A request that got no answer may still make the submission: giving the draft back
-                // now could let it leave after the undo. The user tries again in a moment.
-                CopyState::Draft if store.submit_may_be_on_its_way(account_id, draft_id) => {
-                    Err(Error::temporary("the server has not yet said whether it has the message"))
+        Standing::None if row.state == DraftState::Submitting => match conn.copy_state(&copy).await? {
+            // A request that got no answer may still make the submission: giving the draft back
+            // now could let it leave after the undo. The user tries again in a moment.
+            CopyState::Draft if store.submit_may_be_on_its_way(account_id, draft_id) => {
+                return Err(Error::temporary("the server has not yet said whether it has the message"));
+            }
+            CopyState::Draft => return store.draft_back(account_id, draft_id, false)?.ok_or_else(too_late),
+            CopyState::Gone => return store.draft_back(account_id, draft_id, true)?.ok_or_else(too_late),
+            // Sent, though there was no submission a moment ago: a late request landed in between.
+            // Asked once more, so that a message the server holds is taken back, not given up.
+            CopyState::Sent => match standing(&conn.submissions_of(&copy).await?) {
+                Standing::Held(held) => match conn.cancel_submission(&held.id).await {
+                    Ok(()) => {}
+                    Err(e @ Error::Invalid { .. }) => {
+                        accepted(conn, store, account_id, &row, &mut changed).await?;
+                        return Err(e);
+                    }
+                    Err(e) => return Err(e),
+                },
+                Standing::Cancelled => {}
+                Standing::Refused(records) => {
+                    refused_back(conn, store, account_id, &row, &drafts.id, &records, &mut changed).await?;
+                    return store.draft_get(account_id, draft_id)?.map(|r| r.draft).ok_or_else(too_late);
                 }
-                CopyState::Draft => store.draft_back(account_id, draft_id, false)?.ok_or_else(too_late),
-                CopyState::Gone => store.draft_back(account_id, draft_id, true)?.ok_or_else(too_late),
-                CopyState::Sent => {
+                Standing::Left(_) | Standing::None => {
                     accepted(conn, store, account_id, &row, &mut changed).await?;
-                    Err(too_late())
+                    return Err(too_late());
                 }
-            };
-        }
+            },
+        },
         Standing::None => {
             accepted(conn, store, account_id, &row, &mut changed).await?;
             return Err(too_late());
@@ -181,12 +196,9 @@ pub async fn schedule(
     let sent = store.mailbox_by_role(account_id, "sent")?;
     let sent = sent.as_ref().map(|m| m.id.as_str());
     let protect = protected_copies(store, account_id)?;
-    store.submit_asked(account_id, draft_id);
-    let submitted = conn.submit_told(&row.draft.identity_id, &copy, &drafts.id, sent, Some(&held), &protect).await;
-    if submitted.as_ref().err().is_none_or(|f| f.answered) {
-        store.submit_answered(account_id, draft_id);
-    }
-    match submitted.map_err(|f| f.error) {
+    let asking = || store.submit_asked(account_id, draft_id);
+    let submit = conn.submit_told(&row.draft.identity_id, &copy, &drafts.id, sent, Some(&held), &protect, &asking);
+    match super::flush::submit_watched(store, account_id, draft_id, submit).await {
         Ok(submitted) => {
             note_refused(store, account_id, &copy, &submitted.refused);
             // The record stays: it is how the server holds the message until its time, and how

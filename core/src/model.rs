@@ -346,6 +346,22 @@ pub struct PendingSend {
     pub subject: String,
     /// When it goes to the server.
     pub send_at: i64,
+    /// Until this time (Unix seconds) it is not known whether the server has it: its hand-over got
+    /// no answer, and the request may still be carried out. Undo stays on offer until then. 0 when
+    /// it is known.
+    pub unsure_until: i64,
+    /// The user asked to take it back while that was not known: it is taken back as soon as it is,
+    /// and `Core::undo_reports` says how it went. No Undo is offered again.
+    pub taking_back: bool,
+}
+
+/// How a take-back that had to wait ended (see [`PendingSend::taking_back`]).
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct UndoReport {
+    pub draft_id: String,
+    pub subject: String,
+    /// It is a draft again; false: it had already gone out.
+    pub taken_back: bool,
 }
 
 /// How much of one limit of the account is used (JMAP Quota).

@@ -69,7 +69,7 @@ use crate::{
         MaskedAddress, MaskedAddresses, MessageBody, MessageHeader, MessageLabels, NewSecret, Notice, PendingSend,
         Person, PublicLink, PublicLinkLimits, Quota, RefusedRecipient, Reminder, ScheduledSend, SearchFilter,
         SearchResult, Share, ShareKind, ShareLevel, SharedAccount, SharedAction, SharedMailbox, SharedMessage,
-        SharedMessages, Snippet, ThreadRow, TwoStepSetup, Unsubscribe, UpdateGuest,
+        SharedMessages, Snippet, ThreadRow, TwoStepSetup, UndoReport, Unsubscribe, UpdateGuest,
     },
     notify::{self, OnScreen, Plan},
     push::{self, Deps, Listener, Timing},
@@ -877,9 +877,19 @@ impl Core {
 impl Core {
     /// For tests: as if the time had passed in which a submission request without an answer may
     /// still be carried out by the server (`Store::submit_quiet_passed`).
-    #[doc(hidden)]
+    #[cfg(feature = "test-hooks")]
     pub fn submit_quiet_passed(&self) {
         self.store.submit_quiet_passed();
+    }
+
+    /// A message whose hand-over got no answer waits for its quiet time (`store::SUBMIT_QUIET`)
+    /// before anything is done about it again: a pass is poked for when that ends. Returns the
+    /// time until which its fate is not known (Unix seconds), or 0.
+    fn poke_when_known(&self, account_id: &str, draft_id: &str) -> i64 {
+        let Some(left) = self.store.submit_quiet_left(account_id, draft_id) else { return 0 };
+        let secs = u32::try_from(left.as_secs()).unwrap_or(u32::MAX).saturating_add(1);
+        self.poke_in(secs);
+        now() + i64::from(secs)
     }
 
     /// [`Core::send`], with the passphrase typed for it (see `crypto_send`).
@@ -929,6 +939,9 @@ impl Core {
                 }
                 Some(row) if row.state != DraftState::Scheduling => {
                     pending = PendingSend { send_at: row.send_at.unwrap_or(pending.send_at), ..pending };
+                    if row.state == DraftState::Submitting {
+                        pending.unsure_until = self.poke_when_known(&account_id, &draft.id);
+                    }
                 }
                 _ => {}
             }
@@ -946,6 +959,11 @@ impl Core {
     /// Takes a message back before it has gone and returns it as a draft. One the server holds
     /// back is cancelled there and put back in Drafts (this needs the connection: without it
     /// the call fails and the message still leaves at its time). Too late is `Error::Invalid`.
+    ///
+    /// A message whose hand-over is not settled yet (its answer did not come, so the server may
+    /// still take it, or the server cannot be asked) cannot be taken back now: the call fails with
+    /// `Error::Temporary`, the wish is kept with the row ([`PendingSend::taking_back`]) and a pass
+    /// takes it back as soon as that is known; [`Core::undo_reports`] then says how it went.
     pub fn undo_send(&self, draft_id: String) -> Result<Draft> {
         let account_id = self.account_id()?;
         match self.store.draft_get(&account_id, &draft_id)? {
@@ -955,17 +973,34 @@ impl Core {
                     let _sending = store.send_lock().lock().await;
                     compose::later::take_back(&conn, store, account, id).await
                 });
-                let back = back.map_err(|e| match e {
-                    Error::Temporary { msg } => Error::temporary(format!(
+                let unsettled =
+                    self.store.draft_get(&account_id, &draft_id)?.filter(|r| r.state == DraftState::Submitting);
+                let back = match back {
+                    Err(Error::Temporary { msg }) if unsettled.is_some() => {
+                        if self.store.draft_want_back(&account_id, &draft_id)? {
+                            self.poke_when_known(&account_id, &draft_id);
+                            self.poke();
+                        }
+                        return Err(Error::temporary(format!(
+                            "it is not known yet whether the server has the message ({msg}): it is taken back as soon as it is, and you are told how it went"
+                        )));
+                    }
+                    Err(Error::Temporary { msg }) => Err(Error::temporary(format!(
                         "the server could not be reached to take the message back ({msg}): try again before it leaves"
-                    )),
+                    ))),
                     other => other,
-                })?;
+                }?;
                 self.poke();
                 Ok(back)
             }
             _ => self.store.draft_undo_send(&account_id, &draft_id),
         }
+    }
+
+    /// How the take-backs that had to wait ended (see [`Core::undo_send`]), each once: the app says
+    /// so ("taken back, it is in Drafts" or "it had already gone out").
+    pub fn undo_reports(&self) -> Result<Vec<UndoReport>> {
+        self.store.undo_reports_take(&self.account_id()?)
     }
 
     /// The messages that are still held back (here or by the server) or waiting for a connection.
@@ -2790,8 +2825,13 @@ impl Core {
             .with_connection(|conn| async move { compose::later::schedule(&conn, store, account, id, send_at).await });
         // Not even tried (no connection) or given up before anything was asked of the server:
         // it is a draft again. A scheduling whose answer was lost stays for the pass to settle.
-        if self.store.draft_get(&account_id, &draft.id)?.is_some_and(|row| row.state == DraftState::Scheduling) {
-            self.store.draft_revert(&account_id, &draft.id)?;
+        match self.store.draft_get(&account_id, &draft.id)? {
+            Some(row) if row.state == DraftState::Scheduling => self.store.draft_revert(&account_id, &draft.id)?,
+            // Its answer did not come: a pass settles it once the server can no longer take it.
+            Some(row) if row.state == DraftState::ScheduleSubmitting => {
+                self.poke_when_known(&account_id, &draft.id);
+            }
+            _ => {}
         }
         self.poke();
         result

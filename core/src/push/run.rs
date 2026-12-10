@@ -134,11 +134,21 @@ impl Runner {
 
         let mut rearm_at = Instant::now() + self.deps.timing.rearm_after;
         loop {
+            // A pass that waited for an unanswered submission request (see `store::SUBMIT_QUIET`) goes on
+            // when that wait is over, also when nothing else happens meanwhile.
+            let deferred = self.deps.store.submit_deferred_until();
+            let go_on = async move {
+                match deferred {
+                    Some(at) => sleep_until(at.into()).await,
+                    None => std::future::pending().await,
+                }
+            };
             let next = tokio::select! {
                 item = stream.next() => Next::Item(item),
                 _ = sleep_until(rearm_at) => Next::Rearm,
                 _ = sleep_until(token.renew_at.into()) => Next::Renew,
                 _ = self.wake.notified() => Next::Poke,
+                _ = go_on => Next::Poke,
             };
             match next {
                 Next::Item(None) => return Err(Error::temporary("push stream closed")),

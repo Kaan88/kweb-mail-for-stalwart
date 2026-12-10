@@ -14,7 +14,7 @@ use std::{
 use crate::support::{MockServer, Refusal, USERNAME};
 use kweb_core::{
     compose::rules::iso_utc,
-    ffi::{Core, Shade},
+    ffi::{Core, Shade, WorkWaiting},
     model::{Address, Draft, DraftKind},
     secrets::MemorySecrets,
     store::Store,
@@ -682,22 +682,29 @@ fn a_hand_over_that_fails_late_holds_the_message_here_for_the_whole_window() {
     assert!(rig.core.pending_sends().unwrap().is_empty());
 }
 
+/// A message whose hand-over got a gateway's 504 while the server carries the request out after
+/// `late` (or not within the test): the call cannot know whether it will.
+fn send_late_at_the_server(rig: &Rig, subject: &str, late: Duration, delay: u32) -> Draft {
+    let draft = rig.note(subject);
+    rig.server.carry_out_next_submission_late(late);
+    let pending = rig.core.send(draft.clone(), delay).unwrap();
+    assert!(rig.server.held().is_empty(), "not carried out yet");
+    // The bar is told it is not known yet: Undo stays on offer for that time, whatever the send time.
+    assert!(pending.unsure_until > now() + 50, "{pending:?}");
+    assert_eq!(rig.core.pending_sends().unwrap(), vec![pending]);
+    draft
+}
+
 #[test]
 fn a_submission_the_server_carries_out_after_the_hand_over_gave_up_is_made_once() {
     let rig = Rig::synced();
-    let draft = rig.note("Late at the server");
-    // The request that hands it over reaches the server, but the answer is a gateway's 504 and the
-    // server carries it out a moment later: the call cannot know whether it will.
-    rig.server.carry_out_next_submission_late(Duration::from_millis(1500));
-    let pending = rig.core.send(draft.clone(), 3600).unwrap();
-    assert!(rig.server.held().is_empty(), "not carried out yet");
-    assert_eq!(rig.core.pending_sends().unwrap(), vec![pending]);
-    // A pass now finds no submission and the copy still a draft, and submits nothing.
+    send_late_at_the_server(&rig, "Late at the server", Duration::from_millis(1500), 3600);
+    // A pass now finds no submission and the copy still a draft, and submits nothing; the next
+    // check is due when the server can no longer carry the request out.
     rig.sync();
     assert!(rig.server.held().is_empty() && rig.server.submissions().is_empty(), "not submitted a second time");
-    // Nor does an undo give the draft back while the server may still take it.
-    assert!(matches!(rig.core.undo_send(draft.id.clone()), Err(Error::Temporary { .. })));
-    assert!(rig.core.drafts().unwrap().is_empty());
+    let WorkWaiting::Due { in_ms } = rig.core.work_waiting().unwrap() else { panic!("nothing is waiting?") };
+    assert!((50_000..=62_000).contains(&in_ms), "{in_ms}");
 
     // The server carries out the first request: one held message, and passes find it.
     std::thread::sleep(Duration::from_millis(1800));
@@ -706,11 +713,67 @@ fn a_submission_the_server_carries_out_after_the_hand_over_gave_up_is_made_once(
     rig.sync();
     assert_eq!(rig.server.held().len(), 1, "exactly one submission");
     assert_eq!(rig.server.all_submission_records().len(), 1);
-    // And the undo takes that one back.
-    let back = rig.core.undo_send(draft.id).unwrap();
-    assert_eq!(back.subject, "Late at the server");
+    assert_eq!(rig.core.pending_sends().unwrap()[0].unsure_until, 0, "known now");
+}
+
+#[test]
+fn an_undo_while_the_hand_over_is_unknown_is_kept_and_takes_back_what_lands_later() {
+    let rig = Rig::synced();
+    let draft = send_late_at_the_server(&rig, "Changed my mind", Duration::from_millis(1500), 3600);
+    // The undo cannot be done yet: it is kept, and nothing is given back that could still leave.
+    assert!(matches!(rig.core.undo_send(draft.id.clone()), Err(Error::Temporary { .. })));
+    assert!(rig.core.drafts().unwrap().is_empty());
+    assert!(rig.core.pending_sends().unwrap()[0].taking_back, "the bar says it is being taken back");
+    rig.sync();
+    assert!(rig.core.undo_reports().unwrap().is_empty(), "nothing known yet");
+
+    // The request lands; the next pass takes that message back, and the user is told.
+    std::thread::sleep(Duration::from_millis(1800));
+    rig.sync();
     assert!(rig.server.held().is_empty() && rig.server.submissions().is_empty());
     assert_eq!(rig.server.cancelled().len(), 1);
+    assert!(rig.core.pending_sends().unwrap().is_empty());
+    let back = rig.core.drafts().unwrap();
+    assert_eq!(back.len(), 1);
+    assert_eq!(back[0].subject, "Changed my mind");
+    let reports = rig.core.undo_reports().unwrap();
+    assert_eq!(reports.len(), 1);
+    assert!(reports[0].taken_back && reports[0].draft_id == draft.id);
+    assert!(rig.core.undo_reports().unwrap().is_empty(), "told once");
+}
+
+#[test]
+fn an_undo_kept_while_unknown_gives_the_draft_back_when_the_request_never_landed() {
+    let rig = Rig::synced();
+    // Carried out long after the test: as far as the test sees, the server never got it.
+    let draft = send_late_at_the_server(&rig, "Never got there", Duration::from_secs(600), 3600);
+    assert!(matches!(rig.core.undo_send(draft.id.clone()), Err(Error::Temporary { .. })));
+    rig.sync();
+    assert!(rig.core.drafts().unwrap().is_empty(), "not before the server can no longer take it");
+    // The quiet time is over: no submission, the copy a draft. It is the user's again, never sent.
+    rig.core.submit_quiet_passed();
+    rig.sync();
+    assert!(rig.server.held().is_empty() && rig.server.submissions().is_empty());
+    assert_eq!(rig.server.all_submission_records().len(), 0, "not submitted after the undo");
+    assert_eq!(rig.core.drafts().unwrap().len(), 1);
+    let reports = rig.core.undo_reports().unwrap();
+    assert!(reports.len() == 1 && reports[0].taken_back);
+}
+
+#[test]
+fn an_undo_kept_while_unknown_says_so_when_the_message_had_gone() {
+    let rig = Rig::synced();
+    // Held for two seconds once it lands, half a second after the call.
+    let draft = send_late_at_the_server(&rig, "Too slow", Duration::from_millis(500), 1);
+    assert!(matches!(rig.core.undo_send(draft.id.clone()), Err(Error::Temporary { .. })));
+    std::thread::sleep(Duration::from_millis(3200));
+    assert_eq!(rig.server.submissions().len(), 1, "the server sent it");
+    rig.sync();
+    assert!(rig.core.pending_sends().unwrap().is_empty() && rig.core.drafts().unwrap().is_empty());
+    let reports = rig.core.undo_reports().unwrap();
+    assert!(reports.len() == 1 && !reports[0].taken_back, "told it had gone: {reports:?}");
+    rig.sync();
+    assert_eq!(rig.server.submissions().len(), 1, "once");
 }
 
 #[test]

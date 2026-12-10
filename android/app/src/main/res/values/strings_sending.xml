@@ -61,6 +61,9 @@
     <string name="send_sending">Sending…</string>
     <string name="send_undo_too_late">It has already gone out.</string>
     <string name="send_undo_failed">The message could not be taken back.</string>
+    <string name="send_undo_pending">It is not known yet whether the server has it. It will be taken back as soon as that is known, and you will be told.</string>
+    <string name="send_undo_late_done">Taken back. It is in Drafts.</string>
+    <string name="send_taking_back">Taking it back…</string>
     <plurals name="send_sending_in">
         <item quantity="one">Sending in %d second…</item>
         <item quantity="other">Sending in %d seconds…</item>

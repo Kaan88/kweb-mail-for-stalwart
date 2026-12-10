@@ -57,9 +57,10 @@ pub struct HeaderIds {
 #[derive(Debug)]
 pub struct SubmitFailure {
     pub error: Error,
-    /// The server answered the request that creates the submission: what it did is known (and
-    /// asking it tells). False when the request may still be carried out.
-    pub answered: bool,
+    /// The request that creates the submission is over: the server answered it (what it did is
+    /// known, and asking it tells), or no connection could be made for it. False when it may still
+    /// be carried out.
+    pub done: bool,
 }
 
 /// A message the server took to send.
@@ -115,6 +116,17 @@ impl Connection {
         calls: &[(&str, Value)],
         keep_errors: bool,
     ) -> Result<Vec<(String, Value)>> {
+        self.send_calls_told(capabilities, calls, keep_errors).await.map_err(|(e, _)| e)
+    }
+
+    /// [`Connection::send_calls`]; a failure also says whether the request never left (no
+    /// connection could be made for it).
+    async fn send_calls_told(
+        &self,
+        capabilities: &[&str],
+        calls: &[(&str, Value)],
+        keep_errors: bool,
+    ) -> std::result::Result<Vec<(String, Value)>, (Error, bool)> {
         let what = calls.first().map_or("request", |(name, _)| name);
         let mut using = vec![CORE_CAPABILITY];
         using.extend_from_slice(capabilities);
@@ -128,10 +140,10 @@ impl Connection {
             .body(body.to_string())
             .send()
             .await
-            .map_err(|e| Error::temporary(format!("{what}: {e}")))?;
+            .map_err(|e| (Error::temporary(format!("{what}: {e}")), e.is_connect()))?;
         let status = response.status().as_u16();
-        let bytes = response.bytes().await.map_err(|e| Error::temporary(format!("{what}: {e}")))?;
-        read_responses(what, status, &bytes, keep_errors)
+        let bytes = response.bytes().await.map_err(|e| (Error::temporary(format!("{what}: {e}")), false))?;
+        read_responses(what, status, &bytes, keep_errors).map_err(|e| (e, false))
     }
 
     /// The sender identities, in the server's order, except that the user's own address (the
@@ -300,13 +312,15 @@ impl Connection {
         held: Option<&Held>,
         protect: &[String],
     ) -> Result<Submitted> {
-        self.submit_told(identity_id, email_id, drafts_id, sent_id, held, protect).await.map_err(|f| f.error)
+        self.submit_told(identity_id, email_id, drafts_id, sent_id, held, protect, &|| {}).await.map_err(|f| f.error)
     }
 
-    /// [`Connection::submit_with`], saying of a failure whether the server answered the request
-    /// that creates the submission. Without an answer (no connection, a timeout, a gateway's 5xx,
-    /// or a caller that gave up) the request may still be carried out later: see
-    /// `compose::flush::send_one`.
+    /// [`Connection::submit_with`], saying of a failure whether the request that creates the
+    /// submission may still be carried out by the server: not when the server answered it, nor
+    /// when no connection could be made for it. Without an answer (a timeout, a gateway's 5xx, or a
+    /// caller that gave up) it may: see `compose::flush::send_one`. `asking` is called right before
+    /// each such request goes out (there can be a second one, after old records were cleared).
+    #[allow(clippy::too_many_arguments)]
     pub async fn submit_told(
         &self,
         identity_id: &str,
@@ -315,14 +329,16 @@ impl Connection {
         sent_id: Option<&str>,
         held: Option<&Held>,
         protect: &[String],
+        asking: &(dyn Fn() + Sync),
     ) -> std::result::Result<Submitted, SubmitFailure> {
-        let answered = |error| SubmitFailure { error, answered: true };
+        let answered = |error| SubmitFailure { error, done: true };
         let mut args =
             submission_args(&self.account_for(SUBMISSION_CAPABILITY), identity_id, email_id, drafts_id, sent_id);
         if let Some(held) = held {
             args["create"][CREATE_ID]["envelope"] = held.envelope();
         }
         let capabilities = [MAIL_CAPABILITY, SUBMISSION_CAPABILITY];
+        asking();
         let mut responses = self.call_told(&capabilities, &[("EmailSubmission/set", args.clone())]).await?;
         if not_created_kind(response(&responses, "EmailSubmission/set").map_err(answered)?) == Some("overQuota") {
             let freed = self.prune_submissions(protect).await.unwrap_or(0);
@@ -331,6 +347,7 @@ impl Connection {
                     "the server keeps a record of every message sent and its limit is reached; none could be cleared. Ask the administrator to raise the limit (maxSubmissions) or to clear old records",
                 )));
             }
+            asking();
             responses = self.call_told(&capabilities, &[("EmailSubmission/set", args)]).await?;
         }
         let set = response(&responses, "EmailSubmission/set").map_err(answered)?;
@@ -377,20 +394,21 @@ impl Connection {
     }
 
     /// [`Connection::call`] for a request whose answer decides whether something happened on the
-    /// server: a failure says whether the server answered it. A method's error and a 401 are answers
-    /// (nothing was done); no connection, a timeout, a 5xx or an answer that is not JMAP are not.
+    /// server: a failure says whether the request may still be carried out. A method's error and a
+    /// 401 are answers (nothing was done), and a request no connection could be made for never left;
+    /// a timeout, a 5xx or an answer that is not JMAP say nothing.
     async fn call_told(
         &self,
         capabilities: &[&str],
         calls: &[(&str, Value)],
     ) -> std::result::Result<Vec<(String, Value)>, SubmitFailure> {
         let what = calls.first().map_or("request", |(name, _)| name);
-        match self.call_keeping_errors(capabilities, calls).await {
+        match self.send_calls_told(capabilities, calls, true).await {
             Ok(responses) => match responses.iter().find(|(name, _)| name == "error") {
-                Some((_, args)) => Err(SubmitFailure { error: method_error(what, args), answered: true }),
+                Some((_, args)) => Err(SubmitFailure { error: method_error(what, args), done: true }),
                 None => Ok(responses),
             },
-            Err(e) => Err(SubmitFailure { answered: super::is_unauthorized(&e), error: e }),
+            Err((e, never_left)) => Err(SubmitFailure { done: never_left || super::is_unauthorized(&e), error: e }),
         }
     }
 

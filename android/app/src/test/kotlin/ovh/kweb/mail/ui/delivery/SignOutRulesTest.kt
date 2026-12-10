@@ -18,7 +18,7 @@ class SignOutRulesTest {
         assertEquals(Unsent(0, 1), SignOutRules.unsent(emptyList(), listOf(draft("a"), draft("b", "srv"))))
 
     @Test fun aHeldMessageCountsOnceAsAMessage() {
-        val unsent = SignOutRules.unsent(listOf(PendingSend("a", "s", 1)), listOf(draft("a"), draft("b")))
+        val unsent = SignOutRules.unsent(listOf(PendingSend("a", "s", 1, unsureUntil = 0, takingBack = false)), listOf(draft("a"), draft("b")))
         assertEquals(Unsent(1, 1), unsent)
         assertTrue(unsent.any)
     }

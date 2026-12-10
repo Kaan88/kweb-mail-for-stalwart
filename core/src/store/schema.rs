@@ -350,6 +350,12 @@ pub(super) const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE notifications_dismissed ADD COLUMN handled_at INTEGER NOT NULL DEFAULT 0;
     ",
+    // 19: the user asked to take back a message while it was not known whether the server had it
+    // (its hand-over got no answer): the passes take it back as soon as that is known, or tell the
+    // user it had gone. Kept with the row so that a restart does not forget it.
+    "
+    ALTER TABLE drafts ADD COLUMN take_back INTEGER NOT NULL DEFAULT 0;
+    ",
 ];
 
 /// Runs the migrations the database has not seen yet, each in its own transaction.

@@ -11,6 +11,8 @@ import uniffi.kweb_core.Draft
 import uniffi.kweb_core.Protection
 
 class ComposeRulesTest {
+    private fun pending(id: String, sendAt: Long) = PendingSend(id, "s", sendAt, unsureUntil = 0, takingBack = false)
+
     private fun draft(
         body: String = "",
         subject: String = "",
@@ -106,27 +108,47 @@ class ComposeRulesTest {
     }
 
     @Test fun everyMessageInItsWindowHasItsOwnBarInTheOrderTheyLeave() {
-        val pending = listOf(PendingSend("a", "s", 103), PendingSend("b", "s", 101), PendingSend("c", "s", 99))
+        val pending = listOf(pending("a", 103), pending("b", 101), pending("c", 99))
         assertEquals(listOf("b", "a"), SendRules.inWindow(pending, 100_000, 5).map { it.draftId })
         assertEquals(emptyList<String>(), SendRules.inWindow(pending, 103_000, 5).map { it.draftId })
         // The user's longer Undo time keeps a message that leaves later in its window.
-        assertEquals(listOf("a"), SendRules.inWindow(listOf(PendingSend("a", "s", 125)), 100_000, 30).map { it.draftId })
+        assertEquals(listOf("a"), SendRules.inWindow(listOf(pending("a", 125)), 100_000, 30).map { it.draftId })
     }
 
     @Test fun theQuietCountHasOnlyWhatIsPastItsUndo() {
-        val pending = listOf(PendingSend("a", "s", 103), PendingSend("b", "s", 99), PendingSend("c", "s", 50))
+        val pending = listOf(pending("a", 103), pending("b", 99), pending("c", 50))
         assertEquals(2, SendRules.waitingAfterWindow(pending, 100_000, 5))
         assertEquals(3_000L, SendRules.nextWindowEnd(pending, 100_000, 5))
         assertEquals(null, SendRules.nextWindowEnd(pending, 103_000, 5))
         assertEquals(0, SendRules.waitingAfterWindow(emptyList(), 0, 5))
     }
 
+    @Test fun aMessageNotKnownToBeOnTheServerKeepsItsBarWithUndoAfterItsTime() {
+        // Its hand-over got no answer: past the send time the bar stays, without a count, until that is known.
+        val unsure = pending("a", 101).copy(unsureUntil = 160)
+        assertEquals(60_000L, SendRules.barMillis(unsure, 100_000, 5))
+        assertEquals(SendRules.Bar.Count(1), SendRules.bar(unsure, 100_000, 5))
+        assertEquals(SendRules.Bar.Unsure, SendRules.bar(unsure, 120_000, 5))
+        assertEquals(listOf("a"), SendRules.inWindow(listOf(unsure), 120_000, 5).map { it.draftId })
+        assertEquals(0, SendRules.waitingAfterWindow(listOf(unsure), 120_000, 5))
+        assertEquals(emptyList<String>(), SendRules.inWindow(listOf(unsure), 160_000, 5).map { it.draftId })
+    }
+
+    @Test fun aMessageBeingTakenBackKeepsItsBarWithoutUndoUntilTheCoreLetsGo() {
+        val taking = pending("a", 50).copy(takingBack = true)
+        assertEquals(SendRules.Bar.TakingBack, SendRules.bar(taking, 100_000, 5))
+        assertEquals(SendRules.UNTIL_THE_CORE_SAYS, SendRules.barMillis(taking, 100_000, 5))
+        assertEquals(listOf("a"), SendRules.inWindow(listOf(taking), 100_000, 5).map { it.draftId })
+        // No timer is set for it: the quiet count's next change comes from the others.
+        assertEquals(null, SendRules.nextWindowEnd(listOf(taking), 100_000, 5))
+    }
+
     @Test fun aMessageAnnouncedTwiceHasOneBar() {
-        val first = PendingSend("a", "s", 105)
+        val first = pending("a", 105)
         val held = SendRules.withHeld(SendRules.withHeld(emptyList(), first), first.copy(sendAt = 106))
         assertEquals(1, held.size)
         assertEquals(106L, held.single().sendAt)
-        assertEquals(listOf("b", "a"), SendRules.withHeld(held, PendingSend("b", "s", 104)).map { it.draftId })
+        assertEquals(listOf("b", "a"), SendRules.withHeld(held, pending("b", 104)).map { it.draftId })
     }
 
     @Test fun aPrefilledRecipientAloneIsStillAnUntouchedMessage() {

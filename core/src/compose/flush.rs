@@ -27,7 +27,10 @@ use std::time::Instant;
 
 use crate::{
     compose::answer_threading,
-    jmap::{is_unauthorized, Connection, CopyState, Held, Hold, Refused, SubmissionInfo, Undo, MAX_HOLD_SECS},
+    jmap::{
+        is_unauthorized, Connection, CopyState, Held, Hold, Refused, SubmissionInfo, SubmitFailure, Submitted, Undo,
+        MAX_HOLD_SECS,
+    },
     store::{DraftRow, DraftState, Store, Threading},
     Error, Result,
 };
@@ -46,6 +49,8 @@ pub async fn flush(conn: &Connection, store: &Store, account_id: &str, now: i64)
     // Someone is talking to the server about a message on its way out: this pass leaves the
     // outgoing mail alone, and never waits for it (it would hold up the next pass).
     let Ok(_sending) = store.send_lock().try_lock() else { return Flushed::default() };
+    // What an earlier pass waited for is looked at again now (and waited for again if need be).
+    store.submit_deferred_clear();
     let mut changed = false;
     let result = run(conn, store, account_id, now, &mut changed).await;
     let error = result.err().filter(|e| matches!(e, Error::SignInNeeded { .. }) || is_unauthorized(e));
@@ -377,6 +382,10 @@ pub(super) async fn send_one(
 ) -> Result<()> {
     // The hold of a hand-over, fixed when its submission is begun.
     let mut handed_hold = None;
+    // The user asked to take it back while that could not be done: it is done as soon as it can be.
+    if row.take_back && matches!(row.state, DraftState::Submitting | DraftState::Held) {
+        return wished_back(conn, store, account_id, &row, changed).await;
+    }
     match row.state {
         // The server holds it; once its time has come, the submission says how it went.
         DraftState::Held => {
@@ -416,11 +425,18 @@ pub(super) async fn send_one(
             Settled::Refused(records) => {
                 return refused_back(conn, store, account_id, &row, drafts_id, &records, changed).await.map(drop)
             }
-            Settled::Held => return store.draft_held(account_id, &row.draft.id),
+            Settled::Held => {
+                // Known now: the app shows the Undo time again.
+                *changed = true;
+                return store.draft_held(account_id, &row.draft.id);
+            }
             Settled::Cancelled => return put_back(conn, store, account_id, &row, drafts_id, changed).await,
             // The server shows no submission, but a request that got no answer may still make one:
             // nothing is submitted again until that is ruled out, the next pass asks again.
-            Settled::NotSent if store.submit_may_be_on_its_way(account_id, &row.draft.id) => return Ok(()),
+            Settled::NotSent if store.submit_may_be_on_its_way(account_id, &row.draft.id) => {
+                store.submit_deferring(account_id, &row.draft.id);
+                return Ok(());
+            }
             Settled::NotSent => {}
             Settled::Lost => {
                 store.draft_copy_lost(account_id, &row.draft.id)?;
@@ -476,17 +492,13 @@ pub(super) async fn send_one(
         None => None,
     };
     let protect = super::later::protected_copies(store, account_id)?;
-    // Until the server answers, the request may be carried out later than any question about it
-    // (and a caller that gives up never gets here): see `submit_may_be_on_its_way`.
-    store.submit_asked(account_id, &row.draft.id);
-    let submitted = conn.submit_told(&row.draft.identity_id, copy, drafts_id, sent, held.as_ref(), &protect).await;
-    if submitted.as_ref().err().is_none_or(|f| f.answered) {
-        store.submit_answered(account_id, &row.draft.id);
-    }
-    match submitted.map_err(|f| f.error) {
+    let asking = || store.submit_asked(account_id, &row.draft.id);
+    let submit = conn.submit_told(&row.draft.identity_id, copy, drafts_id, sent, held.as_ref(), &protect, &asking);
+    match submit_watched(store, account_id, &row.draft.id, submit).await {
         // Held by the server: the row stays until its time, for the undo.
         Ok(submitted) if hold.is_some() => {
             note_refused(store, account_id, copy, &submitted.refused);
+            *changed = true;
             store.draft_held(account_id, &row.draft.id)
         }
         Ok(submitted) => {
@@ -503,6 +515,66 @@ pub(super) async fn send_one(
         // The row stays `submitting`: the next pass asks the server how it went.
         Err(e) => Err(e),
     }
+}
+
+/// Runs a submission request (`Connection::submit_told`, whose `asking` stamps the store) and
+/// keeps the store's record of it: answered (or never sent), it is over; without an answer, also
+/// when the caller gives up and drops this, the quiet time starts again from that moment, since
+/// the server may carry the request out any time after it was sent.
+pub(super) async fn submit_watched(
+    store: &Store,
+    account_id: &str,
+    draft_id: &str,
+    submit: impl std::future::Future<Output = std::result::Result<Submitted, SubmitFailure>>,
+) -> Result<Submitted> {
+    struct Open<'a> {
+        store: &'a Store,
+        account_id: &'a str,
+        draft_id: &'a str,
+        over: bool,
+    }
+    impl Drop for Open<'_> {
+        fn drop(&mut self) {
+            if !self.over {
+                self.store.submit_asked(self.account_id, self.draft_id);
+            }
+        }
+    }
+    let mut open = Open { store, account_id, draft_id, over: false };
+    let result = submit.await;
+    if result.as_ref().err().is_none_or(|f| f.done) {
+        store.submit_answered(account_id, draft_id);
+        open.over = true;
+    }
+    drop(open);
+    result.map_err(|f| f.error)
+}
+
+/// The user asked to take back a message while it could not be done (its hand-over was not settled):
+/// done now as by an undo, as soon as the server can say. A message that had gone out is let go of.
+/// Either way the user is told ([`Store::undo_report`]). While the server may still take a request
+/// without an answer, or cannot be asked, the row waits for the next pass.
+async fn wished_back(
+    conn: &Connection,
+    store: &Store,
+    account_id: &str,
+    row: &DraftRow,
+    changed: &mut bool,
+) -> Result<()> {
+    let id = &row.draft.id;
+    let taken_back = match super::later::take_back(conn, store, account_id, id).await {
+        Ok(_) => true,
+        // It had left: `take_back` let go of the row.
+        Err(Error::Invalid { .. }) => false,
+        Err(Error::Temporary { .. }) if store.submit_may_be_on_its_way(account_id, id) => {
+            store.submit_deferring(account_id, id);
+            return Ok(());
+        }
+        Err(e) => return Err(e),
+    };
+    store.undo_report(account_id, id, &row.draft.subject, taken_back)?;
+    *changed = true;
+    Ok(())
 }
 
 /// A scheduling that was not seen through: the server holds the message (the row is done), or
@@ -526,7 +598,10 @@ async fn settle_scheduled(
         }
         Settled::Cancelled => put_back(conn, store, account_id, row, drafts_id, changed).await,
         // As for a send: not given back while a request without an answer may still make it.
-        Settled::NotSent if store.submit_may_be_on_its_way(account_id, &row.draft.id) => Ok(()),
+        Settled::NotSent if store.submit_may_be_on_its_way(account_id, &row.draft.id) => {
+            store.submit_deferring(account_id, &row.draft.id);
+            Ok(())
+        }
         Settled::NotSent => {
             store.draft_revert(account_id, &row.draft.id)?;
             *changed = true;
