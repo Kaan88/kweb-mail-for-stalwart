@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.6
+
+- Sending: "Sending in 5 seconds… Undo" shows on whatever screen you are on, also above a conversation's Reply bar; 5 seconds is the new default and counts from when the bar appears; after Send you return to where you wrote the message. When the server's answer is lost, Undo stays on offer and is carried out as soon as the outcome is known, and a message is still never sent twice.
+- Addresses: tap a sender's picture, an address or a compose chip to copy it, write to it, open or add the contact, or find mail with it.
+- Compose: Enter and Tab take the highlighted suggestion (a fully typed address stays as typed), and the cursor and styles survive rotating the phone. The app reopens where you were if Android closed it in the background, with unsaved event and contact forms kept.
+- Startup and reading: no more "cannot be opened" screen while an account is still opening, and Remove asks first; mail no longer goes blank after showing pictures; mail to your aliases counts as yours; a failed first sync says why; a bar in the Inbox when notifications are off.
+- Filters and away message work with Stalwart 1.2 (its "managed" script, a hand-written "vacation" script left alone), body conditions match Bulwark's, a "Delivered to" condition, and the server's own rules are kept.
+- Accessibility: settings rows read as one item with their state, section titles are headings, tasks are read with their name and state.
+- Assistant: services without a key (such as a local Ollama) get the sparkle actions; draft cards are marked "Draft — not sent" and can be edited before you save them; switching service with unsaved edits asks first.
+- Sign-in renewal no longer slows every request down while offline.
+
 ## 0.3.5
 
 - Signed and encrypted mail: S/MIME certificates are checked up to the phone's authorities, a revocation check runs on your tap, and OpenPGP security keys work over NFC and USB.

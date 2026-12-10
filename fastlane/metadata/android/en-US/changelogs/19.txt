@@ -1,0 +1,4 @@
+- Sending: Undo on every screen, 5 seconds by default, counted from when it shows.
+- Tap an address to copy it, write to it, open or add the contact, or find its mail.
+- Fixes for startup, blank mail, aliases, rotation and forms kept in the background.
+- Filters for Stalwart 1.2, accessible settings, editable assistant drafts, keyless AI services.
