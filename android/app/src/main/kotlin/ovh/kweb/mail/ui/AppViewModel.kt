@@ -2,7 +2,9 @@ package ovh.kweb.mail.ui
 
 import android.app.Application
 import android.util.Log
+import android.os.Bundle
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -42,12 +44,19 @@ import java.time.ZoneId
 import java.util.Locale
 import uniffi.kweb_core.DraftKind
 
-/** Navigation. The back stack never gets empty. */
-class AppViewModel(app: Application) : AndroidViewModel(app) {
+/**
+ * Navigation. The back stack never gets empty. When Android ends the process while the app is in the background, the
+ * stack (as far as it can be opened again, see [RouteCodec]) and the saved state of its screens are kept in [saved] and
+ * shown again for the same account when the user comes back.
+ */
+class AppViewModel(app: Application, private val saved: SavedStateHandle) : AndroidViewModel(app) {
     private val stackFlow = MutableStateFlow(BackStack.initial)
 
     /** The state of the screens that live as long as their route is on the stack. */
     val stores = ScreenStores(app)
+
+    /** What was kept when the process ended, until the first account is shown (then it is used or dropped). */
+    private var kept: Bundle? = saved.get<Bundle>(NAV_KEY)
 
     /** The view models of the screens that live as long as the account is shown (the list, search, calendar and so on). Cleared on a switch. */
     val accountStore = ViewModelStore()
@@ -105,6 +114,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val serverUrl: StateFlow<String?> get() = serverUrlFlow
 
     init {
+        saved.setSavedStateProvider(NAV_KEY) { snapshot() }
         viewModelScope.launch { SessionState.load(app) }
         viewModelScope.launch { stackFlow.collect { stores.retain(it) } }
         // No thread on the stack: the next one opened starts its own order.
@@ -219,11 +229,50 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             accountStore.clear()
             listCommandFlow.value = null
         } else if (now != null && stackFlow.value == BackStack.initial) {
-            // The first account of this run: the app opens on Home when the user switched it on.
-            stackFlow.value = BackStack.start(homeOn)
+            // The first account of this run: where the user was when Android ended the process, for this same account;
+            // else the app opens on Home when the user switched it on.
+            val back = restored(now.record.id)
+            stackFlow.value = when {
+                back == null -> BackStack.start(homeOn)
+                homeOn -> BackStack.withBase(back, true)
+                else -> BackStack.withoutHome(back)
+            }
         }
+        kept = null
         serverUrlFlow.value = now?.record?.serverUrl
         sessionFlow.value = now
+    }
+
+    /**
+     * The stack and the screens' saved state as they are kept beyond the process: the routes up to the first one that is
+     * not kept, each with its store's state, for the account shown. Before an account is shown, what was kept before.
+     */
+    private fun snapshot(): Bundle {
+        val account = sessionFlow.value?.record?.id ?: return kept ?: Bundle()
+        val texts = ArrayList<String>()
+        val screens = Bundle()
+        for (route in stackFlow.value) {
+            val text = RouteCodec.encode(route) ?: break
+            texts += text
+            stores.save(route)?.let { screens.putBundle(text, it) }
+        }
+        return Bundle().apply {
+            putString("account", account)
+            putStringArrayList("stack", texts)
+            putBundle("screens", screens)
+        }
+    }
+
+    /** The kept stack when it was kept for [account] (never another account's screens), with its screens' state given back. */
+    private fun restored(account: String): List<Route>? {
+        val bundle = kept ?: return null
+        val texts = bundle.getStringArrayList("stack")
+        val stack = RouteCodec.decodeStack(texts, bundle.getString("account"), account) ?: return null
+        val screens = bundle.getBundle("screens")
+        if (screens != null && texts != null) {
+            stores.restore(stack.zip(texts).mapNotNull { (route, text) -> screens.getBundle(text)?.let { route to it } }.toMap())
+        }
+        return stack
     }
 
     /** The session of [id]: the adopted one when it is that account, otherwise opened off the main thread. */
@@ -492,6 +541,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 }
 
 private const val SWITCH_WAIT_MILLIS = 10_000L
+
+/** The key of the kept back stack in the activity's saved state. */
+private const val NAV_KEY = "kweb.nav"
 
 /** An order for the mail list of one account: show [folderId] (null: the Inbox without a filter). */
 data class ListCommand(val accountId: String, val folderId: String?)

@@ -3,7 +3,9 @@ package ovh.kweb.mail.ui.contacts
 import ovh.kweb.mail.accounts.AccountSession
 import android.app.Application
 import android.util.Log
+import android.os.Bundle
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -44,11 +46,31 @@ class EditContactViewModel(
     private val contactId: String?,
     /** The owner's account when the contact is in an address book shared with the user; null for the user's own. */
     account: String? = null,
+    /** The screen's saved state: a changed form is kept in it when Android ends the process (see [ContactFormState]). */
+    saved: SavedStateHandle? = null,
 ) : AndroidViewModel(app) {
     private val backend = contactFormBackend({ session.core }, account)
     private val stateFlow = MutableStateFlow(EditContactState(creating = contactId == null))
     private val doneChannel = Channel<Unit>(Channel.BUFFERED)
     private var loadJob: Job? = null
+
+    /** A changed form kept when the process ended, put back by the first read instead of the one it makes. */
+    private var restored: Pair<ContactForm, ContactForm?>? = ContactFormState.read(saved?.get<Bundle>(FORM_KEY)?.getString(FORM_KEY))
+
+    init {
+        saved?.setSavedStateProvider(FORM_KEY) {
+            val now = stateFlow.value
+            val text = now.form?.takeIf { now.phase == EditContactPhase.READY }?.let { ContactFormState.write(it, now.initial) }
+            Bundle().apply { if (text != null) putString(FORM_KEY, text) }
+        }
+    }
+
+    /** The kept form instead of [form] (and what it was opened with instead of [initial]), once. */
+    private fun backOr(form: ContactForm, initial: ContactForm): Pair<ContactForm, ContactForm> {
+        val back = restored
+        restored = null
+        return if (back == null) form to initial else back.first to (back.second ?: back.first)
+    }
 
     val state: StateFlow<EditContactState> get() = stateFlow
 
@@ -77,12 +99,14 @@ class EditContactViewModel(
                 }
                 val writable = books.filter { it.mayWrite }
                 if (detail != null) {
-                    val form = ContactForms.fromContact(detail.contact)
+                    val loaded = ContactForms.fromContact(detail.contact)
+                    // The form the user had changed before Android ended the process comes back as it was.
+                    val (form, initial) = if (detail.mayWrite) backOr(loaded, loaded) else loaded to loaded
                     stateFlow.update {
                         it.copy(
                             phase = if (detail.mayWrite) EditContactPhase.READY else EditContactPhase.READ_ONLY,
                             form = form,
-                            initial = form,
+                            initial = initial,
                             books = writable,
                         )
                     }
@@ -92,8 +116,9 @@ class EditContactViewModel(
                         stateFlow.update { it.copy(phase = EditContactPhase.NO_BOOK) }
                         return@launch
                     }
-                    val form = ContactForms.blank(book.id)
-                    stateFlow.update { it.copy(phase = EditContactPhase.READY, form = form, initial = form, books = writable) }
+                    val blank = ContactForms.blank(book.id)
+                    val (form, initial) = backOr(blank, blank)
+                    stateFlow.update { it.copy(phase = EditContactPhase.READY, form = form, initial = initial, books = writable) }
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -143,3 +168,5 @@ class EditContactViewModel(
         }
     }
 }
+
+private const val FORM_KEY = "kweb.contact_form"

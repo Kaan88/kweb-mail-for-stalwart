@@ -69,6 +69,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import ovh.kweb.mail.R
+import ovh.kweb.mail.ui.savedHandle
 import ovh.kweb.mail.ui.calendar.GroupColumn
 import ovh.kweb.mail.ui.calendar.NoticeBar
 import ovh.kweb.mail.ui.calendar.rememberLocale
@@ -83,7 +84,7 @@ fun EditContactScreen(contactId: String?, onBack: () -> Unit, onSaved: () -> Uni
     // The view model belongs to this visit (the store of its route, see ScreenStores): it survives a rotation and goes with the screen.
     val app = LocalContext.current.applicationContext as Application
     val accountSession = LocalAccountSession.current
-    val vm: EditContactViewModel = viewModel(factory = viewModelFactory { initializer { EditContactViewModel(app, accountSession, contactId, account) } })
+    val vm: EditContactViewModel = viewModel(factory = viewModelFactory { initializer { EditContactViewModel(app, accountSession, contactId, account, savedHandle()) } })
     val state by vm.state.collectAsStateWithLifecycle()
     var confirmDiscard by rememberSaveable { mutableStateOf(false) }
     val form = state.form

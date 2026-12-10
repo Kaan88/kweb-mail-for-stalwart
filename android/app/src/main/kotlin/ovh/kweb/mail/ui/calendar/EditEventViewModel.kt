@@ -3,7 +3,9 @@ package ovh.kweb.mail.ui.calendar
 import ovh.kweb.mail.accounts.AccountSession
 import android.app.Application
 import android.util.Log
+import android.os.Bundle
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -56,12 +58,25 @@ class EditEventViewModel(
     private val startAt: String? = null,
     /** A place for an entry that is being changed: the form opens with it and counts as changed. */
     private val place: String? = null,
+    /** The screen's saved state: a changed form is kept in it when Android ends the process (see [EventFormState]). */
+    saved: SavedStateHandle? = null,
 ) : AndroidViewModel(app) {
     private val backend = eventFormBackend({ session.core }, account)
     private val saver = EventSaver(backend)
     private val stateFlow = MutableStateFlow(EditState(creating = eventId == null))
     private val doneChannel = Channel<Unit>(Channel.BUFFERED)
     private var loadJob: Job? = null
+
+    /** A changed form kept when the process ended, put back by the first read instead of the one it makes. */
+    private var restored: Pair<EventForm, EventForm?>? = EventFormState.read(saved?.get<Bundle>(FORM_KEY)?.getString(FORM_KEY))
+
+    init {
+        saved?.setSavedStateProvider(FORM_KEY) {
+            val now = stateFlow.value
+            val text = now.form?.takeIf { now.phase == EditPhase.READY }?.let { EventFormState.write(it, now.initial) }
+            Bundle().apply { if (text != null) putString(FORM_KEY, text) }
+        }
+    }
 
     val state: StateFlow<EditState> get() = stateFlow
 
@@ -95,12 +110,15 @@ class EditEventViewModel(
                     if (prefill != null) EventPrefills.apply(blank, prefill) else blank
                 }
                 val readOnly = detail != null && !detail.mayWrite
+                // The form the user had changed before Android ended the process comes back as it was, with what it was opened with.
+                val back = restored?.takeIf { !readOnly }
+                restored = null
                 stateFlow.update {
                     it.copy(
                         phase = if (readOnly) EditPhase.READ_ONLY else EditPhase.READY,
-                        form = form,
+                        form = back?.first ?: form,
                         // What the form was opened with is the way it was loaded, except a start the caller asked for: that is a change.
-                        initial = loadedForm ?: form,
+                        initial = if (back != null) back.second ?: back.first else loadedForm ?: form,
                         calendars = menu,
                     )
                 }
@@ -166,6 +184,8 @@ class EditEventViewModel(
         }
     }
 }
+
+private const val FORM_KEY = "kweb.event_form"
 
 /** Putting an [EventPrefill] into the blank form of a new entry. Nothing is saved: the user sees the form and saves it. */
 internal object EventPrefills {

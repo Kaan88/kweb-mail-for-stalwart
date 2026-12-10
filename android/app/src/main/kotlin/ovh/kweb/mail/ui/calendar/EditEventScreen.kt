@@ -91,6 +91,7 @@ import java.time.format.FormatStyle
 import java.util.Locale
 import ovh.kweb.mail.R
 import ovh.kweb.mail.ui.theme.KwebSwitch
+import ovh.kweb.mail.ui.savedHandle
 import ovh.kweb.mail.ui.list.Groups
 import uniffi.kweb_core.Frequency
 
@@ -107,7 +108,7 @@ fun EditEventScreen(eventId: String?, startHint: String?, onBack: () -> Unit, on
     val app = LocalContext.current.applicationContext as Application
     val accountSession = LocalAccountSession.current
     val vm: EditEventViewModel = viewModel(
-        factory = viewModelFactory { initializer { EditEventViewModel(app, accountSession, eventId, startHint, account, prefill, startAt, place) } },
+        factory = viewModelFactory { initializer { EditEventViewModel(app, accountSession, eventId, startHint, account, prefill, startAt, place, savedHandle()) } },
     )
     val state by vm.state.collectAsStateWithLifecycle()
     var confirmDiscard by remember { mutableStateOf(false) }
