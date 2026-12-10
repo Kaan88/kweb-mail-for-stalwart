@@ -1,5 +1,10 @@
 package ovh.kweb.mail.ui.compose
 
+import kotlin.math.roundToInt
+import androidx.compose.ui.unit.DpSize
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -10,6 +15,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -112,6 +118,8 @@ fun RecipientField(
     var focused by remember { mutableStateOf(false) }
     var hadFocus by remember { mutableStateOf(false) }
     var widthPx by remember { mutableIntStateOf(0) }
+    // Where the typing slot after the last chip is, in the field box: offset and size.
+    var slot by remember { mutableStateOf<Pair<Offset, IntSize>?>(null) }
     val colors = MaterialTheme.colorScheme
     val invalid = stringResource(R.string.compose_invalid_address)
     // The suggestion a hardware keyboard's Enter or Tab takes; the first one until the arrow keys move it.
@@ -128,20 +136,22 @@ fun RecipientField(
                     color = colors.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyLarge,
                 )
-                FlowRow(
-                    Modifier.weight(1f),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.Center,
-                ) {
-                    addresses.forEach { Chip(it, Recipients.chipLabel(it, addresses), onOpen = { onOpen(it) }, onRemove = { onRemove(it) }) }
+                // The typing field is a layer behind the chips: when it is not in use it fills the row (a tap anywhere
+                // focuses it) and takes no line of its own; in use it sits where a placeholder after the last chip is.
+                Box(Modifier.weight(1f).heightIn(min = 48.dp)) {
+                    val expanded = focused || text.isNotEmpty()
+                    val slotNow = slot
+                    val fieldModifier = if (expanded && slotNow != null) {
+                        Modifier
+                            .offset { IntOffset(slotNow.first.x.roundToInt(), slotNow.first.y.roundToInt()) }
+                            .size(with(LocalDensity.current) { DpSize(slotNow.second.width.toDp(), slotNow.second.height.toDp()) })
+                    } else {
+                        Modifier.fillMaxSize()
+                    }
                     BasicTextField(
                         value = text,
                         onValueChange = onText,
-                        modifier = Modifier
-                            .weight(1f)
-                            // Room to start typing beside the chips; once something is typed it takes a line of its own if needed.
-                            .widthIn(min = if (text.isEmpty()) 48.dp else 120.dp)
-                            .height(48.dp)
+                        modifier = fieldModifier
                             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
                             .onFocusChanged {
                                 focused = it.isFocused
@@ -187,8 +197,24 @@ fun RecipientField(
                                 if (text.isNotBlank()) onCommit() else focusManager.moveFocus(androidx.compose.ui.focus.FocusDirection.Next)
                             },
                         ),
-                        decorationBox = { inner -> Box(Modifier.fillMaxWidth().height(48.dp), contentAlignment = Alignment.CenterStart) { inner() } },
+                        decorationBox = { inner -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { inner() } },
                     )
+                    FlowRow(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.Center,
+                    ) {
+                        addresses.forEach { Chip(it, Recipients.chipLabel(it, addresses), onOpen = { onOpen(it) }, onRemove = { onRemove(it) }) }
+                        if (expanded) {
+                            Spacer(
+                                Modifier
+                                    .weight(1f)
+                                    .widthIn(min = if (text.isEmpty()) 48.dp else 120.dp)
+                                    .height(48.dp)
+                                    .onGloballyPositioned { slot = it.positionInParent() to it.size },
+                            )
+                        }
+                    }
                 }
                 // Level with the label of the line, not with the top of the row.
                 if (trailing != null) Box(Modifier.height(48.dp), contentAlignment = Alignment.Center) { trailing() }
