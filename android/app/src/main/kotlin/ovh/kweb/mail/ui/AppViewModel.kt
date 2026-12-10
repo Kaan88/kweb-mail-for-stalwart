@@ -466,7 +466,7 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
 
     /** A message was handed over for sending: back to the list. */
     fun sent() {
-        stackFlow.value = BackStack.afterSend(HomeSetting.enabled.value)
+        stackFlow.update { BackStack.afterSend(it, HomeSetting.enabled.value) }
     }
 
     /**
@@ -497,6 +497,29 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
                     runCatching { core.notificationSwiped(messageId) }
                     if (androidId != 0) runCatching { Notifier(app).cancelMail(record, androidId) }
                 }
+            }
+        }
+    }
+
+    private var startingWrite = false
+
+    /** "Write to" on an address: a new message to [to] over the screen that is up. One at a time: a double tap makes one draft. */
+    fun writeTo(to: uniffi.kweb_core.Address) {
+        val core = sessionFlow.value?.core ?: return
+        if (startingWrite) return
+        startingWrite = true
+        viewModelScope.launch {
+            try {
+                // Not cancellable: a draft the core made must reach the screen.
+                val draftId = withContext(kotlinx.coroutines.NonCancellable) { DraftLauncher.create(core, DraftKind.New) }
+                open(Route.Compose(draftId, to))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: kotlin.Exception) {
+                Log.w(Background.TAG, "starting a message to an address failed: ${e.javaClass.simpleName}")
+                messageChannel.send(R.string.compose_start_failed)
+            } finally {
+                startingWrite = false
             }
         }
     }

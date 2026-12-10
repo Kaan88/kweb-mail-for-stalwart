@@ -241,7 +241,12 @@ fun FilesScreen(bottomBar: @Composable () -> Unit, appSnackbar: SnackbarHostStat
             }
         },
         bottomBar = bottomBar,
-        snackbarHost = { SnackbarHost(appSnackbar) },
+        snackbarHost = {
+            androidx.compose.foundation.layout.Column {
+                ovh.kweb.mail.ui.sending.SendingBars()
+                SnackbarHost(appSnackbar)
+            }
+        },
         floatingActionButton = {
             if (state.mayAdd && !state.selecting) {
                 Box {

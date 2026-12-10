@@ -52,7 +52,9 @@ import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import ovh.kweb.mail.ui.frozenWhile
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -161,7 +163,14 @@ fun EditEventScreen(eventId: String?, startHint: String?, onBack: () -> Unit, on
                 NoticeBar(it.resolve(LocalResources.current), error = true, action = stringResource(R.string.cal_dismiss) to vm::dismissError)
             }
             when {
-                form != null && state.phase == EditPhase.READY -> Form(form, state, vm::edit, vm::setAllDay)
+                // Frozen while saving: what is typed then would not be saved (see EditEventViewModel.edit).
+                form != null && state.phase == EditPhase.READY -> {
+                    val focus = androidx.compose.ui.platform.LocalFocusManager.current
+                    LaunchedEffect(state.saving) { if (state.saving) focus.clearFocus() }
+                    CompositionLocalProvider(ovh.kweb.mail.ui.LocalFormFrozen provides state.saving) {
+                        Box(Modifier.frozenWhile(state.saving)) { Form(form, state, vm::edit, vm::setAllDay) }
+                    }
+                }
                 state.phase == EditPhase.LOADING -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                 else -> Column(
                     Modifier.fillMaxSize().padding(32.dp),
@@ -468,6 +477,7 @@ private fun TextRow(shape: Shape, label: String, value: String, onValue: (String
     TextField(
         value = value,
         onValueChange = onValue,
+        enabled = !ovh.kweb.mail.ui.LocalFormFrozen.current,
         label = { Text(label) },
         singleLine = singleLine,
         minLines = if (singleLine) 1 else 3,

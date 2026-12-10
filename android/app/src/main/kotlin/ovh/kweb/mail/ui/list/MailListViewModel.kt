@@ -31,7 +31,6 @@ import ovh.kweb.mail.ui.UiMessage
 import ovh.kweb.mail.ui.UiPrefs
 import ovh.kweb.mail.ui.folders.SpamRules
 import ovh.kweb.mail.ui.compose.DraftLauncher
-import ovh.kweb.mail.ui.compose.Outbox
 import ovh.kweb.mail.ui.compose.SendRules
 import ovh.kweb.mail.ui.mailextras.CoreMailExtrasBackend
 import ovh.kweb.mail.ui.mailextras.LabelStore
@@ -40,7 +39,6 @@ import uniffi.kweb_core.ConnectionStatus
 import uniffi.kweb_core.DraftKind
 import uniffi.kweb_core.ListFilter
 import uniffi.kweb_core.Mailbox
-import uniffi.kweb_core.PendingSend
 import uniffi.kweb_core.ThreadRow
 import uniffi.kweb_core.Exception as CoreException
 
@@ -86,10 +84,8 @@ data class MailListState(
     val scheduled: Int? = null,
     /** The list was opened by a Home tile (and no folder or filter was chosen since): Back goes straight to Home. */
     val fromHome: Boolean = false,
-    /** Messages that are held back or wait for a connection to be sent. */
+    /** Messages that wait to be sent and whose Undo has run out (those still in it have the app's sending bar). */
     val waiting: Int = 0,
-    /** The message just sent whose Undo is still on offer; cleared by a timer when the core lets it go. */
-    val holding: PendingSend? = null,
     /** The conversations chosen for an action (their thread ids, see [SelectionRules]); empty when nothing is being chosen. */
     val selection: Set<String> = emptySet(),
     /** The rows are single messages (conversation view off, or a label's list), so a row is known by its message id ([SelectionRules.key]). */
@@ -137,7 +133,8 @@ class MailListViewModel(app: Application, private val session: AccountSession) :
     private val reloads = Channel<Unit>(Channel.CONFLATED)
     private val eventChannel = Channel<ListEvent>(Channel.BUFFERED)
     private var startingDraft = false
-    private var holdJob: Job? = null
+    /** A read of the outbox when the next Undo runs out: the message moves from its sending bar to the quiet count. */
+    private var windowJob: Job? = null
     private var scheduledJob: Job? = null
 
     val state: StateFlow<MailListState> get() = stateFlow
@@ -159,7 +156,6 @@ class MailListViewModel(app: Application, private val session: AccountSession) :
         // One loader, so that a burst of changes costs one read and loads never overlap.
         viewModelScope.launch { reloads.receiveAsFlow().collect { load() } }
         viewModelScope.launch { session.cacheChanges.collect { reload() } }
-        viewModelScope.launch { Outbox.sent(session.record.id).collect { hold(it) } }
         // Before the first sync: whether it is running or why it could not finish.
         viewModelScope.launch {
             combine(session.status, stateFlow.map { it.synced }.distinctUntilChanged()) { status, synced -> status to synced }.collect { (status, synced) ->
@@ -172,7 +168,7 @@ class MailListViewModel(app: Application, private val session: AccountSession) :
                 when (signedIn) {
                     true -> reload()
                     false -> {
-                        holdJob?.cancel()
+                        windowJob?.cancel()
                         labels.reset()
                         stateFlow.value = MailListState()
                         listState.requestScrollToItem(0)
@@ -636,45 +632,6 @@ class MailListViewModel(app: Application, private val session: AccountSession) :
         }
     }
 
-    /**
-     * [pending] is held back: the list shows "Sending…" with Undo from its state until the core lets
-     * it go. A timer here clears it, so a rotation or another event does not take the offer away.
-     */
-    private fun hold(pending: PendingSend) {
-        val left = SendRules.remainingMillis(pending.sendAt, System.currentTimeMillis(), UiPrefs(getApplication()).undoSeconds)
-        if (left <= 0) return
-        if (stateFlow.value.holding == pending) return
-        holdJob?.cancel()
-        stateFlow.update { it.copy(holding = pending) }
-        holdJob = viewModelScope.launch {
-            delay(left)
-            stateFlow.update { if (it.holding?.draftId == pending.draftId) it.copy(holding = null) else it }
-            reload()
-        }
-    }
-
-    /** Undo on "Sending…": the core hands the message back as a draft and the screen opens it. */
-    fun undoSend(draftId: String) {
-        if (stateFlow.value.holding?.draftId == draftId) {
-            holdJob?.cancel()
-            stateFlow.update { it.copy(holding = null) }
-        }
-        viewModelScope.launch {
-            try {
-                withContext(Dispatchers.IO) { session.core.undoSend(draftId) }
-                eventChannel.send(ListEvent.OpenDraft(draftId))
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: CoreException.Invalid) {
-                eventChannel.send(ListEvent.Message(R.string.send_undo_too_late))
-            } catch (e: Exception) {
-                Log.w(Background.TAG, "undoing a send failed", e)
-                eventChannel.send(ListEvent.Message(R.string.send_undo_failed))
-            }
-            reload()
-        }
-    }
-
     fun undo(event: ListEvent.Undo) =
         submit(event.messageIds.groupBy { event.homes[it] ?: event.mailboxId }.flatMap { (folder, ids) -> MailActions.move(ids, folder) })
 
@@ -751,25 +708,26 @@ class MailListViewModel(app: Application, private val session: AccountSession) :
             try {
                 val core = session.core
                 val pending = core.pendingSends()
-                OutboxRead(ListRules.failedDraft(core.drafts())?.id, ListRules.waiting(pending), ListRules.holding(pending, System.currentTimeMillis()), pending.map { it.draftId }.toSet())
+                val now = System.currentTimeMillis()
+                val hold = UiPrefs(getApplication()).undoSeconds
+                OutboxRead(ListRules.failedDraft(core.drafts())?.id, SendRules.waitingAfterWindow(pending, now, hold), SendRules.nextWindowEnd(pending, now, hold))
             } catch (e: CoreException) {
                 Log.d(Background.TAG, "reading the outbox failed: ${e.javaClass.simpleName}")
                 null
             }
         } ?: return
-        // A held message the core no longer has (taken back, or gone out) loses its Undo.
-        stateFlow.update {
-            it.copy(
-                failedDraftId = outbox.failedDraftId,
-                waiting = outbox.waiting,
-                holding = it.holding?.takeIf { held -> held.draftId in outbox.pendingIds },
-            )
+        stateFlow.update { it.copy(failedDraftId = outbox.failedDraftId, waiting = outbox.waiting) }
+        // When an Undo runs out the message joins the quiet count (a pass may change nothing in the cache then).
+        windowJob?.cancel()
+        windowJob = outbox.nextWindowEnd?.let { left ->
+            viewModelScope.launch {
+                delay(left + 50)
+                reload()
+            }
         }
-        // A message sent before the list was on screen (or before a restart of the process) is still held.
-        outbox.holding?.let { hold(it) }
     }
 
-    private class OutboxRead(val failedDraftId: String?, val waiting: Int, val holding: PendingSend?, val pendingIds: Set<String>)
+    private class OutboxRead(val failedDraftId: String?, val waiting: Int, val nextWindowEnd: Long?)
 
     private fun MailListState.sameQuestion(asked: MailListState) =
         selectedId == asked.selectedId && selectedLabelId == asked.selectedLabelId && filter == asked.filter && limit == asked.limit &&

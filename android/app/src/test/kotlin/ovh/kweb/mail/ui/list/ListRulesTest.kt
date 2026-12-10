@@ -9,7 +9,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.kweb_core.Draft
 import uniffi.kweb_core.Protection
-import uniffi.kweb_core.PendingSend
 
 class ListRulesTest {
     private fun draft(id: String, error: String? = null) =
@@ -24,19 +23,6 @@ class ListRulesTest {
         assertEquals("b", ListRules.failedDraft(listOf(draft("a"), draft("b", "refused"), draft("c", "refused")))?.id)
 
     @Test fun noRefusedDraftNoBar() = assertNull(ListRules.failedDraft(listOf(draft("a"), draft("b"))))
-
-    @Test fun waitingCountsEveryPendingMessage() {
-        assertEquals(0, ListRules.waiting(emptyList()))
-        assertEquals(2, ListRules.waiting(listOf(PendingSend("a", "s", 1), PendingSend("b", "s", 2))))
-    }
-
-    @Test fun theHeldMessageIsTheLastOneStillInTheFuture() {
-        val pending = listOf(PendingSend("a", "s", 100), PendingSend("b", "s", 108), PendingSend("c", "s", 90))
-        assertEquals("b", ListRules.holding(pending, 99_000)?.draftId)
-        assertEquals("b", ListRules.holding(pending, 105_000)?.draftId)
-        assertNull(ListRules.holding(pending, 108_000))
-        assertNull(ListRules.holding(emptyList(), 0))
-    }
 
     private fun folder(role: String?) = Mailbox("m", "m", role, null, 0u, 0u, 0u, false)
 

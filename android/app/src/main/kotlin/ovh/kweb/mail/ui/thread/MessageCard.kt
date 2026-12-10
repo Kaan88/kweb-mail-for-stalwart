@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -122,6 +123,8 @@ class CardActions(
     val onCryptoChip: () -> Unit = {},
     /** A tap on the sender mark (it opens the explanation). */
     val onSenderChip: () -> Unit = {},
+    /** A tap on the sender's picture or on an address in the details: the address sheet. Null where it does not apply (shared mail). */
+    val onAddress: ((Address) -> Unit)? = null,
 )
 
 /**
@@ -243,7 +246,16 @@ private fun ExpandedHeader(
     }
     Column(Modifier.fillMaxWidth().clickable(onClick = actions.onToggle).padding(start = 12.dp, top = 12.dp, bottom = 8.dp, end = 4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Avatar(initial, size = 36.dp, strong = true)
+            val from = Address(header.fromName, header.fromEmail)
+            val onAddress = actions.onAddress
+            if (onAddress != null) {
+                val show = stringResource(R.string.address_show, ThreadRules.fullAddress(from))
+                Box(Modifier.clip(androidx.compose.foundation.shape.CircleShape).clickable(onClickLabel = show, role = androidx.compose.ui.semantics.Role.Button) { onAddress(from) }) {
+                    Avatar(initial, size = 36.dp, strong = true)
+                }
+            } else {
+                Avatar(initial, size = 36.dp, strong = true)
+            }
             Column(Modifier.weight(1f)) {
                 Text(sender, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (names != null) {
@@ -301,6 +313,7 @@ private fun ExpandedHeader(
             )
         }
         if (showDetails) {
+            val onAddress = actions.onAddress
             SelectionContainer {
                 Column(Modifier.padding(top = 8.dp)) {
                     refused.filter { it.reply.isNotBlank() }.forEach {
@@ -310,15 +323,29 @@ private fun ExpandedHeader(
                             style = MaterialTheme.typography.bodySmall,
                         )
                     }
-                    DetailLine(R.string.thread_from, listOf(Address(header.fromName, header.fromEmail)))
-                    DetailLine(R.string.thread_to, to)
-                    DetailLine(R.string.thread_cc, cc)
-                    Text(
-                        fullTime(header.receivedAt),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.bodySmall,
-                    )
+                    // Without the sheet (shared mail) the lines stay one selectable text each.
+                    if (onAddress == null) {
+                        DetailLine(R.string.thread_from, listOf(Address(header.fromName, header.fromEmail)))
+                        DetailLine(R.string.thread_to, to)
+                        DetailLine(R.string.thread_cc, cc)
+                    }
                 }
+            }
+            // Each address its own item: a tap opens the sheet (Copy is there).
+            if (onAddress != null) {
+                Column {
+                    AddressLine(R.string.thread_from, listOf(Address(header.fromName, header.fromEmail)), onAddress)
+                    AddressLine(R.string.thread_to, to, onAddress)
+                    AddressLine(R.string.thread_cc, cc, onAddress)
+                }
+            }
+            SelectionContainer {
+                Text(
+                    fullTime(header.receivedAt),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(top = if (onAddress == null) 0.dp else 4.dp),
+                )
             }
         }
     }
@@ -391,6 +418,36 @@ private fun MessageMenu(actions: CardActions) {
                     text = { Text(stringResource(R.string.assistant_explain)) },
                     leadingIcon = { Icon(painterResource(R.drawable.ic_assistant), contentDescription = null) },
                     onClick = { open = false; explain() },
+                )
+            }
+        }
+    }
+}
+
+/** "To:" and then each address as an item of its own that opens the address sheet; at least 48 dp high to tap. */
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+@Composable
+private fun AddressLine(labelRes: Int, addresses: List<Address>, onAddress: (Address) -> Unit) {
+    if (addresses.isEmpty()) return
+    androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth()) {
+        Box(Modifier.heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
+            Text(stringResource(labelRes), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        addresses.forEachIndexed { index, address ->
+            val full = ThreadRules.fullAddress(address)
+            val show = stringResource(R.string.address_show, full)
+            Box(
+                Modifier
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(onClickLabel = show, role = androidx.compose.ui.semantics.Role.Button) { onAddress(address) }
+                    .padding(horizontal = 4.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                Text(
+                    full + if (index < addresses.lastIndex) "," else "",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
                 )
             }
         }

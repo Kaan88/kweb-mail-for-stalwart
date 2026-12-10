@@ -142,12 +142,18 @@ import uniffi.kweb_core.AiTask
 import uniffi.kweb_core.FormatKind
 import uniffi.kweb_core.RewriteStyle
 
+/** The styles kept for the next word, saved over a rotation by name (a link is never one of them). */
+private val PendingStylesSaver = androidx.compose.runtime.saveable.Saver<Set<FormatKind>, ArrayList<String>>(
+    save = { ArrayList(FormatRules.styleNames(it)) },
+    restore = { FormatRules.stylesNamed(it) },
+)
+
 /** The words a link is being added to, and the address to start the dialog with. */
 private data class LinkTarget(val start: Int, val end: Int, val initial: String)
 
 /**
  * Writing a message: the draft with [draftId] from the core. [onLeave] goes back, [onSent] goes
- * to the mail list, where the core's hold-back is shown with Undo.
+ * back to where it was written from; the app's sending bar shows the core's hold-back with Undo there.
  */
 @Composable
 fun ComposeScreen(draftId: String, prefillTo: Address?, onLeave: () -> Unit, onSent: () -> Unit) {
@@ -166,8 +172,11 @@ fun ComposeScreen(draftId: String, prefillTo: Address?, onLeave: () -> Unit, onS
 
     LaunchedEffect(vm) { vm.start() }
 
-    // The text field keeps its own value so that the selection is known; it is rebuilt from the view model, never saved.
-    var bodyField by remember { mutableStateOf(TextFieldValue(s.body)) }
+    // The text field keeps its own value so that the selection is known; the text is rebuilt from the view model, never
+    // saved. The selection is saved, so a rotation keeps the cursor where it was (clamped to the text it comes back to).
+    var savedSelection by rememberSaveable { mutableStateOf(intArrayOf(0, 0)) }
+    var bodyField by remember { mutableStateOf(TextFieldValue(s.body, FormatRules.clampedRange(savedSelection, s.body.length))) }
+    LaunchedEffect(bodyField.selection) { savedSelection = intArrayOf(bodyField.selection.start, bodyField.selection.end) }
     // A change made elsewhere (a new sender's signature) reaches the field in the same composition,
     // not an effect later, so no keystroke is applied to the text it replaced; the cursor moves with
     // the text around it.
@@ -187,8 +196,9 @@ fun ComposeScreen(draftId: String, prefillTo: Address?, onLeave: () -> Unit, onS
     // Rich text: a style turned on with nothing selected applies to the text typed next, and one
     // turned off at the end of a run stops the run there; a link is asked for in a dialog over
     // exactly the selected words.
-    var pending by remember { mutableStateOf(emptySet<FormatKind>()) }
-    var pendingOff by remember { mutableStateOf(emptySet<FormatKind>()) }
+    // Both survive a rotation: a style turned on for the next word is still on when the screen comes back.
+    var pending by rememberSaveable(stateSaver = PendingStylesSaver) { mutableStateOf(emptySet<FormatKind>()) }
+    var pendingOff by rememberSaveable(stateSaver = PendingStylesSaver) { mutableStateOf(emptySet<FormatKind>()) }
     var linkTarget by remember { mutableStateOf<LinkTarget?>(null) }
 
     // The AI assistant: rewrites the user's own text only; the result is shown in a sheet and replaces on request.
@@ -211,15 +221,22 @@ fun ComposeScreen(draftId: String, prefillTo: Address?, onLeave: () -> Unit, onS
     // Smart completion: a name after a greeting, the rest of a sign-off. Worked out here from the field's text and
     // selection, on the device only, and shown as one chip above the keyboard while the body has the focus.
     val completionOn = remember { prefs.smartCompletion }
-    var bodyFocused by remember { mutableStateOf(false) }
+    // Saved, so that after a rotation the text field has the keyboard again (and the cursor where it was), not the To field.
+    var bodyFocused by rememberSaveable { mutableStateOf(false) }
+    val bodyHadFocus = remember { bodyFocused }
     // A style kept for the next word is dropped when the cursor is moved without typing. An IME
     // change that leaves the cursor where it is clears the flag through the text it changed.
     // A cursor moved (not typed) to the end of a run does not continue it: the run's styles are
     // kept off for what is typed or pasted there, until the user turns one on (Gmail continues a
     // run only while the user is typing on from it).
     var typing by remember { mutableStateOf(false) }
+    // The first run is the field being set up (a new screen, or the same one after a rotation): it moves nothing, so the
+    // styles kept for the next word (saved over the rotation) stay.
+    var fieldSetUp by remember { mutableStateOf(false) }
     LaunchedEffect(bodyField.selection, bodyField.text) {
-        if (typing) {
+        if (!fieldSetUp) {
+            fieldSetUp = true
+        } else if (typing) {
             typing = false
         } else {
             pending = emptySet()
@@ -413,7 +430,7 @@ fun ComposeScreen(draftId: String, prefillTo: Address?, onLeave: () -> Unit, onS
     // A new message starts in the To field. An answer is already addressed.
     val ready = s.ready
     LaunchedEffect(ready) {
-        if (ready && s.to.isEmpty()) runCatching { toFocus.requestFocus() }
+        if (ready && s.to.isEmpty() && !bodyHadFocus) runCatching { toFocus.requestFocus() }
     }
     BackHandler { if (s.ready) vm.leave() else onLeave() }
     var confirmDiscard by rememberSaveable { mutableStateOf(false) }
@@ -514,7 +531,7 @@ fun ComposeScreen(draftId: String, prefillTo: Address?, onLeave: () -> Unit, onS
             }
             Phase.Ready -> Column(Modifier.padding(padding).fillMaxSize()) {
                 Notices(s, vm)
-                Form(s, vm, toFocus, bodyField, onBodyFocus = { bodyFocused = it }, onEnter = {
+                Form(s, vm, toFocus, bodyField, restoreBodyFocus = bodyHadFocus, onBodyFocus = { bodyFocused = it }, onEnter = {
                     val selection = bodyField.selection
                     if (vm.state.sending || !selection.collapsed || bodyField.text != vm.state.body) {
                         false
@@ -893,6 +910,8 @@ private fun Form(
     vm: ComposeViewModel,
     toFocus: FocusRequester,
     body: TextFieldValue,
+    /** The text had the keyboard before the screen was made again (a rotation): it gets it back. */
+    restoreBodyFocus: Boolean,
     onBodyFocus: (Boolean) -> Unit,
     onEnter: () -> Boolean,
     onBody: (TextFieldValue) -> Unit,
@@ -900,6 +919,7 @@ private fun Form(
     val colors = MaterialTheme.colorScheme
     val subjectFocus = remember { FocusRequester() }
     val bodyFocus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { if (restoreBodyFocus) runCatching { bodyFocus.requestFocus() } }
     // The line being written is kept in view: the form scrolls so the cursor stands above the
     // keyboard (and the bars over it) as the text grows, also below the quote.
     val cursorInView = remember { BringIntoViewRequester() }
@@ -911,6 +931,17 @@ private fun Form(
         if (!bodyHasFocus || layout.layoutInput.text.text != body.text) return@LaunchedEffect
         val cursor = layout.getCursorRect(body.selection.end.coerceIn(0, body.text.length))
         cursorInView.bringIntoView(Rect(cursor.left, cursor.top - cursorMargin, cursor.right, cursor.bottom + cursorMargin))
+    }
+    // The recipient a tap on its chip opened the address sheet for, and its field.
+    var recipientSheet by remember { mutableStateOf<Pair<Field, Address>?>(null) }
+    recipientSheet?.let { (field, address) ->
+        ovh.kweb.mail.ui.address.AddressSheet(
+            address,
+            onDismiss = { recipientSheet = null },
+            inCompose = true,
+            onRemove = { vm.remove(field, address) },
+            onSwitch = { vm.replace(field, address, it) },
+        )
     }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
         if (s.identities.size > 1) {
@@ -935,6 +966,8 @@ private fun Form(
                 onCommit = { vm.commit(field) },
                 onRemove = { vm.remove(field, it) },
                 onPick = { vm.pick(field, it) },
+                onOpen = { if (!s.sending) recipientSheet = field to it },
+                onDismissSuggestions = vm::clearSuggestions,
                 focusRequester = if (field == Field.To) toFocus else null,
                 trailing = if (field == Field.To && !s.ccBccOpen) {
                     { CcBccToggle(vm::openCcBcc) }

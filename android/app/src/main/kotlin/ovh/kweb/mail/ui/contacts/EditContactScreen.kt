@@ -40,7 +40,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextField
 import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import ovh.kweb.mail.ui.frozenWhile
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -80,11 +82,11 @@ import ovh.kweb.mail.ui.list.Groups
  * changes go; [onSaved] is called once the core has the contact.
  */
 @Composable
-fun EditContactScreen(contactId: String?, onBack: () -> Unit, onSaved: () -> Unit, account: String? = null) {
+fun EditContactScreen(contactId: String?, onBack: () -> Unit, onSaved: () -> Unit, account: String? = null, prefill: uniffi.kweb_core.Address? = null) {
     // The view model belongs to this visit (the store of its route, see ScreenStores): it survives a rotation and goes with the screen.
     val app = LocalContext.current.applicationContext as Application
     val accountSession = LocalAccountSession.current
-    val vm: EditContactViewModel = viewModel(factory = viewModelFactory { initializer { EditContactViewModel(app, accountSession, contactId, account, savedHandle()) } })
+    val vm: EditContactViewModel = viewModel(factory = viewModelFactory { initializer { EditContactViewModel(app, accountSession, contactId, account, prefill, savedHandle()) } })
     val state by vm.state.collectAsStateWithLifecycle()
     var confirmDiscard by rememberSaveable { mutableStateOf(false) }
     val form = state.form
@@ -136,7 +138,14 @@ fun EditContactScreen(contactId: String?, onBack: () -> Unit, onSaved: () -> Uni
                 NoticeBar(it.resolve(LocalResources.current), error = true, action = stringResource(R.string.contacts_dismiss) to vm::dismissError)
             }
             when {
-                form != null && state.phase == EditContactPhase.READY -> Form(form, state, vm::edit)
+                // Frozen while saving: what is typed then would not be saved (see EditContactViewModel.edit).
+                form != null && state.phase == EditContactPhase.READY -> {
+                    val focus = androidx.compose.ui.platform.LocalFocusManager.current
+                    LaunchedEffect(state.saving) { if (state.saving) focus.clearFocus() }
+                    CompositionLocalProvider(ovh.kweb.mail.ui.LocalFormFrozen provides state.saving) {
+                        Box(Modifier.frozenWhile(state.saving)) { Form(form, state, vm::edit) }
+                    }
+                }
                 state.phase == EditContactPhase.LOADING -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                 else -> Column(
                     Modifier.fillMaxSize().padding(32.dp),
@@ -311,6 +320,7 @@ private fun FieldRow(shape: Shape, label: String, value: String, onValue: (Strin
     TextField(
         value = value,
         onValueChange = onValue,
+        enabled = !ovh.kweb.mail.ui.LocalFormFrozen.current,
         label = { Text(label) },
         singleLine = kind != Kind.NOTES,
         minLines = if (kind == Kind.NOTES) 3 else 1,
@@ -337,6 +347,7 @@ private fun ValueLine(shape: Shape, hint: String, row: FormRow, kind: Kind, onVa
         TextField(
             value = row.value,
             onValueChange = onValue,
+            enabled = !ovh.kweb.mail.ui.LocalFormFrozen.current,
             label = { Text(hint) },
             singleLine = kind != Kind.POSTAL,
             keyboardOptions = keyboard(kind),

@@ -14,10 +14,10 @@ import uniffi.kweb_core.DraftKind
 import uniffi.kweb_core.PendingSend
 
 /**
- * Hands a message that was just sent from the compose screen to the mail list, which shows
- * "Sending…" with Undo until the core lets it go. A process-wide channel and not a field of a view
- * model because the two screens do not know each other and the list is not on screen while the
- * message is written. One reader: the list's view model.
+ * Hands a message that was just sent from the compose screen to the account's sending host
+ * ([ovh.kweb.mail.ui.sending.SendingViewModel]), which shows "Sending…" with Undo over whatever screen
+ * the user lands on until the core lets it go. A process-wide channel and not a field of a view model
+ * because the compose screen may be gone when the core answers. One reader per account: that host.
  */
 object Outbox {
     /** A message sent from account [accountId]. */
@@ -25,7 +25,7 @@ object Outbox {
 
     private val channel = Channel<Sent>(Channel.BUFFERED)
 
-    /** What was sent from [accountId]; the list of another account does not show it (its Undo would be for the wrong account). */
+    /** What was sent from [accountId]; the host of another account does not show it (its Undo would be for the wrong account). */
     fun sent(accountId: String): Flow<PendingSend> = channel.receiveAsFlow().filter { it.accountId == accountId }.map { it.pending }
 
     fun announce(accountId: String, pending: PendingSend) {
@@ -33,14 +33,39 @@ object Outbox {
     }
 }
 
-/** How long Undo is offered, as the list works it out from the core's answer. */
+/** How long Undo is offered, as the app works it out from the core's answer. */
 object SendRules {
+    /** How often the count on a bar is drawn again. */
+    const val TICK_MILLIS = 250L
+
     /**
      * How much of the hold-back of [holdSeconds] (the user's Undo time) is left for a message that goes out at [sendAtSeconds]: at most
      * the whole hold-back (a clock that is off must not keep the bar for minutes), zero when it has gone.
      */
     fun remainingMillis(sendAtSeconds: Long, nowMillis: Long, holdSeconds: Int = ovh.kweb.mail.ui.ActionRules.DEFAULT_UNDO_SECONDS): Long =
         (sendAtSeconds * 1000 - nowMillis).coerceIn(0, holdSeconds * 1000L)
+
+    /** The whole seconds the bar counts down from: 3 while 2.1 s are left, never below 1 while any time is. */
+    fun secondsLeft(sendAtSeconds: Long, nowMillis: Long, holdSeconds: Int): Int {
+        val left = remainingMillis(sendAtSeconds, nowMillis, holdSeconds)
+        return if (left <= 0) 0 else ((left + 999) / 1000).toInt()
+    }
+
+    /** The messages of [pending] whose Undo is still on offer at [nowMillis], in the order they leave. */
+    fun inWindow(pending: List<PendingSend>, nowMillis: Long, holdSeconds: Int): List<PendingSend> =
+        pending.filter { remainingMillis(it.sendAt, nowMillis, holdSeconds) > 0 }.sortedBy { it.sendAt }
+
+    /** What the list's quiet bar counts: the messages waiting to go out whose Undo has run out (the others have a bar of their own). */
+    fun waitingAfterWindow(pending: List<PendingSend>, nowMillis: Long, holdSeconds: Int): Int =
+        pending.count { remainingMillis(it.sendAt, nowMillis, holdSeconds) <= 0 }
+
+    /** How long until the first Undo of [pending] runs out (when the quiet count changes); null when none is on offer. */
+    fun nextWindowEnd(pending: List<PendingSend>, nowMillis: Long, holdSeconds: Int): Long? =
+        pending.map { remainingMillis(it.sendAt, nowMillis, holdSeconds) }.filter { it > 0 }.minOrNull()
+
+    /** [held] with [pending] in it once (a second announcement of the same draft replaces the first), in the order they leave. */
+    fun withHeld(held: List<PendingSend>, pending: PendingSend): List<PendingSend> =
+        (held.filterNot { it.draftId == pending.draftId } + pending).sortedBy { it.sendAt }
 }
 
 /** Starts drafts for every way into the compose screen. */

@@ -213,6 +213,17 @@ private fun SignedInContent(app: AppViewModel, snackbar: SnackbarHostState) {
             // The Inbox's unread count, the badge on Mail; read from the list's own state, so both sides agree.
             val mailList: MailListViewModel = viewModel()
             val calendar: ovh.kweb.mail.ui.calendar.CalendarViewModel = viewModel()
+            // The messages just sent, with Undo, over whatever screen is up: one host for the account.
+            val sending: ovh.kweb.mail.ui.sending.SendingViewModel = viewModel()
+            val sendingResources = LocalResources.current
+            LaunchedEffect(sending) {
+                sending.events.collect { event ->
+                    when (event) {
+                        is ovh.kweb.mail.ui.sending.SendingEvent.OpenDraft -> app.open(Route.Compose(event.draftId))
+                        is ovh.kweb.mail.ui.sending.SendingEvent.Message -> snackbar.showSnackbar(sendingResources.getString(event.textRes))
+                    }
+                }
+            }
             val unread by remember(mailList) {
                 mailList.state.map { s -> s.mailboxes.firstOrNull { it.role == "inbox" }?.unreadEmails?.toInt() ?: 0 }.distinctUntilChanged()
             }.collectAsStateWithLifecycle(0)
@@ -251,6 +262,19 @@ private fun SignedInContent(app: AppViewModel, snackbar: SnackbarHostState) {
                 )
             }
             val openShare = remember(app) { { kind: uniffi.kweb_core.ShareKind, id: String, name: String -> app.open(Route.Share(kind, id, name)) } }
+            // Where the address sheet (a tap on an address in a message or on a recipient) leads.
+            val addressNav = remember(app, search) {
+                ovh.kweb.mail.ui.address.AddressNav(
+                    write = app::writeTo,
+                    openContact = { app.open(Route.Contact(it)) },
+                    addContact = { app.open(Route.EditContact(null, prefill = it)) },
+                    findMail = { email ->
+                        search.openFrom(null, emptyList())
+                        search.onQueryChange(email)
+                        app.open(Route.Search)
+                    },
+                )
+            }
             // What a screen remembers (its scroll position) is kept while another screen is over it and dropped when its route leaves the stack.
             val stateHolder = rememberSaveableStateHolder()
             val keptKeys = remember { arrayOf(emptySet<String>()) }
@@ -262,7 +286,11 @@ private fun SignedInContent(app: AppViewModel, snackbar: SnackbarHostState) {
                 keptKeys[0] = RouteStateRules.keys(account, live)
             }
             val threadStacks = remember { HashMap<Route, List<Route>>() }
-            CompositionLocalProvider(LocalOpenShare provides openShare) {
+            CompositionLocalProvider(
+                LocalOpenShare provides openShare,
+                ovh.kweb.mail.ui.sending.LocalSending provides sending,
+                ovh.kweb.mail.ui.address.LocalAddressNav provides addressNav,
+            ) {
             // Animated, with the back gesture's preview; each screen's own back handlers still come first.
             RouteHost(stack, account, onBack = app::back, onShowing = {
                 composedRoutes = it
@@ -357,7 +385,7 @@ private fun SignedInContent(app: AppViewModel, snackbar: SnackbarHostState) {
                 }
                 is Route.EditContact -> key(route) {
                     CompositionLocalProvider(LocalViewModelStoreOwner provides app.stores.owner(route)) {
-                        EditContactScreen(route.contactId, onBack = app::back, onSaved = app::contactSaved, account = route.account)
+                        EditContactScreen(route.contactId, onBack = app::back, onSaved = app::contactSaved, account = route.account, prefill = route.prefill)
                     }
                 }
                 // The shared screens: one store per route, and the account is part of every route.
@@ -585,9 +613,19 @@ private fun SignedInContent(app: AppViewModel, snackbar: SnackbarHostState) {
             }
             }
             }
-            // The root screens put it above their bottom bar themselves.
+            // The root screens put these above their bottom bar themselves. Over a message being written the sending bars stay
+            // away (its own Send is there; Undo would open a second compose screen over it).
             if (!BackStack.isRoot(stack.last())) {
-                SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
+                // Over a thread they sit above its Reply bar, so a tap meant for Undo cannot land on Forward once the bar goes.
+                val aboveReplyBar = if (stack.last() is Route.Thread) 80.dp else 0.dp
+                androidx.compose.foundation.layout.Column(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = aboveReplyBar)) {
+                    if (stack.last() !is Route.Compose) {
+                        CompositionLocalProvider(ovh.kweb.mail.ui.sending.LocalSending provides sending) {
+                            ovh.kweb.mail.ui.sending.SendingBars(Modifier.padding(bottom = 8.dp))
+                        }
+                    }
+                    SnackbarHost(snackbar)
+                }
             }
     }
 }

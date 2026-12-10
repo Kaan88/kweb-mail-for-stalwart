@@ -22,6 +22,7 @@ class RouteCodecTest {
             Route.Contact("c1"),
             Route.EditContact(null),
             Route.EditContact("c1"),
+            Route.EditContact(null, prefill = Address("Jane Example", "jane@example.test")),
             Route.SharedMail("acc2", "mb", "m9"),
             Route.SharedEventView("acc2", "e2", null),
             Route.Share(ShareKind.CALENDAR, "cal1", "Work"),

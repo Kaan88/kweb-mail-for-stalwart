@@ -2,6 +2,7 @@ package ovh.kweb.mail.ui.compose
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -29,6 +30,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -38,6 +40,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -51,7 +57,10 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.error
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -92,6 +101,10 @@ fun RecipientField(
     onRemove: (Address) -> Unit,
     onPick: (Address) -> Unit,
     modifier: Modifier = Modifier,
+    /** A tap on a chip: the address sheet. */
+    onOpen: (Address) -> Unit = {},
+    /** Escape: the suggestions close. */
+    onDismissSuggestions: () -> Unit = {},
     focusRequester: FocusRequester? = null,
     trailing: @Composable (() -> Unit)? = null,
 ) {
@@ -101,29 +114,34 @@ fun RecipientField(
     var widthPx by remember { mutableIntStateOf(0) }
     val colors = MaterialTheme.colorScheme
     val invalid = stringResource(R.string.compose_invalid_address)
+    // The suggestion a hardware keyboard's Enter or Tab takes; the first one until the arrow keys move it.
+    var highlighted by remember(suggestions) { mutableIntStateOf(0) }
+    val menuShown = focused && suggestions.isNotEmpty()
 
     Box(modifier.fillMaxWidth().onSizeChanged { widthPx = it.width }) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp)) {
-            Row(Modifier.heightIn(min = 36.dp), verticalAlignment = Alignment.Top) {
+        // Lines of 48 dp: a chip's remove button is a full target, and the label sits level with the first line.
+        Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+            Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.Top) {
                 Text(
                     label,
-                    modifier = Modifier.width(FieldLabelWidth).padding(top = 6.dp),
+                    modifier = Modifier.width(FieldLabelWidth).padding(top = 12.dp),
                     color = colors.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyLarge,
                 )
                 FlowRow(
                     Modifier.weight(1f),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+                    verticalArrangement = Arrangement.Center,
                 ) {
-                    addresses.forEach { Chip(it, onRemove = { _ -> onRemove(it) }) }
+                    addresses.forEach { Chip(it, Recipients.chipLabel(it, addresses), onOpen = { onOpen(it) }, onRemove = { onRemove(it) }) }
                     BasicTextField(
                         value = text,
                         onValueChange = onText,
                         modifier = Modifier
                             .weight(1f)
-                            .widthIn(min = 96.dp)
-                            .height(32.dp)
+                            // Room to start typing beside the chips; once something is typed it takes a line of its own if needed.
+                            .widthIn(min = if (text.isEmpty()) 48.dp else 120.dp)
+                            .height(48.dp)
                             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
                             .onFocusChanged {
                                 focused = it.isFocused
@@ -132,11 +150,25 @@ fun RecipientField(
                                 hadFocus = it.isFocused
                             }
                             .onPreviewKeyEvent {
-                                if (it.key == Key.Enter && it.type == KeyEventType.KeyDown) {
-                                    onCommit()
-                                    true
-                                } else {
-                                    false
+                                if (it.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                when (it.key) {
+                                    // With the menu open, Enter and Tab take the highlighted suggestion, not the half-typed text.
+                                    Key.Enter, Key.NumPadEnter, Key.Tab -> {
+                                        val pick = if (menuShown) Recipients.picked(suggestions, highlighted) else null
+                                        when {
+                                            pick != null -> { onPick(pick); true }
+                                            it.key == Key.Tab -> false
+                                            else -> { onCommit(); true }
+                                        }
+                                    }
+                                    Key.DirectionDown, Key.DirectionUp -> if (menuShown) {
+                                        highlighted = Recipients.moveHighlight(highlighted, suggestions.size, down = it.key == Key.DirectionDown)
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                    Key.Escape -> if (menuShown) { onDismissSuggestions(); true } else false
+                                    else -> false
                                 }
                             }
                             .then(if (marked) Modifier.semantics { error(invalid) } else Modifier),
@@ -155,25 +187,25 @@ fun RecipientField(
                                 if (text.isNotBlank()) onCommit() else focusManager.moveFocus(androidx.compose.ui.focus.FocusDirection.Next)
                             },
                         ),
-                        decorationBox = { inner -> Box(Modifier.fillMaxWidth().height(32.dp), contentAlignment = Alignment.CenterStart) { inner() } },
+                        decorationBox = { inner -> Box(Modifier.fillMaxWidth().height(48.dp), contentAlignment = Alignment.CenterStart) { inner() } },
                     )
                 }
                 // Level with the label of the line, not with the top of the row.
-                if (trailing != null) Box(Modifier.height(36.dp), contentAlignment = Alignment.Center) { trailing() }
+                if (trailing != null) Box(Modifier.height(48.dp), contentAlignment = Alignment.Center) { trailing() }
             }
             if (marked) {
                 Text(
                     invalid,
-                    modifier = Modifier.padding(start = FieldLabelWidth, top = 2.dp),
+                    modifier = Modifier.padding(start = FieldLabelWidth, bottom = 4.dp),
                     color = colors.error,
                     style = MaterialTheme.typography.labelMedium,
                 )
             }
         }
-        if (focused && suggestions.isNotEmpty()) {
+        if (menuShown) {
             Popup(popupPositionProvider = BelowAnchor, properties = PopupProperties(focusable = false)) {
                 val width = with(LocalDensity.current) { widthPx.toDp() }
-                SuggestionMenu(suggestions, onPick, Modifier.width(width - 28.dp))
+                SuggestionMenu(suggestions, highlighted, onPick, Modifier.width(width - 28.dp))
             }
         }
     }
@@ -188,36 +220,67 @@ fun CcBccToggle(onClick: () -> Unit) {
     }
 }
 
-/** A recipient that was accepted: a pill in the secondary container with a small avatar and a remove button. */
+/**
+ * A recipient that was accepted: a pill in the secondary container with a small avatar, the name (the address when two chips
+ * share a name) and a remove button. A tap on the pill opens the address sheet. The row is 48 dp high, the pill 32 dp inside
+ * it, so the remove button is a full 48 dp target without making the pill bigger.
+ */
 @Composable
-private fun Chip(address: Address, onRemove: (Address) -> Unit) {
+private fun Chip(address: Address, label: String, onOpen: () -> Unit, onRemove: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val name = Sender.label(address.name, address.email).orEmpty()
     val removeLabel = stringResource(R.string.compose_remove_recipient, name)
+    // TalkBack reads the name and the address (only the address when there is no name).
+    val described = if (address.name.isBlank()) address.email else stringResource(R.string.compose_recipient_chip, name, address.email)
+    val openLabel = stringResource(R.string.address_show, address.email)
+    val pill = colors.secondaryContainer
     Row(
-        Modifier.height(32.dp).clip(RoundedCornerShape(10.dp)).background(colors.secondaryContainer).padding(start = 4.dp),
+        Modifier
+            .height(48.dp)
+            .drawBehind {
+                val inset = 8.dp.toPx()
+                drawRoundRect(pill, topLeft = Offset(0f, inset), size = Size(size.width, size.height - 2 * inset), cornerRadius = CornerRadius(10.dp.toPx()))
+            },
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        // Round, in the secondary colour: on a chip that is already the secondary container the usual avatar would not show.
-        Box(Modifier.size(24.dp).clip(CircleShape).background(colors.secondary), contentAlignment = Alignment.Center) {
+        Row(
+            Modifier
+                .padding(vertical = 8.dp)
+                .clip(RoundedCornerShape(topStart = 10.dp, bottomStart = 10.dp))
+                .clickable(onClickLabel = openLabel, role = Role.Button, onClick = onOpen)
+                .semantics { contentDescription = described }
+                .height(32.dp)
+                .padding(start = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // Round, in the secondary colour: on a chip that is already the secondary container the usual avatar would not show.
+            Box(Modifier.size(24.dp).clip(CircleShape).background(colors.secondary), contentAlignment = Alignment.Center) {
+                Text(
+                    Sender.initial(address.name, address.email),
+                    color = colors.onSecondary,
+                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.labelSmall,
+                )
+            }
+            Spacer(Modifier.width(6.dp))
             Text(
-                Sender.initial(address.name, address.email),
-                color = colors.onSecondary,
-                fontWeight = FontWeight.Bold,
-                style = MaterialTheme.typography.labelSmall,
+                label,
+                modifier = Modifier.widthIn(max = 200.dp),
+                color = colors.onSecondaryContainer,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.labelLarge,
             )
         }
-        Spacer(Modifier.width(6.dp))
-        Text(
-            name,
-            modifier = Modifier.widthIn(max = 200.dp),
-            color = colors.onSecondaryContainer,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            style = MaterialTheme.typography.labelLarge,
-        )
         Box(
-            Modifier.size(32.dp).clickable(onClickLabel = removeLabel) { onRemove(address) },
+            Modifier
+                .size(48.dp)
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = ripple(bounded = false, radius = 18.dp),
+                    onClickLabel = removeLabel,
+                    role = Role.Button,
+                ) { onRemove() },
             contentAlignment = Alignment.Center,
         ) {
             Icon(
@@ -230,9 +293,9 @@ private fun Chip(address: Address, onRemove: (Address) -> Unit) {
     }
 }
 
-/** The floating completion menu: rounded, raised, a row for each address. */
+/** The floating completion menu: rounded, raised, a row for each address; [highlighted] is the one Enter takes. */
 @Composable
-private fun SuggestionMenu(suggestions: List<Address>, onPick: (Address) -> Unit, modifier: Modifier) {
+private fun SuggestionMenu(suggestions: List<Address>, highlighted: Int, onPick: (Address) -> Unit, modifier: Modifier) {
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(22.dp),
@@ -240,9 +303,16 @@ private fun SuggestionMenu(suggestions: List<Address>, onPick: (Address) -> Unit
         shadowElevation = 6.dp,
     ) {
         Column(Modifier.padding(6.dp)) {
-            suggestions.forEach { address ->
+            suggestions.forEachIndexed { index, address ->
+                val on = index == highlighted
                 Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).clickable { onPick(address) }.padding(horizontal = 10.dp, vertical = 8.dp),
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .then(if (on) Modifier.background(MaterialTheme.colorScheme.secondaryContainer) else Modifier)
+                        .semantics { selected = on }
+                        .clickable { onPick(address) }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {

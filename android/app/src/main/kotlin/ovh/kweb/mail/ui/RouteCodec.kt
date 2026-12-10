@@ -39,7 +39,7 @@ object RouteCodec {
             is Route.Contact -> mapOf("r" to "Contact", "contact" to route.contactId)
             is Route.EditContact -> {
                 if (route.account != null) return null
-                mapOf("r" to "EditContact", "contact" to route.contactId)
+                mapOf("r" to "EditContact", "contact" to route.contactId, "name" to route.prefill?.name, "email" to route.prefill?.email)
             }
             is Route.SharedFolders -> mapOf("r" to "SharedFolders", "account" to route.account, "owner" to route.owner)
             is Route.SharedFolder -> mapOf("r" to "SharedFolder", "account" to route.account, "mailbox" to route.mailboxId)
@@ -77,7 +77,7 @@ object RouteCodec {
                 place = o("place"),
             )
             "Contact" -> Route.Contact(s("contact"))
-            "EditContact" -> Route.EditContact(o("contact"))
+            "EditContact" -> Route.EditContact(o("contact"), prefill = o("email")?.let { Address(o("name").orEmpty(), it) })
             "SharedFolders" -> Route.SharedFolders(s("account"), s("owner"))
             "SharedFolder" -> Route.SharedFolder(s("account"), s("mailbox"))
             "SharedMail" -> Route.SharedMail(s("account"), s("mailbox"), s("message"))

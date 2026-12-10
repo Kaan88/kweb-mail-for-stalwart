@@ -134,9 +134,13 @@ class EditEventViewModel(
         }
     }
 
-    /** Changes the form; the error shown is about the form as it was, so it goes. */
+    /**
+     * Changes the form; the error shown is about the form as it was, so it goes. Nothing changes while a save runs: the
+     * save sends the form as it was when Save was tapped, and the screen closes after it, so a change then would be lost.
+     */
     fun edit(change: (EventForm) -> EventForm) = stateFlow.update { state ->
-        state.form?.let { state.copy(form = change(it), error = null) } ?: state
+        val changed = ovh.kweb.mail.ui.FormEdits.changed(state.saving, state.form, change)
+        if (changed === state.form) state else state.copy(form = changed, error = null)
     }
 
     /** The "All day" switch: an entry without a zone that becomes timed gets the phone's. */

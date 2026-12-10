@@ -63,6 +63,7 @@ pub fn run(core: &Arc<Core>, command: Command) -> Result<(), String> {
         Command::Label(what) => label(core, what),
         Command::Send { to, subject, text } => send(core, to, subject, text),
         Command::SendAt { minutes, to, subject, text } => send_at(core, minutes, to, subject, text),
+        Command::SendTimed { undo, to, subject } => send_timed(core, undo, to, subject),
         Command::Scheduled => scheduled(core),
         Command::Unschedule { id } => unschedule(core, id),
         Command::Identity(what) => identity(core, what),
@@ -1270,6 +1271,70 @@ fn send(core: &Core, to: String, subject: String, text: String) -> Result<(), St
         println!("{id}: queued; the server did not take it yet.");
     } else {
         println!("{id}: sent.");
+    }
+    Ok(())
+}
+
+/// Sends as the app does (`Core::send` with the Undo time: the server holds the message) and says when each step was
+/// over, in milliseconds from the start: the user's call (copy and submission), the core letting the row go, the copy
+/// in Sent, and, for the user's own address, the message in the Inbox.
+fn send_timed(core: &Core, undo: u32, to: String, subject: String) -> Result<(), String> {
+    use std::time::{Duration, Instant};
+    if core.identities().map_err(|e| e.to_string())?.is_empty() {
+        core.check_once(Shade::Unknown).map_err(|e| e.to_string())?;
+    }
+    let own = core.identities().map_err(|e| e.to_string())?.iter().any(|i| i.email.eq_ignore_ascii_case(to.trim()));
+    // One word the search finds again, and only in this message.
+    let tag = format!(
+        "kwebt{}",
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis())
+    );
+    let mut draft = core.new_draft(DraftKind::New, "UTC".into()).map_err(|e| e.to_string())?;
+    draft.to = vec![Address { name: String::new(), email: to.trim().to_string() }];
+    draft.subject = format!("{subject} {tag}");
+    draft.body = format!("Timing {tag}{}", draft.body);
+    let id = draft.id.clone();
+    let start = Instant::now();
+    let ms = |at: Instant| at.duration_since(start).as_millis();
+    let pending = match core.send(draft, undo) {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = core.discard_draft(id);
+            return Err(e.to_string());
+        }
+    };
+    println!(
+        "{:>6} ms  send call returned (copy and submission; it leaves at {})",
+        ms(Instant::now()),
+        pending.send_at
+    );
+    let mailboxes = core.mailboxes().map_err(|e| e.to_string())?;
+    let role = |r: &str| mailboxes.iter().find(|m| m.role.as_deref() == Some(r)).map(|m| m.id.clone());
+    let (sent, inbox) = (role("sent"), role("inbox"));
+    let deadline = start + Duration::from_secs(u64::from(undo) + 90);
+    let (mut let_go, mut in_sent, mut in_inbox) = (None, None, if own { None } else { Some(0) });
+    while Instant::now() < deadline && (let_go.is_none() || in_sent.is_none() || in_inbox.is_none()) {
+        thread::sleep(Duration::from_millis(250));
+        if let_go.is_none() && !core.pending_sends().map_err(|e| e.to_string())?.iter().any(|p| p.draft_id == id) {
+            let_go = Some(ms(Instant::now()));
+            println!("{:>6} ms  the core let the row go (sent)", let_go.unwrap_or_default());
+        }
+        let found = |folder: &Option<String>| -> bool {
+            core.search(tag.clone(), folder.clone(), 5)
+                .map(|r| !r.from_cache && !r.messages.is_empty())
+                .unwrap_or(false)
+        };
+        if in_sent.is_none() && found(&sent) {
+            in_sent = Some(ms(Instant::now()));
+            println!("{:>6} ms  the copy is in Sent", in_sent.unwrap_or_default());
+        }
+        if in_inbox.is_none() && found(&inbox) {
+            in_inbox = Some(ms(Instant::now()));
+            println!("{:>6} ms  it arrived in the Inbox", in_inbox.unwrap_or_default());
+        }
+    }
+    if let_go.is_none() || in_sent.is_none() || in_inbox.is_none() {
+        return Err(format!("not finished after {} s", deadline.duration_since(start).as_secs()));
     }
     Ok(())
 }
