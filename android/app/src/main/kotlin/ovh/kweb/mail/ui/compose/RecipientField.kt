@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -88,7 +89,8 @@ import ovh.kweb.mail.ui.list.Sender
 import uniffi.kweb_core.Address
 
 /** The width the labels of the fields (To, Subject, ...) take, so the texts start at one line. */
-val FieldLabelWidth: Dp = 64.dp
+val FieldLabelWidth: Dp
+    @Composable get() = 64.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
 
 /**
  * One recipient field: the label, a chip for each accepted address, and the text being typed.
@@ -132,7 +134,9 @@ fun RecipientField(
             Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.Top) {
                 Text(
                     label,
-                    modifier = Modifier.width(FieldLabelWidth).padding(top = 12.dp),
+                    modifier = Modifier.width(FieldLabelWidth).height(48.dp).wrapContentHeight(Alignment.CenterVertically),
+                    maxLines = 1,
+                    softWrap = false,
                     color = colors.onSurfaceVariant,
                     style = MaterialTheme.typography.bodyLarge,
                 )
@@ -271,6 +275,8 @@ private fun Chip(address: Address, label: String, onOpen: () -> Unit, onRemove: 
     ) {
         Row(
             Modifier
+                // Takes what the remove button leaves, so a wide label never squeezes the button out at large text sizes.
+                .weight(1f, fill = false)
                 .padding(vertical = 8.dp)
                 .clip(RoundedCornerShape(topStart = 10.dp, bottomStart = 10.dp))
                 .clickable(onClickLabel = openLabel, role = Role.Button, onClick = onOpen)
@@ -291,7 +297,7 @@ private fun Chip(address: Address, label: String, onOpen: () -> Unit, onRemove: 
             Spacer(Modifier.width(6.dp))
             Text(
                 label,
-                modifier = Modifier.widthIn(max = 200.dp),
+                modifier = Modifier.widthIn(max = 200.dp).weight(1f, fill = false),
                 color = colors.onSecondaryContainer,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,

@@ -981,6 +981,8 @@ private fun Form(
             Text(
                 stringResource(R.string.compose_subject),
                 modifier = Modifier.width(FieldLabelWidth),
+                maxLines = 1,
+                softWrap = false,
                 color = colors.onSurfaceVariant,
                 style = MaterialTheme.typography.bodyLarge,
             )
@@ -1111,7 +1113,7 @@ private fun FromField(identities: List<uniffi.kweb_core.Identity>, selectedId: S
             Modifier.fillMaxWidth().clickable(enabled = enabled) { open = true }.padding(horizontal = 20.dp, vertical = 11.dp).heightIn(min = 26.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(stringResource(R.string.compose_from), Modifier.width(FieldLabelWidth), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
+            Text(stringResource(R.string.compose_from), Modifier.width(FieldLabelWidth), maxLines = 1, softWrap = false, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
             Text(
                 ThreadRules.fullAddress(Address(selected.name, selected.email)),
                 modifier = Modifier.weight(1f),
