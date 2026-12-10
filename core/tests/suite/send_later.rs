@@ -743,6 +743,30 @@ fn an_undo_while_the_hand_over_is_unknown_is_kept_and_takes_back_what_lands_late
 }
 
 #[test]
+fn a_kept_undo_whose_question_the_server_refuses_says_nothing_and_is_tried_again() {
+    let rig = Rig::synced();
+    let draft = send_late_at_the_server(&rig, "Asked again", Duration::from_millis(500), 3600);
+    assert!(matches!(rig.core.undo_send(draft.id.clone()), Err(Error::Temporary { .. })));
+    std::thread::sleep(Duration::from_millis(800));
+    assert_eq!(rig.server.held().len(), 1, "it landed");
+    // The server refuses to say what became of it (a method's `forbidden`, an `Invalid` here): that is
+    // not "it had gone out". Nothing is said and the row waits, still to be taken back.
+    rig.server.forbid_submission_queries(true);
+    rig.sync();
+    rig.server.forbid_submission_queries(false);
+    assert!(rig.core.undo_reports().unwrap().is_empty(), "no word yet");
+    let pending = rig.core.pending_sends().unwrap();
+    assert!(pending.len() == 1 && pending[0].taking_back, "{pending:?}");
+    assert_eq!(rig.server.held().len(), 1);
+    // Asked again: taken back, and said so once.
+    rig.sync();
+    assert!(rig.server.held().is_empty() && rig.server.submissions().is_empty());
+    let reports = rig.core.undo_reports().unwrap();
+    assert!(reports.len() == 1 && reports[0].taken_back, "{reports:?}");
+    assert_eq!(rig.core.drafts().unwrap().len(), 1);
+}
+
+#[test]
 fn an_undo_kept_while_unknown_gives_the_draft_back_when_the_request_never_landed() {
     let rig = Rig::synced();
     // Carried out long after the test: as far as the test sees, the server never got it.

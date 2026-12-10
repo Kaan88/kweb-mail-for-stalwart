@@ -48,7 +48,10 @@ pub struct Flushed {
 pub async fn flush(conn: &Connection, store: &Store, account_id: &str, now: i64) -> Flushed {
     // Someone is talking to the server about a message on its way out: this pass leaves the
     // outgoing mail alone, and never waits for it (it would hold up the next pass).
-    let Ok(_sending) = store.send_lock().try_lock() else { return Flushed::default() };
+    let Ok(_sending) = store.send_lock().try_lock() else {
+        store.submit_deferred_still_owed();
+        return Flushed::default();
+    };
     // What an earlier pass waited for is looked at again now (and waited for again if need be).
     store.submit_deferred_clear();
     let mut changed = false;
@@ -564,8 +567,9 @@ async fn wished_back(
     let id = &row.draft.id;
     let taken_back = match super::later::take_back(conn, store, account_id, id).await {
         Ok(_) => true,
-        // It had left: `take_back` let go of the row.
-        Err(Error::Invalid { .. }) => false,
+        // It had left: `take_back` let go of the row. A refusal of a question (a method's `forbidden`)
+        // is `Invalid` too, and then the row is still there: nothing is said, the next pass asks again.
+        Err(Error::Invalid { .. }) if store.draft_get(account_id, id)?.is_none() => false,
         Err(Error::Temporary { .. }) if store.submit_may_be_on_its_way(account_id, id) => {
             store.submit_deferring(account_id, id);
             return Ok(());

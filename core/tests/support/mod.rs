@@ -134,6 +134,8 @@ struct Shared {
     copy_delay_ms: AtomicU64,
     /// See [`MockServer::carry_out_next_submission_late`].
     late_submission_ms: AtomicU64,
+    /// See [`MockServer::forbid_submission_queries`].
+    forbid_submission_queries: AtomicBool,
     fail_copies: AtomicUsize,
     /// The well-known URL answers with a redirect to the session, as Stalwart does.
     redirect_session: AtomicBool,
@@ -198,6 +200,7 @@ impl MockServer {
             fail_delivery_reads: AtomicUsize::new(0),
             copy_delay_ms: AtomicU64::new(0),
             late_submission_ms: AtomicU64::new(0),
+            forbid_submission_queries: AtomicBool::new(false),
             fail_copies: AtomicUsize::new(0),
             redirect_session: AtomicBool::new(false),
             down: AtomicBool::new(false),
@@ -760,6 +763,12 @@ impl MockServer {
     /// way: a question asked meanwhile finds no submission.
     pub fn carry_out_next_submission_late(&self, after: Duration) {
         self.shared.late_submission_ms.store(after.as_millis() as u64, Ordering::SeqCst);
+    }
+
+    /// While on, every `EmailSubmission/query` is answered with a method error `forbidden` (the
+    /// request itself is answered 200): the server refuses the question.
+    pub fn forbid_submission_queries(&self, on: bool) {
+        self.shared.forbid_submission_queries.store(on, Ordering::SeqCst);
     }
 
     /// The next `n` requests that ask `EmailSubmission/query` fail with a 500 before they run: the
@@ -1893,7 +1902,12 @@ async fn jmap(State(s): State<Arc<Shared>>, headers: HeaderMap, body: Bytes) -> 
             return problem(StatusCode::BAD_REQUEST, "notRequest", "a method call must be [name, arguments, id]");
         };
         s.count(name);
-        let result = resolve_refs(args, &responses).and_then(|args| call_method(&s, name, &args));
+        let forbidden = name == "EmailSubmission/query" && s.forbid_submission_queries.load(Ordering::SeqCst);
+        let result = if forbidden {
+            Err(state::MethodError { kind: "forbidden", description: "the mock refuses the question".into() })
+        } else {
+            resolve_refs(args, &responses).and_then(|args| call_method(&s, name, &args))
+        };
         match result {
             Ok(list) => responses.extend(list.into_iter().map(|(n, v)| (n, v, call_id.to_string()))),
             Err(e) => responses.push((

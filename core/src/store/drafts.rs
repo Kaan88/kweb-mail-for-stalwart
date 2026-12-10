@@ -848,11 +848,19 @@ pub(super) struct OpenSubmits {
     answered: HashSet<String>,
     /// The soonest a pass that waited for one of them can go on (see [`Store::submit_deferring`]).
     deferred: Option<Instant>,
+    /// The live loop took `deferred` for a pass that has not looked yet (see [`Store::submit_deferred_take`]).
+    owed: bool,
 }
 
 impl OpenSubmits {
     pub(super) fn new() -> Self {
-        OpenSubmits { opened: Instant::now(), asked: HashMap::new(), answered: HashSet::new(), deferred: None }
+        OpenSubmits {
+            opened: Instant::now(),
+            asked: HashMap::new(),
+            answered: HashSet::new(),
+            deferred: None,
+            owed: false,
+        }
     }
 
     /// How much is left of the quiet time of `key`; `None` when none is.
@@ -908,9 +916,30 @@ impl Store {
         }
     }
 
-    /// The pass that is starting looks again at whatever it waited for.
+    /// The pass that is starting looks again at whatever it waited for (and waits again if need be).
     pub fn submit_deferred_clear(&self) {
-        self.submits.lock().unwrap_or_else(|e| e.into_inner()).deferred = None;
+        let mut open = self.submits.lock().unwrap_or_else(|e| e.into_inner());
+        open.deferred = None;
+        open.owed = false;
+    }
+
+    /// The live loop wakes for [`Store::submit_deferred_until`] and runs a pass: the time is taken, so
+    /// that one wake gives one pass.
+    pub fn submit_deferred_take(&self) {
+        let mut open = self.submits.lock().unwrap_or_else(|e| e.into_inner());
+        if open.deferred.take().is_some() {
+            open.owed = true;
+        }
+    }
+
+    /// The pass a wake was for could not look (a call of the user holds the send lock): one more wake
+    /// a second later, so the wait is not lost and passes do not run back to back.
+    pub fn submit_deferred_still_owed(&self) {
+        let mut open = self.submits.lock().unwrap_or_else(|e| e.into_inner());
+        if std::mem::take(&mut open.owed) {
+            let at = Instant::now() + Duration::from_secs(1);
+            open.deferred = Some(open.deferred.map_or(at, |d| d.min(at)));
+        }
     }
 
     /// When a pass that waited for a quiet time can go on; `None` when none waits.
@@ -946,6 +975,31 @@ fn pending(row: &DraftRow) -> PendingSend {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    #[test]
+    fn one_wake_for_a_waiting_pass_gives_one_pass_and_a_busy_send_lock_does_not_lose_it() {
+        let st = Store::open_in_memory().unwrap();
+        assert_eq!(st.submit_deferred_until(), None);
+        st.submit_asked("a", "d1");
+        st.submit_deferring("a", "d1");
+        let at = st.submit_deferred_until().expect("a pass waits for the quiet time");
+        assert!(at > Instant::now() + SUBMIT_QUIET - Duration::from_secs(5));
+        // The live loop wakes: the time is taken, so it does not fire again at once.
+        st.submit_deferred_take();
+        assert_eq!(st.submit_deferred_until(), None);
+        // That pass found the send lock taken: one more wake, a second later, and only one.
+        st.submit_deferred_still_owed();
+        let again = st.submit_deferred_until().expect("not lost");
+        assert!(again > Instant::now() && again <= Instant::now() + Duration::from_secs(1));
+        st.submit_deferred_take();
+        st.submit_deferred_still_owed();
+        st.submit_deferred_still_owed();
+        assert!(st.submit_deferred_until().is_some());
+        // A pass that looks clears it (and waits again itself if need be); a busy lock with nothing owed adds nothing.
+        st.submit_deferred_clear();
+        st.submit_deferred_still_owed();
+        assert_eq!(st.submit_deferred_until(), None);
+    }
 
     fn draft(id: &str, identity: &str) -> Draft {
         Draft {

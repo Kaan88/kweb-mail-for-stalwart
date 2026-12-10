@@ -148,7 +148,10 @@ impl Runner {
                 _ = sleep_until(rearm_at) => Next::Rearm,
                 _ = sleep_until(token.renew_at.into()) => Next::Renew,
                 _ = self.wake.notified() => Next::Poke,
-                _ = go_on => Next::Poke,
+                _ = go_on => {
+                    self.deps.store.submit_deferred_take();
+                    Next::Poke
+                }
             };
             match next {
                 Next::Item(None) => return Err(Error::temporary("push stream closed")),

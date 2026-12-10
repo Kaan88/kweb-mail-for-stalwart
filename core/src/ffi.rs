@@ -976,11 +976,12 @@ impl Core {
                 let unsettled =
                     self.store.draft_get(&account_id, &draft_id)?.filter(|r| r.state == DraftState::Submitting);
                 let back = match back {
-                    Err(Error::Temporary { msg }) if unsettled.is_some() => {
-                        if self.store.draft_want_back(&account_id, &draft_id)? {
-                            self.poke_when_known(&account_id, &draft_id);
-                            self.poke();
-                        }
+                    // Settled by a pass in between when the wish cannot be kept: the plain "try again" below.
+                    Err(Error::Temporary { msg })
+                        if unsettled.is_some() && self.store.draft_want_back(&account_id, &draft_id)? =>
+                    {
+                        self.poke_when_known(&account_id, &draft_id);
+                        self.poke();
                         return Err(Error::temporary(format!(
                             "it is not known yet whether the server has the message ({msg}): it is taken back as soon as it is, and you are told how it went"
                         )));
