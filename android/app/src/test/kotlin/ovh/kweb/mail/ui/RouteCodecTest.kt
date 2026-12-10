@@ -26,7 +26,7 @@ class RouteCodecTest {
             Route.Share(ShareKind.CALENDAR, "cal1", "Work"),
             Route.Filters("m1"),
             Route.Label("l1", "Travel"),
-            Route.Compose("d1", Address("Ann", "ann@example.test")),
+            Route.Compose("d1"),
             Route.Compose("d2"),
         )
         routes.forEach { assertEquals(it, roundTrip(it)) }
@@ -71,5 +71,12 @@ class RouteCodecTest {
         assertNull(RouteCodec.decode("{\"r\":\"SharedMail\",\"account\":\"acc2\",\"mailbox\":\"mb\",\"message\":\"m9\"}"))
         val form = listOf(Route.MailList, Route.Calendar, Route.EditEvent(null, "2026-12-10"))
         assertEquals(form, RouteCodec.decodeStack(RouteCodec.encodeStack(form), "a1", "a1"))
+    }
+
+    @Test fun aRecipientPutIntoComposeIsNotKept() {
+        // It may come from a shared contact; nothing of a shared account goes into the saved state.
+        val text = RouteCodec.encode(Route.Compose("d1", Address("Ann", "ann@example.test")))!!
+        assertEquals(false, text.contains("ann@example.test"))
+        assertEquals(Route.Compose("d1"), RouteCodec.decode(text))
     }
 }

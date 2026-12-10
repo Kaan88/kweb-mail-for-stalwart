@@ -13,6 +13,9 @@ object AddressRules {
 
     fun same(a: String, b: String): Boolean = a.trim().equals(b.trim(), ignoreCase = true)
 
+    /** Whether an action chosen in the sheet may still run: the account is the one the sheet was opened for. */
+    fun sameAccount(openedFor: String, now: String): Boolean = openedFor == now
+
     /** Whether [emails] (a contact's) hold [email]: the same address, case and blanks aside. */
     fun holds(emails: List<String>, email: String): Boolean = emails.any { same(it, email) }
 

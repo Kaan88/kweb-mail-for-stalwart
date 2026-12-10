@@ -45,7 +45,9 @@ object RouteCodec {
             is Route.Filters -> mapOf("r" to "Filters", "message" to route.fromMessageId)
             is Route.Folders -> mapOf("r" to "Folders")
             is Route.Label -> mapOf("r" to "Label", "label" to route.labelId, "name" to route.name)
-            is Route.Compose -> mapOf("r" to "Compose", "draft" to route.draftId, "toName" to route.prefillTo?.name, "toEmail" to route.prefillTo?.email)
+            // prefillTo is not kept: it can come from a shared contact, and nothing of a shared account goes into the saved state.
+            // A draft restored after process death keeps what was saved in it; a blank one only loses its first recipient.
+            is Route.Compose -> mapOf("r" to "Compose", "draft" to route.draftId)
             // Nothing of a shared account is kept on the phone, not even the ids of its screens: the saved stack ends before them.
             is Route.SharedFolders, is Route.SharedFolder, is Route.SharedMail, is Route.SharedCalendar, is Route.SharedEventView,
             is Route.SharedContacts, is Route.SharedContactView,
@@ -79,7 +81,7 @@ object RouteCodec {
             "Filters" -> Route.Filters(o("message"))
             "Folders" -> Route.Folders()
             "Label" -> Route.Label(s("label"), s("name"))
-            "Compose" -> Route.Compose(s("draft"), o("toEmail")?.let { Address(o("toName").orEmpty(), it) })
+            "Compose" -> Route.Compose(s("draft"))
             null -> null
             else -> objects[name]
         }

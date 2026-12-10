@@ -47,4 +47,9 @@ class AddressRulesTest {
         // A name that is only the address is no name.
         assertEquals("" to "", AddressRules.nameParts(Address("ada@x", "ada@x")))
     }
+
+    @Test fun anActionRunsOnlyForTheAccountTheSheetWasOpenedFor() {
+        assertEquals(true, AddressRules.sameAccount("a1", "a1"))
+        assertEquals(false, AddressRules.sameAccount("a1", "a2"))
+    }
 }

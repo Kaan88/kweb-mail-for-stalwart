@@ -219,6 +219,16 @@ object BackStack {
     /** The four screens the bottom bar leads to; only they show it. */
     fun isRoot(route: Route): Boolean = route == Route.MailList || route == Route.Home || route == Route.Calendar || route == Route.Contacts || route == Route.Files
 
+    /**
+     * How far (dp) the sending bars and the snackbar are lifted over [route], so a tap meant for Undo cannot land on a control
+     * at the bottom of the screen once the bar goes: the Reply bar of a thread, the prompt row of the assistant's chat
+     * (its send and stop buttons) and the sign-out row of the account management.
+     */
+    fun sendingLiftDp(route: Route): Int = when (route) {
+        is Route.Thread, is Route.AssistantChat, is Route.AssistantChatAbout, Route.AccountManagement -> 80
+        else -> 0
+    }
+
     /** What the app opens on: the Home tab over the mail list when it is switched on, the mail list otherwise. */
     fun start(homeOn: Boolean): List<Route> = if (homeOn) switchTo(Route.Home, homeOn = true) else initial
 

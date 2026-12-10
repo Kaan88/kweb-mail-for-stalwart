@@ -278,4 +278,10 @@ class BackStackTest {
         assertEquals(listOf(Route.MailList), BackStack.withoutHome(listOf(Route.Home, Route.MailList)))
         assertEquals(listOf(Route.MailList, Route.Calendar), BackStack.withoutHome(listOf(Route.Home, Route.Calendar)))
     }
+
+    @Test fun sendingBarsSitAboveTheBottomControlsOfThreadChatAndAccountManagement() {
+        listOf(Route.Thread("t", null, null), Route.AssistantChat, Route.AssistantChatAbout("t"), Route.AccountManagement)
+            .forEach { assertEquals(80, BackStack.sendingLiftDp(it)) }
+        listOf(Route.Contacts, Route.Notifications, Route.EditContact(null)).forEach { assertEquals(0, BackStack.sendingLiftDp(it)) }
+    }
 }

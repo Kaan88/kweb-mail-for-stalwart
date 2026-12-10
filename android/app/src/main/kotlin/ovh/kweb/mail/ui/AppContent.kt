@@ -616,8 +616,9 @@ private fun SignedInContent(app: AppViewModel, snackbar: SnackbarHostState) {
             // The root screens put these above their bottom bar themselves. Over a message being written the sending bars stay
             // away (its own Send is there; Undo would open a second compose screen over it).
             if (!BackStack.isRoot(stack.last())) {
-                // Over a thread they sit above its Reply bar, so a tap meant for Undo cannot land on Forward once the bar goes.
-                val aboveReplyBar = if (stack.last() is Route.Thread) 80.dp else 0.dp
+                // Over a screen with controls at the bottom they sit above those (BackStack.sendingLiftDp), so a tap meant for Undo
+                // cannot land on Forward, Send or Sign out once the bar goes.
+                val aboveReplyBar = BackStack.sendingLiftDp(stack.last()).dp
                 androidx.compose.foundation.layout.Column(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = aboveReplyBar)) {
                     if (stack.last() !is Route.Compose) {
                         CompositionLocalProvider(ovh.kweb.mail.ui.sending.LocalSending provides sending) {

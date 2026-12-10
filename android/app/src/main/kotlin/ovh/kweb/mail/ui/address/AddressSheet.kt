@@ -109,6 +109,7 @@ fun AddressSheet(
     val session = LocalAccountSession.current
     val state = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val scope = rememberCoroutineScope()
+    val openedFor = remember { session.record.id }
     var lookup by remember(address.email) { mutableStateOf<Lookup>(Lookup.Looking) }
     LaunchedEffect(address.email) {
         lookup = try {
@@ -121,9 +122,10 @@ fun AddressSheet(
         }
     }
     val close: (() -> Unit) -> Unit = { then ->
-        scope.launch { state.hide() }.invokeOnCompletion {
+        scope.launch { state.hide() }.invokeOnCompletion { cause ->
             onDismiss()
-            then()
+            // A hide that was cancelled (Back during the animation) runs nothing, and nothing runs for another account.
+            if (cause == null && AddressRules.sameAccount(openedFor, session.record.id)) then()
         }
     }
     val copy = rememberCopier(sensitive = false, onCopied = {})
