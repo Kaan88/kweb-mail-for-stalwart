@@ -154,7 +154,7 @@ fun RecipientField(
                                 when (it.key) {
                                     // With the menu open, Enter and Tab take the highlighted suggestion, not the half-typed text.
                                     Key.Enter, Key.NumPadEnter, Key.Tab -> {
-                                        val pick = if (menuShown) Recipients.picked(suggestions, highlighted) else null
+                                        val pick = if (menuShown) Recipients.picked(suggestions, highlighted, text) else null
                                         when {
                                             pick != null -> { onPick(pick); true }
                                             it.key == Key.Tab -> false

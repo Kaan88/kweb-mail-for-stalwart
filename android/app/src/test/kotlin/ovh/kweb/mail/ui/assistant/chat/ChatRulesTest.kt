@@ -573,6 +573,28 @@ class ChatRulesTest {
         assertNull(ChatRules.warning(AiProposal("p", AiRisk.CHANGE, edited), Words))
     }
 
+    @Test fun aRefusedEditOfADraftCardLeavesItOpenWithTheError() {
+        val edited = suggested.copy(to = listOf(ann))
+        val card = ChatItem.Card(proposal("p1", suggested), CardState.Applying, edited = edited)
+        val after = ChatRules.afterApplyFailure(card, CoreException.Invalid("a recipient is not on the card"))
+        assertEquals(CardState.Pending, after.state)
+        assertEquals(UiMessage.Text("a recipient is not on the card"), after.editError)
+        assertEquals(edited, after.edited)
+        // Not an edit, or not a refusal: the card closes as before.
+        val plain = ChatItem.Card(proposal("p1", suggested), CardState.Applying)
+        assertEquals(ChatRules.applyFailed(suggested, CoreException.Invalid("gone")), ChatRules.afterApplyFailure(plain, CoreException.Invalid("gone")).state)
+        assertNull(ChatRules.afterApplyFailure(plain, CoreException.Invalid("gone")).editError)
+        assertEquals(ChatRules.applyFailed(edited, CoreException.Temporary("offline")), ChatRules.afterApplyFailure(card, CoreException.Temporary("offline")).state)
+        // A new edit clears the error.
+        val state = ChatState(items = listOf(after))
+        assertNull(ChatRules.card(ChatRules.withEdit(state, "p1", edited), "p1")!!.editError)
+    }
+
+    @Test fun onlyAnOrdinaryDraftIsOfferedToCompose() {
+        assertEquals(true, ChatRules.draftStillOpenable("d1", listOf("d1", "d2")))
+        assertEquals(false, ChatRules.draftStillOpenable("d1", listOf("d2")))
+    }
+
     @Test fun aDraftEditThatTheCoreWouldRefuseCannotBeKept() {
         val start = ChatRules.startEdit(suggested, suggested)
         val noTo = ChatRules.remove(ChatRules.remove(start, "ann@example.test"), "bob@example.test")

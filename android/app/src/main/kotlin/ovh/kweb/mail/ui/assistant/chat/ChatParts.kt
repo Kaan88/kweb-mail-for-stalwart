@@ -308,6 +308,14 @@ private fun DraftCard(
         ChatRules.warning(card.proposal.copy(change = shown), words)?.let {
             Text(it, color = colors.error, style = MaterialTheme.typography.bodyMedium)
         }
+        card.editError?.let {
+            Text(
+                it.resolve(LocalResources.current),
+                color = colors.error,
+                style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+            )
+        }
         if (editing) {
             DraftEditor(
                 original, edit, words,

@@ -13,7 +13,7 @@ import uniffi.kweb_core.ShareKind
  * Not written, and why: the assistant's chats (their conversation lives only as long as the screen), the sign-in
  * screens (a sign-in in flight cannot be resumed), the admin and Enterprise screens (they act with a key the user
  * unlocked for this run), and the forms of an entry or contact in an account that shares it with the user (nothing of
- * a shared account is kept on the phone). A folder's dialog is not opened again; its screen is.
+ * a shared account is kept on the phone), and every screen of a shared account (its ids would be kept). A folder's dialog is not opened again; its screen is.
  */
 object RouteCodec {
     private val objects: Map<String, Route> = listOf(
@@ -41,18 +41,15 @@ object RouteCodec {
                 if (route.account != null) return null
                 mapOf("r" to "EditContact", "contact" to route.contactId, "name" to route.prefill?.name, "email" to route.prefill?.email)
             }
-            is Route.SharedFolders -> mapOf("r" to "SharedFolders", "account" to route.account, "owner" to route.owner)
-            is Route.SharedFolder -> mapOf("r" to "SharedFolder", "account" to route.account, "mailbox" to route.mailboxId)
-            is Route.SharedMail -> mapOf("r" to "SharedMail", "account" to route.account, "mailbox" to route.mailboxId, "message" to route.messageId)
-            is Route.SharedCalendar -> mapOf("r" to "SharedCalendar", "account" to route.account, "owner" to route.owner)
-            is Route.SharedEventView -> mapOf("r" to "SharedEventView", "account" to route.account, "event" to route.eventId, "occurrence" to route.recurrenceId)
-            is Route.SharedContacts -> mapOf("r" to "SharedContacts", "account" to route.account, "owner" to route.owner)
-            is Route.SharedContactView -> mapOf("r" to "SharedContactView", "account" to route.account, "contact" to route.contactId)
             is Route.Share -> mapOf("r" to "Share", "kind" to route.kind.name, "id" to route.id, "name" to route.name)
             is Route.Filters -> mapOf("r" to "Filters", "message" to route.fromMessageId)
             is Route.Folders -> mapOf("r" to "Folders")
             is Route.Label -> mapOf("r" to "Label", "label" to route.labelId, "name" to route.name)
             is Route.Compose -> mapOf("r" to "Compose", "draft" to route.draftId, "toName" to route.prefillTo?.name, "toEmail" to route.prefillTo?.email)
+            // Nothing of a shared account is kept on the phone, not even the ids of its screens: the saved stack ends before them.
+            is Route.SharedFolders, is Route.SharedFolder, is Route.SharedMail, is Route.SharedCalendar, is Route.SharedEventView,
+            is Route.SharedContacts, is Route.SharedContactView,
+            -> return null
             is Route.AssistantChat, is Route.AssistantChatAbout, is Route.SignInAgain, is Route.AddAccount, is Route.Admin, is Route.Enterprise -> return null
             else -> objects[route.toString()]?.let { mapOf("r" to route.toString()) } ?: return null
         }
@@ -78,13 +75,6 @@ object RouteCodec {
             )
             "Contact" -> Route.Contact(s("contact"))
             "EditContact" -> Route.EditContact(o("contact"), prefill = o("email")?.let { Address(o("name").orEmpty(), it) })
-            "SharedFolders" -> Route.SharedFolders(s("account"), s("owner"))
-            "SharedFolder" -> Route.SharedFolder(s("account"), s("mailbox"))
-            "SharedMail" -> Route.SharedMail(s("account"), s("mailbox"), s("message"))
-            "SharedCalendar" -> Route.SharedCalendar(s("account"), s("owner"))
-            "SharedEventView" -> Route.SharedEventView(s("account"), s("event"), o("occurrence"))
-            "SharedContacts" -> Route.SharedContacts(s("account"), s("owner"))
-            "SharedContactView" -> Route.SharedContactView(s("account"), s("contact"))
             "Share" -> Route.Share(ShareKind.valueOf(s("kind")), s("id"), s("name"))
             "Filters" -> Route.Filters(o("message"))
             "Folders" -> Route.Folders()

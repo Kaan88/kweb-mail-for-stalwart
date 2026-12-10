@@ -13,7 +13,7 @@ import uniffi.kweb_core.Frequency
  */
 internal object EventFormState {
     /** The most text kept; a larger form (a very long description) is not kept rather than make the saved state too big. */
-    const val MAX_CHARS = 200_000
+    const val MAX_CHARS = 50_000
 
     /** [form] and [initial] as text; null when there is nothing to keep (unchanged) or it is too large. */
     fun write(form: EventForm, initial: EventForm?): String? {

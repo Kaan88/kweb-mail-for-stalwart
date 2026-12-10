@@ -102,8 +102,16 @@ object Recipients {
         else -> (index - 1).coerceAtLeast(0)
     }
 
-    /** The suggestion Enter or Tab takes: the highlighted one, when the menu shows and the highlight is on one of it. */
-    fun picked(suggestions: List<Address>, index: Int): Address? = suggestions.getOrNull(index)
+    /**
+     * The suggestion Enter or Tab takes: the highlighted one, when the menu shows and the highlight is on one of it. When [typed] is
+     * itself a whole address, a suggestion is taken only if it is that very address (case does not matter); otherwise null, and Enter
+     * commits what was typed (a typed john@acme.co must not become john@acme.com).
+     */
+    fun picked(suggestions: List<Address>, index: Int, typed: String = ""): Address? {
+        val suggestion = suggestions.getOrNull(index) ?: return null
+        val own = parse(typed) ?: return suggestion
+        return suggestions.firstOrNull { it.email.equals(own.email, ignoreCase = true) }
+    }
 
     /** The text left in a field is not an address (and not nothing): it must be fixed or cleared before sending. */
     fun blocksSend(rest: String): Boolean = rest.isNotBlank() && parse(rest) == null

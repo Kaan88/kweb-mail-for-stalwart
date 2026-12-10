@@ -9,7 +9,7 @@ import ovh.kweb.mail.ui.filters.Json
  */
 internal object ContactFormState {
     /** The most text kept; a larger form is not kept rather than make the saved state too big. */
-    const val MAX_CHARS = 200_000
+    const val MAX_CHARS = 50_000
 
     /** [form] and [initial] as text; null when there is nothing to keep (unchanged) or it is too large. */
     fun write(form: ContactForm, initial: ContactForm?): String? {

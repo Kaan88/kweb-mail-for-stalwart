@@ -23,8 +23,6 @@ class RouteCodecTest {
             Route.EditContact(null),
             Route.EditContact("c1"),
             Route.EditContact(null, prefill = Address("Jane Example", "jane@example.test")),
-            Route.SharedMail("acc2", "mb", "m9"),
-            Route.SharedEventView("acc2", "e2", null),
             Route.Share(ShareKind.CALENDAR, "cal1", "Work"),
             Route.Filters("m1"),
             Route.Label("l1", "Travel"),
@@ -42,6 +40,10 @@ class RouteCodecTest {
             // A form of an account that shares its calendar or address book: nothing of it is kept on the phone.
             Route.EditEvent("e1", null, account = "acc2"),
             Route.EditContact("c1", account = "acc2"),
+            // The screens of a shared account: not even their ids are kept.
+            Route.SharedFolders("acc2", "Bo"), Route.SharedFolder("acc2", "mb"), Route.SharedMail("acc2", "mb", "m9"),
+            Route.SharedCalendar("acc2", "Bo"), Route.SharedEventView("acc2", "e2", null),
+            Route.SharedContacts("acc2", "Bo"), Route.SharedContactView("acc2", "c2"),
         ).forEach { assertNull(it.toString(), RouteCodec.encode(it)) }
         // A folder's dialog does not open again; its screen does.
         assertEquals(Route.Folders(), roundTrip(Route.Folders("f1", FolderAction.DELETE)))
@@ -63,6 +65,10 @@ class RouteCodecTest {
         // A text that cannot be read any more ends the stack there.
         val broken = listOf(RouteCodec.encode(Route.Home)!!, RouteCodec.encode(Route.Calendar)!!, "{}", RouteCodec.encode(Route.About)!!)
         assertEquals(listOf(Route.Home, Route.Calendar), RouteCodec.decodeStack(broken, "a1", "a1"))
+        // The stack is cut before the first shared route.
+        val shared = listOf(Route.MailList, Route.Shared, Route.SharedFolder("acc2", "mb"), Route.SharedMail("acc2", "mb", "m9"))
+        assertEquals(listOf(Route.MailList, Route.Shared), RouteCodec.decodeStack(RouteCodec.encodeStack(shared), "a1", "a1"))
+        assertNull(RouteCodec.decode("{\"r\":\"SharedMail\",\"account\":\"acc2\",\"mailbox\":\"mb\",\"message\":\"m9\"}"))
         val form = listOf(Route.MailList, Route.Calendar, Route.EditEvent(null, "2026-12-10"))
         assertEquals(form, RouteCodec.decodeStack(RouteCodec.encodeStack(form), "a1", "a1"))
     }
