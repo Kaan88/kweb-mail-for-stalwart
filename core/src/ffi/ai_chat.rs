@@ -35,8 +35,8 @@ use crate::{
     jmap,
     model::{
         Action, Agenda, AiAbout, AiActionMode, AiApplied, AiAutoResult, AiChange, AiChatEnd, AiChatMessage,
-        AiChatOpened, AiChatSummary, AiChatTurn, AiFinding, AiSettings, AiStep, AwayMessage, Calendar, EventDetail,
-        EventInput, Label, Mailbox, MessageBody, MessageHeader, SearchResult,
+        AiChatOpened, AiChatSummary, AiChatTurn, AiDraftEdit, AiFinding, AiSettings, AiStep, AwayMessage, Calendar,
+        EventDetail, EventInput, Label, Mailbox, MessageBody, MessageHeader, SearchResult,
     },
     sync, Error, Result,
 };
@@ -1054,7 +1054,7 @@ impl Core {
             if running.is_cancelled() {
                 break;
             }
-            let (result, left_open) = self.apply_entry(&proposal.id, true);
+            let (result, left_open) = self.apply_entry(&proposal.id, true, None);
             turn.automatic.push(match result {
                 Ok(applied) => AiAutoResult {
                     proposal_id: proposal.id.clone(),
@@ -1241,7 +1241,15 @@ impl Core {
     /// "actions are switched off in the settings"; the chat gates are checked again. A failed event save
     /// leaves the suggestion open; a failed mail change closes it and keeps an Undo for what was done.
     pub fn ai_apply(&self, proposal_id: String) -> Result<AiApplied> {
-        self.apply_entry(&proposal_id, false).0
+        self.apply_entry(&proposal_id, false, None).0
+    }
+
+    /// Saves the draft card `proposal_id` as the user edited it on the card: recipients only taken
+    /// off, a new subject and text. The edit is checked against the card before anything is done
+    /// (a refusal leaves the card open), then it goes the way of [Self::ai_apply], with the same
+    /// gates and checks; the card holds the edited draft from then on. Never sends. Blocking.
+    pub fn ai_apply_draft(&self, proposal_id: String, edit: AiDraftEdit) -> Result<AiApplied> {
+        self.apply_entry(&proposal_id, false, Some(&edit)).0
     }
 
     /// Marks it declined. Never fails, does not block.
@@ -1326,7 +1334,12 @@ impl Core {
     /// still have automatic changes on for this service and model and the kind must be in
     /// [`changes::automatic`] and be in view (`Chat::in_view`), else it is left as it is (it waits for a tap) and the second value
     /// says so (true: still open).
-    pub(super) fn apply_entry(&self, proposal_id: &str, automatic: bool) -> (Result<AiApplied>, bool) {
+    pub(super) fn apply_entry(
+        &self,
+        proposal_id: &str,
+        automatic: bool,
+        edit: Option<&AiDraftEdit>,
+    ) -> (Result<AiApplied>, bool) {
         // Asked before the chat is locked, so the two locks are never held together.
         let signed_in = self.account_id().ok();
         let claimed = (|| {
@@ -1348,15 +1361,21 @@ impl Core {
             if automatic && !allowed {
                 return Err(Error::invalid("this suggestion waits for the user"));
             }
+            // Only the user's own edit of a draft card, never an automatic one; a wrong edit leaves the card open.
+            let edited = match edit {
+                Some(_) if automatic => return Err(Error::invalid("this suggestion waits for the user")),
+                Some(edit) => Some(crate::assistant::drafts::edited(&entry.proposal.change, edit)?),
+                None => None,
+            };
             // Single use: a second tap finds it no longer pending.
             entry.state = State::Applying;
-            Ok((account_id, origin, entry.proposal.change.clone()))
+            Ok((account_id, origin, entry.proposal.change.clone(), edited))
         })();
-        let (account_id, origin, change) = match claimed {
+        let (account_id, origin, change, edited) = match claimed {
             Ok(claimed) => claimed,
             Err(e) => return (Err(e), automatic),
         };
-        let result = self.apply_claimed(proposal_id, account_id, origin, change, automatic);
+        let result = self.apply_claimed(proposal_id, account_id, origin, change, edit.zip(edited), automatic);
         let open = self
             .book_lock(proposal_id)
             .as_ref()
@@ -1370,6 +1389,7 @@ impl Core {
         account_id: String,
         origin: Option<Origin>,
         change: AiChange,
+        edit: Option<(&AiDraftEdit, AiChange)>,
         automatic: bool,
     ) -> Result<AiApplied> {
         // Outside the lock, the gates again: what was allowed when it was suggested may not be now.
@@ -1402,8 +1422,23 @@ impl Core {
         }
         let reader = CoreReader { core: self, account_id: account_id.clone(), about: None, added: Vec::new() };
         let writer = CoreWriter { core: self, account_id };
-        let applied = changes::apply(&reader, &writer, &change);
-        let done = if automatic { "done automatically, as the user allowed" } else { "done" };
+        let applied = match &edit {
+            Some((edit, _)) => changes::apply_edited(&reader, &writer, &change, edit),
+            None => changes::apply(&reader, &writer, &change),
+        };
+        let done = match (automatic, &edit) {
+            (true, _) => "done automatically, as the user allowed",
+            (false, Some(_)) => "done, as the user edited it on the card",
+            (false, None) => "done",
+        };
+        // From now on the card is the draft that was saved, as the user edited it.
+        if let (Ok(_), Some((_, edited))) = (&applied.result, edit) {
+            let mut chat = self.book_lock(proposal_id);
+            let entry = chat.as_mut().and_then(|c| c.entries.iter_mut().find(|e| e.proposal.id == proposal_id));
+            if let Some(entry) = entry {
+                entry.proposal.change = edited;
+            }
+        }
         let (state, line) = match (&applied.result, &change) {
             (Ok(_), _) => (State::Applied(applied.undo), Some(done)),
             // Nothing was saved: the suggestion stays open and can be tried again.

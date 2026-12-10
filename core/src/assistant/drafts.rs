@@ -22,7 +22,7 @@ use super::{
 };
 use crate::{
     compose::rules,
-    model::{Address, AiApplied, AiChange, AiMessageRef, AiRecipient, MessageHeader},
+    model::{Address, AiApplied, AiChange, AiDraftEdit, AiMessageRef, AiRecipient, MessageHeader},
     Error, Result,
 };
 
@@ -37,6 +37,10 @@ const REPLY_ADDRESSES: &str =
     "a reply goes to the people the app's reply rules choose; leave out 'to' and 'cc', or use kind new";
 const BAD_NAME: &str = "a recipient's name cannot hold <, > or @";
 const NO_SUBJECT: &str = "a new mail needs a subject";
+pub const EDIT_ADDS: &str = "an edit can only take recipients off the draft; add them in Compose";
+pub const EDIT_NO_TO: &str = "the draft needs at least one recipient in To";
+pub const EDIT_NO_SUBJECT: &str = "the draft needs a subject";
+pub const EDIT_SUBJECT: &str = "the subject must be one line of at most 300 characters";
 /// The longest subject, in characters.
 const SUBJECT_CHARS: usize = 300;
 /// The longest name of a recipient.
@@ -246,20 +250,86 @@ fn addresses(list: &[AiRecipient]) -> Vec<Address> {
     list.iter().map(|r| Address { name: r.name.clone(), email: r.email.clone() }).collect()
 }
 
+/// The card of `change` as the user edited it: only recipients the card had, each kept in its own
+/// list with its flag and in the card's order, and the new subject and text, checked as a proposal
+/// is (at least one recipient in To, a subject of one line, a text within the limit). The reply it
+/// answers, the kind and the zone stay the card's. Nothing is added: no address, no Bcc, no file.
+pub fn edited(change: &AiChange, edit: &AiDraftEdit) -> Result<AiChange> {
+    let AiChange::SaveDraft { reply_to, reply_all, to, cc, zone, .. } = change else {
+        return refuse("that is no draft");
+    };
+    let keep = |list: &[AiRecipient], wanted: &[String]| -> Result<Vec<AiRecipient>> {
+        let wanted: HashSet<String> = wanted.iter().map(|a| rules::address_key(a.trim())).collect();
+        let had: HashSet<String> = list.iter().map(|r| rules::address_key(&r.email)).collect();
+        if !wanted.is_subset(&had) {
+            return refuse(EDIT_ADDS);
+        }
+        Ok(list.iter().filter(|r| wanted.contains(&rules::address_key(&r.email))).cloned().collect())
+    };
+    let (to, cc) = (keep(to, &edit.to)?, keep(cc, &edit.cc)?);
+    if to.is_empty() {
+        return refuse(EDIT_NO_TO);
+    }
+    let subject = edit.subject.trim();
+    if subject.is_empty() {
+        return refuse(EDIT_NO_SUBJECT);
+    }
+    if subject.chars().any(char::is_control) || subject.chars().count() > SUBJECT_CHARS {
+        return refuse(EDIT_SUBJECT);
+    }
+    let text = edit.text.trim();
+    if text.is_empty() {
+        return refuse(NO_TEXT);
+    }
+    if text.chars().count() > DRAFT_CHARS {
+        return refuse(TOO_LONG);
+    }
+    Ok(AiChange::SaveDraft {
+        reply_to: reply_to.clone(),
+        reply_all: *reply_all,
+        to,
+        cc,
+        subject: subject.to_string(),
+        text: text.to_string(),
+        zone: zone.clone(),
+    })
+}
+
 /// Checks the card against the mailbox now and saves the draft once.
 pub(super) fn apply(look: &Look<'_>, writer: &dyn Writer, change: &AiChange) -> Applied {
+    apply_as(look, writer, change, change)
+}
+
+/// Checks the card the chat suggested (`shown`) against the mailbox now, as [apply] does, and saves
+/// `saved`: the same card, or that card as the user edited it ([edited]).
+pub(super) fn apply_as(look: &Look<'_>, writer: &dyn Writer, shown: &AiChange, saved: &AiChange) -> Applied {
     let failed = |e: Error| Applied { result: Err(e), undo: None };
-    let AiChange::SaveDraft { reply_to, reply_all, to, cc, subject, text, zone } = change else {
+    let AiChange::SaveDraft { reply_to, reply_all, to, cc, .. } = shown else {
         return failed(Error::invalid("that is no draft"));
     };
+    let AiChange::SaveDraft {
+        reply_to: same_reply,
+        reply_all: same_all,
+        to: kept_to,
+        cc: kept_cc,
+        subject,
+        text,
+        zone,
+    } = saved
+    else {
+        return failed(Error::invalid("that is no draft"));
+    };
+    if reply_to != same_reply || reply_all != same_all {
+        return failed(Error::invalid("that is another draft"));
+    }
     if let Err(e) = check(look, reply_to.as_ref(), *reply_all, to, cc) {
         return failed(e);
     }
     let spec = DraftSpec {
         reply_to: reply_to.as_ref().map(|m| m.id.clone()),
         reply_all: *reply_all,
-        to: addresses(to),
-        cc: addresses(cc),
+        to: addresses(kept_to),
+        cc: addresses(kept_cc),
         subject: subject.clone(),
         text: text.clone(),
         zone: zone.clone(),
@@ -461,6 +531,79 @@ mod tests {
             .contains("not a mail address"));
         let many: Vec<String> = (0..21).map(|i| format!("p{i}@x.test")).collect();
         assert_eq!(err(json!({ "kind": "new", "to": many, "subject": "s", "text": "x" })), TOO_MANY);
+    }
+
+    fn edit(to: &[&str], cc: &[&str], subject: &str, text: &str) -> AiDraftEdit {
+        AiDraftEdit {
+            to: to.iter().map(|s| s.to_string()).collect(),
+            cc: cc.iter().map(|s| s.to_string()).collect(),
+            subject: subject.into(),
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn an_edited_card_saves_what_the_user_kept_and_nothing_more() {
+        let fake = Fake::with_mail(1);
+        let change = suggest(
+            &fake,
+            json!({ "kind": "new", "to": ["ann@example.test", "zoe@x.test"], "cc": ["c@x.test"], "subject": "s", "text": "x" }),
+        )
+        .unwrap();
+        let ok = edit(&["zoe@x.test"], &["C@X.test"], "  New subject ", "\nNew text.\n");
+        let edited = edited(&change, &ok).unwrap();
+        let AiChange::SaveDraft { to, cc, subject, text, reply_to: None, .. } = &edited else { panic!() };
+        // The card's own entries, flags and order; the subject and text trimmed.
+        assert_eq!(to.iter().map(|r| (r.email.as_str(), r.known)).collect::<Vec<_>>(), [("zoe@x.test", true)]);
+        assert_eq!(cc.iter().map(|r| r.email.as_str()).collect::<Vec<_>>(), ["c@x.test"]);
+        assert_eq!((subject.as_str(), text.as_str()), ("New subject", "New text."));
+        let applied = changes::apply_edited(&fake, &fake, &change, &ok);
+        assert!(applied.result.unwrap().draft_id.is_some());
+        let Some(Call::Draft(spec)) = fake.calls.borrow().last().cloned() else { panic!() };
+        assert_eq!(
+            (spec.to.len(), spec.cc.len(), spec.subject.as_str(), spec.text.as_str()),
+            (1, 1, "New subject", "New text.")
+        );
+        // The Undo throws it away while it is unchanged.
+        changes::undo(&fake, &applied.undo.unwrap()).unwrap();
+        assert!(fake.drafts.borrow().is_empty());
+    }
+
+    #[test]
+    fn an_edit_never_adds_and_is_checked_like_a_proposal() {
+        let fake = Fake::with_mail(1);
+        let change = suggest(
+            &fake,
+            json!({ "kind": "new", "to": ["ann@example.test"], "cc": ["c@x.test"], "subject": "s", "text": "x" }),
+        )
+        .unwrap();
+        let err = |e: AiDraftEdit| edited(&change, &e).unwrap_err().to_string();
+        assert_eq!(err(edit(&["ann@example.test", "new@x.test"], &[], "s", "x")), EDIT_ADDS);
+        // Moving an address from Cc to To is adding it to To.
+        assert_eq!(err(edit(&["c@x.test"], &[], "s", "x")), EDIT_ADDS);
+        assert_eq!(err(edit(&[], &["c@x.test"], "s", "x")), EDIT_NO_TO);
+        assert_eq!(err(edit(&["ann@example.test"], &[], " ", "x")), EDIT_NO_SUBJECT);
+        assert_eq!(err(edit(&["ann@example.test"], &[], "a\nb", "x")), EDIT_SUBJECT);
+        assert_eq!(err(edit(&["ann@example.test"], &[], &"s".repeat(301), "x")), EDIT_SUBJECT);
+        assert_eq!(err(edit(&["ann@example.test"], &[], "s", " \n")), NO_TEXT);
+        assert_eq!(err(edit(&["ann@example.test"], &[], "s", &"x".repeat(DRAFT_CHARS + 1))), TOO_LONG);
+        let other = AiChange::MoveToTrash { messages: vec![] };
+        assert!(edited(&other, &edit(&["ann@example.test"], &[], "s", "x")).is_err());
+        assert!(changes::apply_edited(&fake, &fake, &other, &edit(&["a@b.test"], &[], "s", "x")).result.is_err());
+        assert!(fake.drafts.borrow().is_empty());
+    }
+
+    #[test]
+    fn an_edited_reply_is_checked_against_the_card_the_chat_made() {
+        let fake = Fake::with_mail(1);
+        let change = suggest(&fake, json!({ "kind": "reply", "message_id": "m1", "text": "Yes." })).unwrap();
+        let ok = edit(&["ann@example.test"], &[], "Re: other", "Sure.");
+        fake.encrypted.borrow_mut().insert("m1".into());
+        assert_eq!(changes::apply_edited(&fake, &fake, &change, &ok).result.unwrap_err().to_string(), ENCRYPTED);
+        fake.encrypted.borrow_mut().clear();
+        fake.edit("m1", |m| m.from_email = "bob@example.test".into());
+        assert_eq!(changes::apply_edited(&fake, &fake, &change, &ok).result.unwrap_err().to_string(), CHANGED);
+        assert!(fake.drafts.borrow().is_empty());
     }
 
     #[test]

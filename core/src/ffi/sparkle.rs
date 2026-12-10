@@ -372,7 +372,7 @@ impl Core {
                     .push(AiBatchFailure { proposal_id: id, message: "this suggestion is done one at a time".into() });
                 continue;
             }
-            match self.apply_entry(&id, false).0 {
+            match self.apply_entry(&id, false, None).0 {
                 Ok(done) => {
                     if done.can_undo {
                         undoable.push(id.clone());

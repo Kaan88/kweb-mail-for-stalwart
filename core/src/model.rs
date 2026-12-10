@@ -1199,6 +1199,17 @@ pub struct AiRecipient {
     pub known: bool,
 }
 
+/// The user's edit of a draft card before it is saved (`ai_apply_draft`). `to` and `cc` are the
+/// addresses kept from the card's own lists (an edit only takes recipients off: adding one is done
+/// in Compose); `subject` and `text` replace the card's. The core checks it as it checks the card.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct AiDraftEdit {
+    pub to: Vec<String>,
+    pub cc: Vec<String>,
+    pub subject: String,
+    pub text: String,
+}
+
 /// What a contact card of the chat shows and writes: the name, the first mail address, the
 /// first phone number and the note (empty: none).
 #[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize, uniffi::Record)]

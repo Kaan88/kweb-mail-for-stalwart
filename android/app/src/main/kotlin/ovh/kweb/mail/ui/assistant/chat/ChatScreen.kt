@@ -348,6 +348,8 @@ fun ChatScreen(
                                     onApprove = { vm.approve(item.proposal.id) },
                                     onDecline = { vm.decline(item.proposal.id) },
                                     onUndo = { vm.undo(item.proposal.id) },
+                                    onEditDraft = { vm.editDraft(item.proposal.id, it) },
+                                    onOpenDraft = vm::openDraft,
                                     onApproveAll = if (state.actionsOn && ChatRules.canAcceptRest(item, state.auto)) {
                                         { explaining = item.proposal.id }
                                     } else {

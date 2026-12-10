@@ -36,8 +36,11 @@ sealed interface CardState {
 
     data object Applying : CardState
 
-    /** [automatically]: the core did it because the user switched automatic changes on, not on a tap. */
-    data class Applied(val canUndo: Boolean, val automatically: Boolean = false, val notice: String = "") : CardState
+    /**
+     * [automatically]: the core did it because the user switched automatic changes on, not on a tap. [draftId]: the
+     * draft a draft card saved, which the row offers to open in Compose.
+     */
+    data class Applied(val canUndo: Boolean, val automatically: Boolean = false, val notice: String = "", val draftId: String? = null) : CardState
 
     data object Undoing : CardState
 
@@ -80,7 +83,11 @@ sealed interface ChatItem {
     /** The tools used in a row, drawn as one group. */
     data class Steps(val lines: List<AiStep>) : ChatItem
 
-    data class Card(val proposal: AiProposal, val state: CardState) : ChatItem
+    /**
+     * A suggestion. [edited]: a draft card as the user edited it before approving (recipients only taken off, the
+     * subject and text changed); the card shows it and Approve saves exactly it. Null: the suggestion as it came.
+     */
+    data class Card(val proposal: AiProposal, val state: CardState, val edited: AiChange.SaveDraft? = null) : ChatItem
 
     /** Something the user may open by tapping; nothing opens by itself. */
     data class Chip(val link: AiLink) : ChatItem
@@ -329,7 +336,89 @@ object ChatRules {
         else -> null
     }
 
-    fun applied(result: AiApplied): CardState = CardState.Applied(result.canUndo, notice = result.notice)
+    fun applied(result: AiApplied): CardState = CardState.Applied(result.canUndo, notice = result.notice, draftId = result.draftId)
+
+    /** "Open in Compose" on the row of a draft card that was saved: while it is saved and not taken back. */
+    fun draftToOpen(state: CardState): String? = (state as? CardState.Applied)?.draftId
+
+    // ---- a draft card the user edits ----
+
+    /** What a card shows and what Approve does: the user's edit of a draft card, else the suggestion as it came. */
+    fun shown(card: ChatItem.Card): AiChange = card.edited ?: card.proposal.change
+
+    /** The longest subject and text the core takes (core/src/assistant/drafts.rs, tools.rs DRAFT_CHARS). */
+    const val DRAFT_SUBJECT_CHARS = 300
+    const val DRAFT_TEXT_CHARS = 12_000
+
+    /**
+     * An edit in progress: the addresses taken off ([removed], as the core compares them: trimmed, lower case) and the
+     * subject and text as typed.
+     */
+    data class DraftEdit(val removed: Set<String>, val subject: String, val text: String)
+
+    enum class DraftProblem { NO_TO, NO_SUBJECT, SUBJECT_TOO_LONG, NO_TEXT, TEXT_TOO_LONG }
+
+    fun addressKey(email: String): String = email.trim().lowercase(Locale.ROOT)
+
+    /** Editing starts from what the card shows now ([shown]), measured against the suggestion ([original]). */
+    fun startEdit(original: AiChange.SaveDraft, shown: AiChange.SaveDraft): DraftEdit {
+        val kept = (shown.to + shown.cc).map { addressKey(it.email) }.toSet()
+        val removed = (original.to + original.cc).map { addressKey(it.email) }.filter { it !in kept }.toSet()
+        return DraftEdit(removed, shown.subject, shown.text)
+    }
+
+    /** Takes [email] off the draft. Adding someone is done in Compose, never on the card. */
+    fun remove(edit: DraftEdit, email: String): DraftEdit = edit.copy(removed = edit.removed + addressKey(email))
+
+    /** The subject is one line: a line break or tab typed or pasted into it becomes a space. */
+    fun oneLine(subject: String): String = subject.replace(Regex("[\r\n\t]"), " ")
+
+    /** The recipients the edit keeps, in the suggestion's order, each in its own list. */
+    fun kept(original: AiChange.SaveDraft, edit: DraftEdit): Pair<List<uniffi.kweb_core.AiRecipient>, List<uniffi.kweb_core.AiRecipient>> =
+        original.to.filter { addressKey(it.email) !in edit.removed } to original.cc.filter { addressKey(it.email) !in edit.removed }
+
+    /** What stops the edit from being kept, as the core would refuse it; null when it can be kept. */
+    fun draftProblem(original: AiChange.SaveDraft, edit: DraftEdit): DraftProblem? {
+        val subject = edit.subject.trim()
+        val text = edit.text.trim()
+        return when {
+            kept(original, edit).first.isEmpty() -> DraftProblem.NO_TO
+            subject.isEmpty() -> DraftProblem.NO_SUBJECT
+            subject.codePointCount(0, subject.length) > DRAFT_SUBJECT_CHARS || subject.any { it.isISOControl() } -> DraftProblem.SUBJECT_TOO_LONG
+            text.isEmpty() -> DraftProblem.NO_TEXT
+            text.codePointCount(0, text.length) > DRAFT_TEXT_CHARS -> DraftProblem.TEXT_TOO_LONG
+            else -> null
+        }
+    }
+
+    /**
+     * The draft as edited, trimmed the way the core trims it, so the card shows exactly what is saved; null when it is
+     * the suggestion itself (nothing was changed) or when it cannot be kept.
+     */
+    fun edited(original: AiChange.SaveDraft, edit: DraftEdit): AiChange.SaveDraft? {
+        if (draftProblem(original, edit) != null) return null
+        val (to, cc) = kept(original, edit)
+        val next = original.copy(to = to, cc = cc, subject = edit.subject.trim(), text = edit.text.trim())
+        return if (next == original) null else next
+    }
+
+    /** What the core is given for an edited card: the kept addresses and the subject and text. */
+    fun draftEdit(edited: AiChange.SaveDraft): uniffi.kweb_core.AiDraftEdit =
+        uniffi.kweb_core.AiDraftEdit(edited.to.map { it.email }, edited.cc.map { it.email }, edited.subject, edited.text)
+
+    /**
+     * The card of [proposalId] shows [edited] from now on (null: the suggestion again). Only a draft card that still waits
+     * for the user can be edited; anything else is left as it is.
+     */
+    fun withEdit(state: ChatState, proposalId: String, edited: AiChange.SaveDraft?): ChatState = state.copy(
+        items = state.items.map {
+            if (it is ChatItem.Card && it.proposal.id == proposalId && it.state == CardState.Pending && it.proposal.change is AiChange.SaveDraft) {
+                it.copy(edited = edited?.takeIf { e -> e != it.proposal.change })
+            } else {
+                it
+            }
+        },
+    )
 
     /**
      * Applying failed. A refusal (Invalid) happens before anything is done and closes the card. Otherwise a mail change

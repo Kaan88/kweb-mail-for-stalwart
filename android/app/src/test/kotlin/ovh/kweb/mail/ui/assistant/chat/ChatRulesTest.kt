@@ -547,6 +547,68 @@ class ChatRulesTest {
         assertEquals(StepKind.CONTACTS, ChatRules.stepKind(AiToolKind.FIND_CONTACTS))
     }
 
+    private val ann = uniffi.kweb_core.AiRecipient("Ann", "ann@example.test", true)
+    private val bob = uniffi.kweb_core.AiRecipient("", "Bob@example.test", false)
+    private val carol = uniffi.kweb_core.AiRecipient("Carol", "carol@example.test", true)
+    private val suggested = AiChange.SaveDraft(null, false, listOf(ann, bob), listOf(carol), "Lunch", "Shall we?", "UTC")
+
+    @Test fun aDraftEditOnlyTakesRecipientsOffAndIsCheckedLikeTheCore() {
+        val start = ChatRules.startEdit(suggested, suggested)
+        assertEquals(ChatRules.DraftEdit(emptySet(), "Lunch", "Shall we?"), start)
+        // Nothing changed: the card stays the suggestion.
+        assertNull(ChatRules.edited(suggested, start))
+        // Bob is taken off (by any spelling of his address); the rest keep their list, flag and order.
+        val edit = ChatRules.remove(start, " BOB@example.test ").copy(subject = "  Lunch on Friday ", text = "\nShall we meet at noon?\n")
+        val (to, cc) = ChatRules.kept(suggested, edit)
+        assertEquals(listOf(ann), to)
+        assertEquals(listOf(carol), cc)
+        val edited = ChatRules.edited(suggested, edit)!!
+        assertEquals(suggested.copy(to = listOf(ann), subject = "Lunch on Friday", text = "Shall we meet at noon?"), edited)
+        // What goes to the core is exactly what the card shows.
+        assertEquals(uniffi.kweb_core.AiDraftEdit(listOf("ann@example.test"), listOf("carol@example.test"), "Lunch on Friday", "Shall we meet at noon?"), ChatRules.draftEdit(edited))
+        // Editing again starts from the edit.
+        assertEquals(setOf("bob@example.test"), ChatRules.startEdit(suggested, edited).removed)
+        // The unknown address is gone with Bob: no warning on the edited card.
+        assertEquals("unknown", ChatRules.warning(AiProposal("p", AiRisk.CHANGE, suggested), Words))
+        assertNull(ChatRules.warning(AiProposal("p", AiRisk.CHANGE, edited), Words))
+    }
+
+    @Test fun aDraftEditThatTheCoreWouldRefuseCannotBeKept() {
+        val start = ChatRules.startEdit(suggested, suggested)
+        val noTo = ChatRules.remove(ChatRules.remove(start, "ann@example.test"), "bob@example.test")
+        assertEquals(ChatRules.DraftProblem.NO_TO, ChatRules.draftProblem(suggested, noTo))
+        assertNull(ChatRules.edited(suggested, noTo))
+        assertEquals(ChatRules.DraftProblem.NO_SUBJECT, ChatRules.draftProblem(suggested, start.copy(subject = "  ")))
+        assertEquals(ChatRules.DraftProblem.SUBJECT_TOO_LONG, ChatRules.draftProblem(suggested, start.copy(subject = "s".repeat(301))))
+        assertNull(ChatRules.draftProblem(suggested, start.copy(subject = "s".repeat(300))))
+        assertEquals(ChatRules.DraftProblem.NO_TEXT, ChatRules.draftProblem(suggested, start.copy(text = "\n ")))
+        assertEquals(ChatRules.DraftProblem.TEXT_TOO_LONG, ChatRules.draftProblem(suggested, start.copy(text = "x".repeat(12_001))))
+        // A line break pasted into the subject becomes a space.
+        assertEquals("a b  c", ChatRules.oneLine("a\nb\r\tc"))
+    }
+
+    @Test fun onlyAWaitingDraftCardIsEditedAndApproveSavesTheEdit() {
+        val edited = suggested.copy(to = listOf(ann))
+        val card = ChatItem.Card(proposal("p1", suggested), CardState.Pending)
+        val other = ChatItem.Card(proposal("p2", archive), CardState.Pending)
+        val state = ChatState(items = listOf(card, other))
+        val after = ChatRules.withEdit(state, "p1", edited)
+        assertEquals(edited, ChatRules.card(after, "p1")!!.edited)
+        assertEquals(edited, ChatRules.shown(ChatRules.card(after, "p1")!!))
+        // Back to the suggestion, and an edit equal to it is no edit.
+        assertNull(ChatRules.card(ChatRules.withEdit(after, "p1", null), "p1")!!.edited)
+        assertNull(ChatRules.card(ChatRules.withEdit(state, "p1", suggested), "p1")!!.edited)
+        // Not a draft card, or one that is no longer waiting: nothing changes.
+        assertSame(other, ChatRules.card(ChatRules.withEdit(state, "p2", edited), "p2"))
+        val applying = ChatRules.withCard(state, "p1", CardState.Applying)
+        assertNull(ChatRules.card(ChatRules.withEdit(applying, "p1", edited), "p1")!!.edited)
+        // The saved draft can be opened again from the row until it is taken back.
+        val applied = ChatRules.applied(AiApplied(true, null, "", "d1"))
+        assertEquals("d1", ChatRules.draftToOpen(applied))
+        assertNull(ChatRules.draftToOpen(CardState.Undone))
+        assertNull(ChatRules.draftToOpen(ChatRules.applied(AiApplied(true, null, "", null))))
+    }
+
     @Test fun titlesAndPlurals() {
         assertEquals("Archive 3 messages?", ChatRules.title(archive, Words))
         assertEquals("Archive 1 message?", ChatRules.title(AiChange.Archive(refs(1)), Words))

@@ -715,6 +715,21 @@ enum Plan {
     Event(EventInput),
 }
 
+/// A draft card the user edited before the tap: the edit is checked against the card
+/// ([drafts::edited]), the card against the mailbox now as [apply] does, and the edited draft is
+/// saved once. Anything but a draft card is refused.
+pub fn apply_edited(
+    reader: &dyn Reader,
+    writer: &dyn Writer,
+    change: &AiChange,
+    edit: &crate::model::AiDraftEdit,
+) -> Applied {
+    match drafts::edited(change, edit) {
+        Ok(edited) => drafts::apply_as(&Look(reader), writer, change, &edited),
+        Err(e) => Applied { result: Err(e), undo: None },
+    }
+}
+
 /// Reads the state now, validates again, acts once.
 pub fn apply(reader: &dyn Reader, writer: &dyn Writer, change: &AiChange) -> Applied {
     let done = |event_id: Option<String>, undo: Option<Undo>| Applied {

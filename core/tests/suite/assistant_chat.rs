@@ -2128,6 +2128,73 @@ fn reply_all_goes_to_everyone_but_the_user_as_the_card_said() {
 }
 
 #[test]
+fn a_draft_edited_on_the_card_is_saved_as_edited_and_checked_like_the_card() {
+    use kweb_core::model::AiDraftEdit;
+    let rig = ready();
+    let id = rig.server.deliver("Maria", "maria@example.test", "Plans", "preview");
+    rig.server.set_bodies(&id, Some("Who comes?"), None);
+    rig.server.set_recipients(
+        &id,
+        &[("Me", "alice@example.test"), ("Bob", "bob@example.test")],
+        &[("Carol", "carol@example.test")],
+    );
+    settle(&rig);
+    let turn = one_tool(&rig, "save_draft", json!({"kind": "reply_all", "message_id": id, "text": "Me too."}));
+    let proposal = turn.proposals[0].clone();
+    let edit = |to: &[&str], cc: &[&str], subject: &str, text: &str| AiDraftEdit {
+        to: to.iter().map(|s| s.to_string()).collect(),
+        cc: cc.iter().map(|s| s.to_string()).collect(),
+        subject: subject.into(),
+        text: text.into(),
+    };
+    // Adding someone, or moving Carol from Cc to To, is not an edit the card makes: the card stays open.
+    let adds = edit(&["maria@example.test", "eve@else.test"], &[], "Re: Plans", "x");
+    assert!(refused(rig.core.ai_apply_draft(proposal.id.clone(), adds)).contains("only take recipients off"));
+    let moves = edit(&["carol@example.test"], &[], "Re: Plans", "x");
+    assert!(refused(rig.core.ai_apply_draft(proposal.id.clone(), moves)).contains("only take recipients off"));
+    let no_text = edit(&["maria@example.test"], &[], "Re: Plans", "  ");
+    assert!(refused(rig.core.ai_apply_draft(proposal.id.clone(), no_text)).contains("'text'"));
+    assert!(rig.core.drafts().unwrap().is_empty(), "nothing saved by a refused edit");
+    // Bob taken off, the subject and the text changed: exactly that is saved, never sent.
+    let good = edit(&["MARIA@example.test"], &["carol@example.test"], "Re: Plans for Friday", "Count me in.");
+    let applied = rig.core.ai_apply_draft(proposal.id.clone(), good).unwrap();
+    let draft = rig.core.draft(applied.draft_id.clone().unwrap()).unwrap().unwrap();
+    let plain = |l: &[kweb_core::model::Address]| l.iter().map(|a| a.email.clone()).collect::<Vec<_>>();
+    assert_eq!(
+        (plain(&draft.to), plain(&draft.cc)),
+        (vec!["maria@example.test".to_string()], vec!["carol@example.test".to_string()])
+    );
+    assert_eq!(draft.subject, "Re: Plans for Friday");
+    assert!(draft.body.starts_with("Count me in.\n") && draft.bcc.is_empty() && draft.attachments.is_empty());
+    settle(&rig);
+    assert!(rig.core.pending_sends().unwrap().is_empty(), "nothing is sent");
+    // Single use, and the Undo throws away the edited draft while it is unchanged.
+    let again = edit(&["maria@example.test"], &[], "Re: Plans", "x");
+    assert!(rig.core.ai_apply_draft(proposal.id.clone(), again).is_err());
+    rig.core.ai_undo(proposal.id.clone()).unwrap();
+    assert!(rig.core.draft(applied.draft_id.unwrap()).unwrap().is_none());
+}
+
+#[test]
+fn an_edited_draft_is_still_refused_when_the_answered_message_is_gone() {
+    use kweb_core::model::AiDraftEdit;
+    let rig = ready();
+    let id = rig.mail("Lunch?", "Friday at noon?");
+    let turn = one_tool(&rig, "save_draft", json!({"kind": "reply", "message_id": id, "text": "Yes."}));
+    // The message the card answers was deleted elsewhere: the edit is checked against the mailbox like the card.
+    rig.server.destroy(&id);
+    settle(&rig);
+    let edit = AiDraftEdit {
+        to: vec!["maria@example.test".into()],
+        cc: vec![],
+        subject: "Re: Lunch?".into(),
+        text: "Yes, Friday.".into(),
+    };
+    assert!(rig.core.ai_apply_draft(turn.proposals[0].id.clone(), edit).is_err());
+    assert!(rig.core.drafts().unwrap().is_empty());
+}
+
+#[test]
 fn an_encrypted_message_inside_a_signed_one_is_not_answered() {
     let rig = ready();
     let id = rig.server.deliver("Bob", "bob@example.test", "Secret", "x");

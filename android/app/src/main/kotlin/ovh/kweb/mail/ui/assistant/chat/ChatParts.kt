@@ -20,6 +20,17 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.heading
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledIconButton
@@ -224,8 +235,240 @@ internal fun ProposalCard(
     onUndo: () -> Unit,
     /** "Accept, and accept the rest in this chat"; null where the card does not offer it. */
     onApproveAll: (() -> Unit)? = null,
+    /** A draft card was edited (null: back to the suggestion); nothing is saved before Approve. */
+    onEditDraft: (AiChange.SaveDraft?) -> Unit = {},
+    /** "Open in Compose" on a saved draft's row. */
+    onOpenDraft: (String) -> Unit = {},
 ) {
-    if (ChatRules.isOpen(card.state)) OpenCard(card, words, onApprove, onDecline, onApproveAll) else ClosedCard(card, words, onApprove, onDecline, onUndo)
+    val shown = ChatRules.shown(card)
+    when {
+        !ChatRules.isOpen(card.state) -> ClosedCard(card, words, onApprove, onDecline, onUndo, onOpenDraft)
+        shown is AiChange.SaveDraft && card.proposal.change is AiChange.SaveDraft ->
+            DraftCard(card, card.proposal.change as AiChange.SaveDraft, shown, words, onApprove, onDecline, onEditDraft)
+        else -> OpenCard(card, words, onApprove, onDecline, onApproveAll)
+    }
+}
+
+/**
+ * A draft the chat suggests, drawn so it cannot be taken for a mail that was sent: a dashed outline, a "Draft — not
+ * sent" badge and every part labelled. Edit lets the user take recipients off and change the subject and text on the
+ * card; the card then shows the edit, and Approve saves exactly that in Drafts. Nothing is ever sent from here.
+ */
+@Composable
+private fun DraftCard(
+    card: ChatItem.Card,
+    original: AiChange.SaveDraft,
+    shown: AiChange.SaveDraft,
+    words: ChatWords,
+    onApprove: () -> Unit,
+    onDecline: () -> Unit,
+    onEdit: (AiChange.SaveDraft?) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val applying = card.state == CardState.Applying
+    val id = card.proposal.id
+    // The edit in progress outlives a rotation; the chat's view model holds what was kept.
+    var editing by rememberSaveable(id) { mutableStateOf(false) }
+    var removed by rememberSaveable(id) { mutableStateOf("") }
+    var subject by rememberSaveable(id) { mutableStateOf("") }
+    var text by rememberSaveable(id) { mutableStateOf("") }
+    val edit = ChatRules.DraftEdit(removed.split('\n').filter { it.isNotEmpty() }.toSet(), subject, text)
+    val outline = colors.tertiary
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(Groups.OUTER_DP.dp))
+            .background(colors.surfaceContainerHigh)
+            .drawBehind {
+                val stroke = 1.5.dp.toPx()
+                drawRoundRect(
+                    color = outline,
+                    topLeft = Offset(stroke / 2, stroke / 2),
+                    size = Size(size.width - stroke, size.height - stroke),
+                    cornerRadius = CornerRadius(Groups.OUTER_DP.dp.toPx()),
+                    style = Stroke(width = stroke, pathEffect = PathEffect.dashPathEffect(floatArrayOf(8.dp.toPx(), 5.dp.toPx()))),
+                )
+            }
+            .padding(20.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(
+            Modifier
+                .clip(CircleShape)
+                .background(colors.tertiaryContainer)
+                .padding(start = 10.dp, end = 14.dp, top = 6.dp, bottom = 6.dp)
+                .semantics(mergeDescendants = true) { heading() },
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Icon(painterResource(R.drawable.ic_drafts), contentDescription = null, tint = colors.onTertiaryContainer, modifier = Modifier.size(18.dp))
+            Text(stringResource(R.string.chat_draft_badge), color = colors.onTertiaryContainer, style = MaterialTheme.typography.labelLarge)
+        }
+        Text(stringResource(R.string.chat_draft_note), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+        ChatRules.warning(card.proposal.copy(change = shown), words)?.let {
+            Text(it, color = colors.error, style = MaterialTheme.typography.bodyMedium)
+        }
+        if (editing) {
+            DraftEditor(original, edit, words, onRemove = { removed = (edit.removed + ChatRules.addressKey(it)).joinToString("\n") }, onSubject = { subject = ChatRules.oneLine(it) }, onText = { text = it })
+            val problem = ChatRules.draftProblem(original, edit)
+            problem?.let { Text(stringResource(draftProblemText(it)), color = colors.error, style = MaterialTheme.typography.bodyMedium) }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                FilledTonalButton(onClick = { editing = false }, shape = CircleShape, modifier = Modifier.weight(1f).height(52.dp)) {
+                    Text(stringResource(R.string.chat_draft_cancel), style = MaterialTheme.typography.labelLarge)
+                }
+                Button(
+                    onClick = {
+                        onEdit(ChatRules.edited(original, edit))
+                        editing = false
+                    },
+                    enabled = problem == null,
+                    shape = CircleShape,
+                    modifier = Modifier.weight(1f).height(52.dp),
+                ) {
+                    Text(stringResource(R.string.chat_draft_done), style = MaterialTheme.typography.labelLarge)
+                }
+            }
+            return@Column
+        }
+        DraftFields(shown, words)
+        if (card.edited != null) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(stringResource(R.string.chat_draft_edited), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                TextButton(onClick = { onEdit(null) }, enabled = !applying) { Text(stringResource(R.string.chat_draft_reset)) }
+            }
+        }
+        if (applying) LinearProgressIndicator(Modifier.fillMaxWidth())
+        OutlinedButton(
+            onClick = {
+                val start = ChatRules.startEdit(original, shown)
+                removed = start.removed.joinToString("\n")
+                subject = start.subject
+                text = start.text
+                editing = true
+            },
+            enabled = !applying,
+            shape = CircleShape,
+            modifier = Modifier.fillMaxWidth().height(48.dp),
+        ) {
+            Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(18.dp))
+            Text(stringResource(R.string.chat_draft_edit), modifier = Modifier.padding(start = 8.dp), style = MaterialTheme.typography.labelLarge)
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            FilledTonalButton(onClick = onDecline, enabled = !applying, shape = CircleShape, modifier = Modifier.weight(1f).height(52.dp)) {
+                Text(stringResource(R.string.chat_decline), style = MaterialTheme.typography.labelLarge)
+            }
+            Button(onClick = onApprove, enabled = !applying, shape = CircleShape, modifier = Modifier.weight(1f).height(52.dp)) {
+                Text(stringResource(R.string.chat_save_draft), style = MaterialTheme.typography.labelLarge)
+            }
+        }
+    }
+}
+
+private fun draftProblemText(problem: ChatRules.DraftProblem): Int = when (problem) {
+    ChatRules.DraftProblem.NO_TO -> R.string.chat_draft_no_to
+    ChatRules.DraftProblem.NO_SUBJECT -> R.string.chat_draft_no_subject
+    ChatRules.DraftProblem.SUBJECT_TOO_LONG -> R.string.chat_draft_subject_long
+    ChatRules.DraftProblem.NO_TEXT -> R.string.chat_draft_no_text
+    ChatRules.DraftProblem.TEXT_TOO_LONG -> R.string.chat_draft_text_long
+}
+
+/** One labelled part of a draft card. */
+@Composable
+private fun DraftLabel(text: Int) {
+    Text(stringResource(text), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+}
+
+/** The draft as it will be saved: what it answers, To, Cc, the subject, and the message in a box of its own. */
+@Composable
+private fun DraftFields(draft: AiChange.SaveDraft, words: ChatWords) {
+    val colors = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        draft.replyTo?.let { message ->
+            Column {
+                DraftLabel(R.string.chat_detail_answers)
+                Text(stringResource(R.string.chat_from_folder, subjectOf(message), message.from), color = colors.onSurface, style = MaterialTheme.typography.bodyLarge)
+            }
+        }
+        if (draft.to.isNotEmpty()) {
+            Column {
+                DraftLabel(R.string.chat_detail_to)
+                draft.to.forEach { Text(ChatRules.recipient(it, words), color = if (it.known) colors.onSurface else colors.error, style = MaterialTheme.typography.bodyLarge) }
+            }
+        }
+        if (draft.cc.isNotEmpty()) {
+            Column {
+                DraftLabel(R.string.chat_detail_cc)
+                draft.cc.forEach { Text(ChatRules.recipient(it, words), color = if (it.known) colors.onSurface else colors.error, style = MaterialTheme.typography.bodyLarge) }
+            }
+        }
+        Column {
+            DraftLabel(R.string.chat_detail_subject)
+            Text(draft.subject, color = colors.onSurface, style = MaterialTheme.typography.bodyLarge)
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            DraftLabel(R.string.chat_detail_text)
+            Text(
+                draft.text,
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(Groups.INNER_DP.dp)).background(colors.surface).padding(12.dp),
+                color = colors.onSurface,
+                style = MaterialTheme.typography.bodyLarge,
+            )
+        }
+    }
+}
+
+/** The card while it is edited: each recipient with a Remove button, the subject and the message as fields. */
+@Composable
+private fun DraftEditor(
+    original: AiChange.SaveDraft,
+    edit: ChatRules.DraftEdit,
+    words: ChatWords,
+    onRemove: (String) -> Unit,
+    onSubject: (String) -> Unit,
+    onText: (String) -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val (to, cc) = ChatRules.kept(original, edit)
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        original.replyTo?.let { message ->
+            Column {
+                DraftLabel(R.string.chat_detail_answers)
+                Text(stringResource(R.string.chat_from_folder, subjectOf(message), message.from), color = colors.onSurface, style = MaterialTheme.typography.bodyLarge)
+            }
+        }
+        listOf(R.string.chat_detail_to to to, R.string.chat_detail_cc to cc).forEach { (label, list) ->
+            if (list.isEmpty()) return@forEach
+            Column {
+                DraftLabel(label)
+                list.forEach { r ->
+                    val line = ChatRules.recipient(r, words)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(line, modifier = Modifier.weight(1f), color = if (r.known) colors.onSurface else colors.error, style = MaterialTheme.typography.bodyLarge)
+                        IconButton(onClick = { onRemove(r.email) }) {
+                            Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.chat_draft_remove, r.email))
+                        }
+                    }
+                }
+            }
+        }
+        Text(stringResource(R.string.chat_draft_add_note), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+        OutlinedTextField(
+            value = edit.subject,
+            onValueChange = onSubject,
+            label = { Text(stringResource(R.string.chat_detail_subject)) },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        OutlinedTextField(
+            value = edit.text,
+            onValueChange = onText,
+            label = { Text(stringResource(R.string.chat_detail_text)) },
+            minLines = 4,
+            keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
 }
 
 @Composable
@@ -410,9 +653,9 @@ internal fun AboutChip(about: AiAbout, removable: Boolean, onRemove: () -> Unit)
 
 /** The row a card becomes: what was done (or was not), and Undo or Try again where that is possible. */
 @Composable
-private fun ClosedCard(card: ChatItem.Card, words: ChatWords, onApprove: () -> Unit, onDecline: () -> Unit, onUndo: () -> Unit) {
+private fun ClosedCard(card: ChatItem.Card, words: ChatWords, onApprove: () -> Unit, onDecline: () -> Unit, onUndo: () -> Unit, onOpenDraft: (String) -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val change = card.proposal.change
+    val change = ChatRules.shown(card)
     val state = card.state
     val done = state is CardState.Applied || state == CardState.Undoing || state == CardState.Undone
     val status: String? = when (state) {
@@ -443,6 +686,9 @@ private fun ClosedCard(card: ChatItem.Card, words: ChatWords, onApprove: () -> U
             if (status != null) {
                 Text(status, color = if (state is CardState.Failed) colors.error else colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
             }
+        }
+        ChatRules.draftToOpen(state)?.let { draftId ->
+            TextButton(onClick = { onOpenDraft(draftId) }) { Text(stringResource(R.string.chat_open_in_compose)) }
         }
         when {
             state == CardState.Undoing -> Box(Modifier.padding(end = 12.dp)) { CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) }

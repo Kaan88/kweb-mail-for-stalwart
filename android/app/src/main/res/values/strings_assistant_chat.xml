@@ -324,4 +324,21 @@
     <string name="chat_detail_cc">Cc</string>
     <string name="chat_detail_mail">Mail</string>
     <string name="chat_detail_phone">Phone</string>
+    <!-- A draft card: never taken for a sent mail -->
+    <string name="chat_draft_badge">Draft — not sent</string>
+    <string name="chat_draft_note">Save draft puts it in your Drafts. Nothing is sent: only you can send it, from Compose.</string>
+    <string name="chat_draft_edit">Edit</string>
+    <string name="chat_draft_edited">Edited by you</string>
+    <string name="chat_draft_reset">Use the suggestion</string>
+    <string name="chat_draft_done">Done</string>
+    <string name="chat_draft_cancel">Cancel</string>
+    <string name="chat_draft_remove">Remove %1$s</string>
+    <string name="chat_draft_add_note">To add someone, save the draft and open it in Compose.</string>
+    <string name="chat_save_draft">Save draft</string>
+    <string name="chat_open_in_compose">Open in Compose</string>
+    <string name="chat_draft_no_to">Keep at least one recipient in To.</string>
+    <string name="chat_draft_no_subject">Write a subject.</string>
+    <string name="chat_draft_subject_long">The subject must be one line of at most 300 characters.</string>
+    <string name="chat_draft_no_text">Write the message.</string>
+    <string name="chat_draft_text_long">The message is too long: at most 12,000 characters.</string>
 </resources>

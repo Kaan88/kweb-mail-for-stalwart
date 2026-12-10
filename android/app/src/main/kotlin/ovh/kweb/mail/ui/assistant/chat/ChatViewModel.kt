@@ -41,6 +41,7 @@ import uniffi.kweb_core.AiChatListener
 import uniffi.kweb_core.AiLink
 import uniffi.kweb_core.AiStep
 import ovh.kweb.mail.ui.settings.templateWriteLock
+import uniffi.kweb_core.AiChange
 import uniffi.kweb_core.ComposeTemplate
 import uniffi.kweb_core.ConnectionStatus
 import uniffi.kweb_core.DraftKind
@@ -540,14 +541,20 @@ class ChatViewModel(app: Application, private val session: AccountSession) : And
 
     // ---- suggestions ----
 
-    /** "Approve": the core does exactly what the card of [proposalId] shows, once. */
+    /**
+     * "Approve": the core does exactly what the card of [proposalId] shows, once. A draft card the user edited saves
+     * the edit, which the core checks against the suggestion first.
+     */
     fun approve(proposalId: String) {
         val card = ChatRules.card(stateFlow.value, proposalId) ?: return
         val next = ChatRules.approve(card.state) ?: return
+        val edited = card.edited
         stateFlow.update { ChatRules.withCard(it, proposalId, next) }
         viewModelScope.launch {
             val after = try {
-                val result = withContext(Dispatchers.IO) { session.core.aiApply(proposalId) }
+                val result = withContext(Dispatchers.IO) {
+                    if (edited != null) session.core.aiApplyDraft(proposalId, ChatRules.draftEdit(edited)) else session.core.aiApply(proposalId)
+                }
                 // A draft the chat saved opens in the composer: only the user sends it.
                 result.draftId?.let { eventChannel.trySend(ChatEvent.OpenDraft(it)) }
                 ChatRules.applied(result)
@@ -555,11 +562,21 @@ class ChatViewModel(app: Application, private val session: AccountSession) : And
                 throw e
             } catch (e: Exception) {
                 Log.w(Background.TAG, "applying a suggestion failed: ${e.javaClass.simpleName}")
-                ChatRules.applyFailed(card.proposal.change, e)
+                ChatRules.applyFailed(ChatRules.shown(card), e)
             }
             stateFlow.update { ChatRules.withCard(it, proposalId, after) }
             checkSoonWhenNotLive()
         }
+    }
+
+    /** The user edited the draft card [proposalId] (null: back to the suggestion). Nothing is saved before Approve. */
+    fun editDraft(proposalId: String, edited: AiChange.SaveDraft?) {
+        stateFlow.update { ChatRules.withEdit(it, proposalId, edited) }
+    }
+
+    /** "Open in Compose" on the row of a saved draft card: the draft opens; only the user sends it. */
+    fun openDraft(draftId: String) {
+        eventChannel.trySend(ChatEvent.OpenDraft(draftId))
     }
 
     /** "Don't": the suggestion is closed; nothing was done. */
