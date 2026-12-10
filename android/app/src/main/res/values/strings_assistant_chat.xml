@@ -337,6 +337,7 @@
     <string name="chat_draft_add_note">To add someone, save the draft and open it in Compose.</string>
     <string name="chat_save_draft">Save draft</string>
     <string name="chat_open_in_compose">Open in Compose</string>
+    <string name="chat_draft_gone">This draft was sent or deleted.</string>
     <string name="chat_draft_no_to">Keep at least one recipient in To.</string>
     <string name="chat_draft_no_subject">Write a subject.</string>
     <string name="chat_draft_subject_long">The subject must be one line of at most 300 characters.</string>

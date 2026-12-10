@@ -119,6 +119,7 @@ fun ChatScreen(
             when (event) {
                 is ChatEvent.OpenThread -> onOpenThread(event.threadId, event.messageId)
                 is ChatEvent.OpenDraft -> onOpenDraft(event.draftId)
+                is ChatEvent.DraftGone -> android.widget.Toast.makeText(context, R.string.chat_draft_gone, android.widget.Toast.LENGTH_LONG).show()
                 is ChatEvent.TemplateSaved -> android.widget.Toast.makeText(context, R.string.templates_saved, android.widget.Toast.LENGTH_SHORT).show()
             }
         }

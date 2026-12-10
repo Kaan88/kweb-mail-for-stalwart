@@ -195,4 +195,19 @@ class RecipientsTest {
         assertEquals(null, Recipients.picked(list, 5))
         assertEquals(null, Recipients.picked(emptyList(), 0))
     }
+
+    @Test fun aCompleteTypedAddressIsNotReplacedByAPrefixMatch() {
+        val list = listOf(Address("John", "john@acme.com"))
+        assertEquals(null, Recipients.picked(list, 0, "john@acme.co"))
+    }
+
+    @Test fun aHalfTypedNameTakesTheHighlightedRow() {
+        val list = listOf(Address("John", "john@acme.com"))
+        assertEquals(list[0], Recipients.picked(list, 0, "joh"))
+    }
+
+    @Test fun aTypedAddressThatIsASuggestionTakesIt() {
+        val list = listOf(Address("Johnny", "john@acme.com.au"), Address("John", "John@Acme.com"))
+        assertEquals(list[1], Recipients.picked(list, 0, "john@acme.com"))
+    }
 }

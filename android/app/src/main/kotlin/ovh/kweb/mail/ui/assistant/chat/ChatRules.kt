@@ -87,7 +87,13 @@ sealed interface ChatItem {
      * A suggestion. [edited]: a draft card as the user edited it before approving (recipients only taken off, the
      * subject and text changed); the card shows it and Approve saves exactly it. Null: the suggestion as it came.
      */
-    data class Card(val proposal: AiProposal, val state: CardState, val edited: AiChange.SaveDraft? = null) : ChatItem
+    data class Card(
+        val proposal: AiProposal,
+        val state: CardState,
+        val edited: AiChange.SaveDraft? = null,
+        /** The core refused the user's edit of a draft card and kept the card open: what it said. */
+        val editError: UiMessage? = null,
+    ) : ChatItem
 
     /** Something the user may open by tapping; nothing opens by itself. */
     data class Chip(val link: AiLink) : ChatItem
@@ -413,7 +419,7 @@ object ChatRules {
     fun withEdit(state: ChatState, proposalId: String, edited: AiChange.SaveDraft?): ChatState = state.copy(
         items = state.items.map {
             if (it is ChatItem.Card && it.proposal.id == proposalId && it.state == CardState.Pending && it.proposal.change is AiChange.SaveDraft) {
-                it.copy(edited = edited?.takeIf { e -> e != it.proposal.change })
+                it.copy(edited = edited?.takeIf { e -> e != it.proposal.change }, editError = null)
             } else {
                 it
             }
@@ -437,6 +443,21 @@ object ChatRules {
             canRetry = !refused && single,
         )
     }
+
+    /**
+     * [card] after applying failed with [error]. The core leaves a draft card open when it refuses the user's edit (a refusal,
+     * before anything is done), so an edited card goes back to waiting with the error shown and its edit kept; any other
+     * card takes the state [applyFailed] says.
+     */
+    fun afterApplyFailure(card: ChatItem.Card, error: Throwable): ChatItem.Card {
+        if (card.edited != null && error is CoreException.Invalid) {
+            return card.copy(state = CardState.Pending, editError = message(error, R.string.chat_apply_failed))
+        }
+        return card.copy(state = applyFailed(shown(card), error), editError = null)
+    }
+
+    /** Whether a draft is still an ordinary draft (not sent, being sent, held or deleted): [ordinaryIds] are the ones the core lists. */
+    fun draftStillOpenable(draftId: String, ordinaryIds: Collection<String>): Boolean = draftId in ordinaryIds
 
     /** "Undo": only where something was done that can be taken back. */
     fun undo(state: CardState): CardState? = when {

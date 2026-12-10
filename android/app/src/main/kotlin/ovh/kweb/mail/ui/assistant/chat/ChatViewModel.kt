@@ -55,6 +55,9 @@ sealed interface ChatEvent {
 
     /** A prompt was saved as a template: a short confirmation. */
     data object TemplateSaved : ChatEvent
+
+    /** "Open in Compose" on a draft that was sent or deleted since: nothing opens. */
+    data object DraftGone : ChatEvent
 }
 
 /**
@@ -551,6 +554,7 @@ class ChatViewModel(app: Application, private val session: AccountSession) : And
         val edited = card.edited
         stateFlow.update { ChatRules.withCard(it, proposalId, next) }
         viewModelScope.launch {
+            var failedCard: ChatItem.Card? = null
             val after = try {
                 val result = withContext(Dispatchers.IO) {
                     if (edited != null) session.core.aiApplyDraft(proposalId, ChatRules.draftEdit(edited)) else session.core.aiApply(proposalId)
@@ -562,9 +566,17 @@ class ChatViewModel(app: Application, private val session: AccountSession) : And
                 throw e
             } catch (e: Exception) {
                 Log.w(Background.TAG, "applying a suggestion failed: ${e.javaClass.simpleName}")
-                ChatRules.applyFailed(ChatRules.shown(card), e)
+                failedCard = ChatRules.afterApplyFailure(card, e)
+                failedCard.state
             }
-            stateFlow.update { ChatRules.withCard(it, proposalId, after) }
+            val failed = failedCard
+            stateFlow.update { s ->
+                if (failed != null) {
+                    s.copy(items = s.items.map { if (it is ChatItem.Card && it.proposal.id == proposalId) it.copy(state = failed.state, editError = failed.editError) else it })
+                } else {
+                    ChatRules.withCard(s, proposalId, after)
+                }
+            }
             checkSoonWhenNotLive()
         }
     }
@@ -576,7 +588,17 @@ class ChatViewModel(app: Application, private val session: AccountSession) : And
 
     /** "Open in Compose" on the row of a saved draft card: the draft opens; only the user sends it. */
     fun openDraft(draftId: String) {
-        eventChannel.trySend(ChatEvent.OpenDraft(draftId))
+        viewModelScope.launch {
+            // Only an ordinary draft opens: one that was sent, is being sent or was deleted since is not offered to Compose.
+            val open = try {
+                withContext(Dispatchers.IO) { ChatRules.draftStillOpenable(draftId, session.core.drafts().map { it.id }) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                true
+            }
+            eventChannel.trySend(if (open) ChatEvent.OpenDraft(draftId) else ChatEvent.DraftGone)
+        }
     }
 
     /** "Don't": the suggestion is closed; nothing was done. */
