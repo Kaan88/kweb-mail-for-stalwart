@@ -333,6 +333,7 @@
     <string name="chat_draft_done">Done</string>
     <string name="chat_draft_cancel">Cancel</string>
     <string name="chat_draft_remove">Remove %1$s</string>
+    <string name="chat_draft_put_back">Put the removed recipients back</string>
     <string name="chat_draft_add_note">To add someone, save the draft and open it in Compose.</string>
     <string name="chat_save_draft">Save draft</string>
     <string name="chat_open_in_compose">Open in Compose</string>

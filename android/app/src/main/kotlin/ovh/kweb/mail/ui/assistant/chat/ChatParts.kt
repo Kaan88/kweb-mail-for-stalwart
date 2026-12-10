@@ -309,7 +309,13 @@ private fun DraftCard(
             Text(it, color = colors.error, style = MaterialTheme.typography.bodyMedium)
         }
         if (editing) {
-            DraftEditor(original, edit, words, onRemove = { removed = (edit.removed + ChatRules.addressKey(it)).joinToString("\n") }, onSubject = { subject = ChatRules.oneLine(it) }, onText = { text = it })
+            DraftEditor(
+                original, edit, words,
+                onRemove = { removed = ChatRules.remove(edit, it).removed.joinToString("\n") },
+                onPutBack = { removed = "" },
+                onSubject = { subject = ChatRules.oneLine(it) },
+                onText = { text = it },
+            )
             val problem = ChatRules.draftProblem(original, edit)
             problem?.let { Text(stringResource(draftProblemText(it)), color = colors.error, style = MaterialTheme.typography.bodyMedium) }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -424,6 +430,7 @@ private fun DraftEditor(
     edit: ChatRules.DraftEdit,
     words: ChatWords,
     onRemove: (String) -> Unit,
+    onPutBack: () -> Unit,
     onSubject: (String) -> Unit,
     onText: (String) -> Unit,
 ) {
@@ -450,6 +457,10 @@ private fun DraftEditor(
                     }
                 }
             }
+        }
+        // Taken off by mistake: the card's own recipients come back (nobody new).
+        if (edit.removed.isNotEmpty()) {
+            TextButton(onClick = onPutBack) { Text(stringResource(R.string.chat_draft_put_back)) }
         }
         Text(stringResource(R.string.chat_draft_add_note), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
         OutlinedTextField(
@@ -666,30 +677,9 @@ private fun ClosedCard(card: ChatItem.Card, words: ChatWords, onApprove: () -> U
         is CardState.Failed -> state.message.resolve(LocalResources.current)
         else -> null
     }
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(Groups.shape(0, 1))
-            .background(colors.surfaceContainerLow)
-            .heightIn(min = 56.dp)
-            .padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 8.dp)
-            .semantics { liveRegion = LiveRegionMode.Polite },
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(
-                if (done) ChatRules.doneLine(change, words) else ChatRules.title(change, words),
-                color = colors.onSurface,
-                style = MaterialTheme.typography.bodyLarge,
-            )
-            if (status != null) {
-                Text(status, color = if (state is CardState.Failed) colors.error else colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
-            }
-        }
-        ChatRules.draftToOpen(state)?.let { draftId ->
-            TextButton(onClick = { onOpenDraft(draftId) }) { Text(stringResource(R.string.chat_open_in_compose)) }
-        }
+    val draftId = ChatRules.draftToOpen(state)
+    val actions: @Composable () -> Unit = {
+        if (draftId != null) TextButton(onClick = { onOpenDraft(draftId) }) { Text(stringResource(R.string.chat_open_in_compose)) }
         when {
             state == CardState.Undoing -> Box(Modifier.padding(end = 12.dp)) { CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) }
             ChatRules.undo(state) != null -> TextButton(onClick = onUndo) { Text(stringResource(R.string.action_undo)) }
@@ -697,6 +687,33 @@ private fun ClosedCard(card: ChatItem.Card, words: ChatWords, onApprove: () -> U
                 TextButton(onClick = onDecline) { Text(stringResource(R.string.chat_decline)) }
                 TextButton(onClick = onApprove) { Text(stringResource(R.string.chat_try_again)) }
             }
+        }
+    }
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(Groups.shape(0, 1))
+            .background(colors.surfaceContainerLow)
+            .heightIn(min = 56.dp)
+            .padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 8.dp)
+            .semantics { liveRegion = LiveRegionMode.Polite },
+    ) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.weight(1f)) {
+                Text(
+                    if (done) ChatRules.doneLine(change, words) else ChatRules.title(change, words),
+                    color = colors.onSurface,
+                    style = MaterialTheme.typography.bodyLarge,
+                )
+                if (status != null) {
+                    Text(status, color = if (state is CardState.Failed) colors.error else colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                }
+            }
+            // A saved draft has two buttons: they go on a line of their own under the text.
+            if (draftId == null) actions()
+        }
+        if (draftId != null) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End), verticalAlignment = Alignment.CenterVertically) { actions() }
         }
     }
 }
