@@ -552,16 +552,43 @@ impl Store {
 
     /// Marks the send as started. False when it was taken back, or is already under way.
     pub fn draft_begin_submit(&self, account_id: &str, id: &str, rev: i64, copy: &str) -> Result<bool> {
+        self.draft_begin_submit_at(account_id, id, rev, copy, None)
+    }
+
+    /// [`Store::draft_begin_submit`], and when `send_at` is given the row's time becomes it in the
+    /// same statement: the time the server is about to be asked to hold the message until, so
+    /// that a row whose answer is lost already says when the message leaves.
+    pub fn draft_begin_submit_at(
+        &self,
+        account_id: &str,
+        id: &str,
+        rev: i64,
+        copy: &str,
+        send_at: Option<i64>,
+    ) -> Result<bool> {
         self.write(|c| {
             // Only the very version the pass read and copied: an undo, an edit and a new send
             // made while the copy was on its way must not get the old text sent.
             let changed = c.execute(
-                "UPDATE drafts SET state = 'submitting'
+                "UPDATE drafts SET state = 'submitting', send_at = COALESCE(?5, send_at)
                  WHERE account_id = ?1 AND id = ?2 AND state = 'sending' AND discarded = 0
                    AND rev = ?3 AND dirty = 0 AND server_id = ?4",
-                params![account_id, id, rev, copy],
+                params![account_id, id, rev, copy, send_at],
             )?;
             Ok(changed > 0)
+        })
+    }
+
+    /// A message the user's send could not hand to the server waits here until `send_at`. Only a
+    /// row that is still just sent: one whose send is under way or held keeps its time.
+    pub fn draft_wait_here(&self, account_id: &str, id: &str, send_at: i64) -> Result<()> {
+        self.write(|c| {
+            c.execute(
+                "UPDATE drafts SET send_at = ?3
+                 WHERE account_id = ?1 AND id = ?2 AND state = 'sending' AND discarded = 0",
+                params![account_id, id, send_at],
+            )?;
+            Ok(())
         })
     }
 

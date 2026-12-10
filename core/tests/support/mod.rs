@@ -130,6 +130,9 @@ struct Shared {
     fail_submission_queries: AtomicUsize,
     /// How many more read-backs of one submission's `deliveryStatus` are answered with a 500.
     fail_delivery_reads: AtomicUsize,
+    /// See [`MockServer::slow_message_copies`].
+    copy_delay_ms: AtomicU64,
+    fail_copies: AtomicUsize,
     /// The well-known URL answers with a redirect to the session, as Stalwart does.
     redirect_session: AtomicBool,
     down: AtomicBool,
@@ -191,6 +194,8 @@ impl MockServer {
             lose_submission_answer: AtomicBool::new(false),
             fail_submission_queries: AtomicUsize::new(0),
             fail_delivery_reads: AtomicUsize::new(0),
+            copy_delay_ms: AtomicU64::new(0),
+            fail_copies: AtomicUsize::new(0),
             redirect_session: AtomicBool::new(false),
             down: AtomicBool::new(false),
             counts: Mutex::new(HashMap::new()),
@@ -737,6 +742,14 @@ impl MockServer {
     /// lost: the client gets a 500. The message is sent all the same.
     pub fn lose_next_submission_answer(&self) {
         self.shared.lose_submission_answer.store(true, Ordering::SeqCst);
+    }
+
+    /// Requests that make a message (`Email/set` with a `create`, as a draft copy is made) take
+    /// `delay` to answer, and the next `fail` of them are then answered with a 500, unexecuted: a
+    /// slow network in front of the send.
+    pub fn slow_message_copies(&self, delay: Duration, fail: usize) {
+        self.shared.copy_delay_ms.store(delay.as_millis() as u64, Ordering::SeqCst);
+        self.shared.fail_copies.store(fail, Ordering::SeqCst);
     }
 
     /// The next `n` requests that ask `EmailSubmission/query` fail with a 500 before they run: the
@@ -1806,6 +1819,14 @@ async fn jmap(State(s): State<Arc<Shared>>, headers: HeaderMap, body: Bytes) -> 
         && s.fail_submission_queries.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok()
     {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    let makes_message = |c: &Value| c[0] == "Email/set" && c[1]["create"].as_object().is_some_and(|m| !m.is_empty());
+    if calls.iter().any(makes_message) {
+        let delay = s.copy_delay_ms.load(Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(delay)).await;
+        if s.fail_copies.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok() {
+            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        }
     }
     let reads_delivery = |c: &Value| c[0] == "EmailSubmission/get" && c[1]["properties"] == json!(["deliveryStatus"]);
     if calls.iter().any(reads_delivery)

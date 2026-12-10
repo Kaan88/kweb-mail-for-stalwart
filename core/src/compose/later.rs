@@ -43,17 +43,25 @@ fn no_drafts_folder() -> Error {
     Error::temporary("the folders are not loaded yet: try again in a moment")
 }
 
-/// Hands a message that was just sent (in its undo window) to the server, which holds it for
-/// what is left of the window. The row stays, so the send can be undone and still counts as
-/// waiting. Does nothing for a row that is not just sent; whatever fails, the row is as the
-/// pass knows how to go on with.
-pub async fn hand_over(conn: &Connection, store: &Store, account_id: &str, draft_id: &str, now: i64) -> Result<()> {
+/// Hands a message that was just sent to the server, which holds it for the whole undo window of
+/// `window` seconds, counted from the request that hands it over (the row's time becomes the
+/// moment the server lets it go, see `flush::send_one`). The row stays, so the send can be undone
+/// and still counts as waiting. Does nothing for a row that is not just sent; whatever fails, the
+/// row is as the pass knows how to go on with.
+pub async fn hand_over(
+    conn: &Connection,
+    store: &Store,
+    account_id: &str,
+    draft_id: &str,
+    now: i64,
+    window: u32,
+) -> Result<()> {
     let Some(drafts) = store.mailbox_by_role(account_id, "drafts")? else { return Ok(()) };
     let Some(row) = store.draft_get(account_id, draft_id)? else { return Ok(()) };
     if row.state != DraftState::Sending {
         return Ok(());
     }
-    send_one(conn, store, account_id, row, &drafts.id, now, &mut false).await
+    send_one(conn, store, account_id, row, &drafts.id, now, Some(window), &mut false).await
 }
 
 /// Takes a message back from the server and gives it back as a draft: the submission is

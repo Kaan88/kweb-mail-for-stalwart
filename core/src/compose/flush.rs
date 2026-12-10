@@ -127,7 +127,7 @@ async fn run(conn: &Connection, store: &Store, account_id: &str, now: i64, chang
         }
     }
     for row in store.drafts_to_send(account_id, now)? {
-        match send_one(conn, store, account_id, row, &drafts.id, now, changed).await {
+        match send_one(conn, store, account_id, row, &drafts.id, now, None, changed).await {
             Ok(()) => misses = 0,
             Err(e) => missed(e, &mut misses)?,
         }
@@ -347,9 +347,21 @@ pub(super) async fn put_back(
     Ok(())
 }
 
-/// Sends one message that is due, or that the user's call hands over now to be held back (see
-/// `compose::later`). A refusal the server will repeat turns it back into a draft with the
-/// reason; a failure that may pass leaves it for the next pass.
+/// How long the server is asked to hold a message the user's call hands over with an undo window of
+/// `window` seconds: one second more, so that the time kept in the row (whole seconds, see
+/// [`send_one`]) is never later than the server's release.
+fn hand_over_hold(window: u32) -> u32 {
+    window.saturating_add(1).min(MAX_HOLD_SECS)
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+/// Sends one message that is due, or that the user's call hands over now to be held back for
+/// `window` seconds (see `compose::later`; `None` for a pass). A refusal the server will repeat
+/// turns it back into a draft with the reason; a failure that may pass leaves it for the next pass.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn send_one(
     conn: &Connection,
     store: &Store,
@@ -357,8 +369,11 @@ pub(super) async fn send_one(
     mut row: DraftRow,
     drafts_id: &str,
     now: i64,
+    window: Option<u32>,
     changed: &mut bool,
 ) -> Result<()> {
+    // The hold of a hand-over, fixed when its submission is begun.
+    let mut handed_hold = None;
     match row.state {
         // The server holds it; once its time has come, the submission says how it went.
         DraftState::Held => {
@@ -420,14 +435,25 @@ pub(super) async fn send_one(
         }
         // Taken back, changed or thrown away while the copy was made: nothing is sent now.
         let Some(copy) = row.draft.server_id.as_deref() else { return Ok(()) };
-        if !store.draft_begin_submit(account_id, &row.draft.id, row.rev, copy)? {
+        // A hand-over: the window starts now, when the server is asked, whatever the copy and the
+        // sign-in before took. The row's time is the server's release at the earliest (whole
+        // seconds, rounded down, for a hold one second longer than the window).
+        let handed = window.map(|w| {
+            let hold = hand_over_hold(w);
+            (hold, unix_now() + i64::from(hold))
+        });
+        if !store.draft_begin_submit_at(account_id, &row.draft.id, row.rev, copy, handed.map(|(_, at)| at))? {
             return Ok(());
+        }
+        if let Some((hold, at)) = handed {
+            row.send_at = Some(at);
+            handed_hold = Some(Hold::For(hold));
         }
     }
     let Some(copy) = row.draft.server_id.as_deref() else { return Ok(()) };
     let sent = store.mailbox_by_role(account_id, "sent")?;
     let sent = sent.as_ref().map(|m| m.id.as_str());
-    let hold = hold_of(&row, now);
+    let hold = handed_hold.or_else(|| hold_of(&row, now));
     // A protected message has no Bcc header (a Bcc would be shown to everyone), so its envelope is always
     // spelled out; a plain one has it only when the server is asked to hold it back.
     let envelope = match (hold, row.protected) {
