@@ -2,7 +2,7 @@
 
 Written 2026-11-16 for a future Fable audit. The range is `v0.1.0..HEAD`: about 35 commits, 232 files, 25,000 lines added. Almost all of it was written by Sonnet agents (stage 8's phase 1 core by an Opus agent) and reviewed by the main session from the agents' reports and a few diffs, **not line by line**. Treat every claim below as the author's report until you have checked it.
 
-PLAN.md, M12, has a "Stage N built" section per stage with what was decided and what was and was not checked. CLAUDE.md "Where it stands" has the rules to keep per stage. This note says where to look hardest.
+PLAN.md, M12, has a "Stage N built" section per stage with what was decided and what was and was not checked. CLAUDE.md "Rules to keep" has the rules per area. This note says where to look hardest.
 
 ## How to audit
 
