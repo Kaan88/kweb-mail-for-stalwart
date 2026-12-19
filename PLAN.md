@@ -1171,6 +1171,7 @@ Moved here from CLAUDE.md on 2026-12-20. Take an item out when it is done (and s
 **Maybe, the owner decides later**
 - Rich-text copy and paste inside compose: copying bold or a list pastes it plain today, because the formats live beside the text (`compose/ComposeScreen.kt` `VisualTransformation`, `ComposeViewModel.kt`). Medium to high cost.
 - Explain on selected text (JavaScript is on for the fit script, so `getSelection()` works), keeping an opened quote across recycling, settings search, editor insets with 3-button navigation (check on the emulator).
+- Reminder (owner, 2026-12-20): look again at "Sign in with ChatGPT" for the assistant, so that it can use the owner's ChatGPT plan without an API key. It was ruled out because third-party apps had no supported way; OpenAI's docs now open it to open-source apps that run on the user's own computer. Check first whether that covers a phone app (and the way back into the app after the sign-in) and whether it needs the Responses API, which the assistant does not speak. Claude Switch has built it: `docs/NATIVE-CHATGPT-SIGNIN.md` and `crates/agent/src/chatgpt.rs` in that repository. Sources: https://developers.openai.com/cookbook/articles/sign-in-with-chatgpt, https://developers.openai.com/siwc/token-sharing-open-source.
 - More ideas: M10, "For later consideration" and "Maybe".
 
 **Set aside for later (owner, second walkthrough, 2026-12-06)**
@@ -1181,7 +1182,7 @@ Moved here from CLAUDE.md on 2026-12-20. Take an item out when it is done (and s
 - UI experiments, branch `exp/fancy-ui`: a separate app `ovh.kweb.mail.exp` ("kweb mail (experiments)", flavor `exp`, debug only) with switches in Appearance > Experiments: frost, a shared-element open, Expressive motion, liquid glass (Kyant Backdrop 1.0.x). Installed on the owner's phone; never merged or released unless the owner says so. Owner (2026-12-06): promising; later a more thorough and tasteful inclusion, the glass renamed and reworked to look like Material You rather than Apple. Not now.
 
 **Not planned**
-- "Sign in with ChatGPT" (no supported way for a third-party app) and on-device Gemini Nano (not offered on the owner's Galaxy S24 FE; Samsung's support starts at the S25).
+- On-device Gemini Nano (not offered on the owner's Galaxy S24 FE; Samsung's support starts at the S25).
 
 **Known and left**
 - Undo of "Report spam" in a view of a folder with its subfolders returns the mail to the parent folder. Inline `cid:` pictures in decrypted mail show as files. The thread's top bar slides with each page of the pager. In mail, selection exists only in the main list.
