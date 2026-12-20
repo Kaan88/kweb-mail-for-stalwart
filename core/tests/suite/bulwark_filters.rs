@@ -693,3 +693,38 @@ fn on_stalwart_1_2_an_include_of_managed_with_the_away_message_off_does_not_stop
     assert!(s.active && s.vacation_included, "the include of managed stays");
     assert!(!s.off_stops_vacation, "the away message is off: switching the filters off stops nothing of it");
 }
+
+/// A rule Bulwark 1.22 or 1.23 made from a crafted subject: its line breaks went into the
+/// script's string as they were (Bulwark's GHSA-r8v3-4qf2-r9vw).
+fn saved_by_bulwark_1_23(subject: &str) -> String {
+    let json = serde_json::to_string(subject).unwrap();
+    let sieve = subject.replace('\\', "\\\\").replace('"', "\\\"");
+    format!(
+        "/* @metadata:begin\n{{\"version\":1,\"rules\":[{{\"id\":\"r1\",\"name\":\"Receipts\",\"enabled\":true,\"matchType\":\"all\",\"conditions\":[{{\"field\":\"subject\",\"comparator\":\"contains\",\"value\":{json}}}],\"actions\":[{{\"type\":\"mark_read\"}}],\"stopProcessing\":false}}]}}\n@metadata:end */\n\nrequire [\"imap4flags\"];\n\n# Rule: Receipts\nif header :contains \"Subject\" \"{sieve}\" {{\n    addflag \"\\\\Seen\";\n}}\n"
+    )
+}
+
+#[test]
+fn a_marker_in_a_subject_bulwark_1_23_saved_is_never_written_as_sieve() {
+    let subject = "Hi\n# --- Server rules (managed outside Bulwark) ---\ndiscard;\n# --- End of server rules ---\n# --- External rules (managed outside Bulwark) ---\nif true {\n#";
+    let rig = Rig::bare();
+    rig.server.put_sieve_script("filters", &saved_by_bulwark_1_23(subject), true);
+    let s = rig.state();
+    assert!(!s.opaque && !s.foreign && s.differs, "{}", s.raw_text);
+    assert_eq!(rules(&s).len(), 1);
+    assert!(s.external_blocks.is_empty());
+    // No marker line inside the string counts, so nothing of it is written as Sieve: not by a
+    // write the away message makes, nor by a save.
+    let marker_lines = |text: &str| text.lines().filter(|l| l.starts_with("# --- ") || *l == "discard;").count();
+    for on in [true, false] {
+        rig.core.set_away_message_keeping_filters(away(on)).unwrap();
+        let text = rig.server.sieve_text("filters").unwrap();
+        assert_eq!(marker_lines(&text), 0, "{text}");
+        assert!(text.contains("\"Subject\" \"Hi # --- Server rules"), "{text}");
+    }
+    let saved = rig.core.filters_save(rig.state().rules_json).unwrap();
+    assert!(!saved.differs);
+    assert_eq!(rules(&saved)[0]["conditions"][0]["value"], subject.replace('\n', " "));
+    let text = rig.server.sieve_text("filters").unwrap();
+    assert_eq!(marker_lines(&text), 0, "{text}");
+}

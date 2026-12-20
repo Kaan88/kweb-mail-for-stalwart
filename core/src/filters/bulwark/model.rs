@@ -135,6 +135,34 @@ impl Rule {
     pub fn has_period(&self) -> bool {
         self.active_from.is_some() || self.active_until.is_some()
     }
+
+    /// Writes every value that names one line on one line ([`single_line`]): the condition
+    /// values, and the folder, mailbox id, address or label of an action (not a rejection
+    /// text). Bulwark 1.22 and 1.23 kept the line breaks of a subject a rule was made from;
+    /// Bulwark 1.24 writes them as spaces, and so does a save here.
+    pub fn one_line_values(&mut self) {
+        fn flatten(v: &mut J) {
+            match v {
+                J::Str(text) => *text = single_line(text),
+                J::Arr(items) => items.iter_mut().for_each(flatten),
+                _ => {}
+            }
+        }
+        for c in &mut self.conditions {
+            if let J::Obj(pairs) = c {
+                pairs.iter_mut().filter(|(k, _)| k == "value").for_each(|(_, v)| flatten(v));
+            }
+        }
+        for a in &mut self.actions {
+            let reject = s(a, "type") == Some("reject");
+            if let J::Obj(pairs) = a {
+                pairs
+                    .iter_mut()
+                    .filter(|(k, _)| (k == "value" && !reject) || k == "mailboxId")
+                    .for_each(|(_, v)| flatten(v));
+            }
+        }
+    }
 }
 
 // ---- conditions and actions ---------------------------------------------------------------
@@ -142,6 +170,27 @@ impl Rule {
 /// The string value of `key`, when it is one.
 pub fn s<'a>(o: &'a J, key: &str) -> Option<&'a str> {
     o.get(key).and_then(J::as_str)
+}
+
+/// A value that names one line (a header value or address to compare, a folder, an address, a
+/// keyword) with each run of line breaks written as one space (Bulwark 1.24, `singleLine`). A
+/// header holds none after unfolding, so such a value never matched as it was, and a line of
+/// it in the script could pass for one of the script's own marker lines.
+pub fn single_line(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut in_break = false;
+    for c in value.chars() {
+        if matches!(c, '\r' | '\n' | '\u{85}' | '\u{2028}' | '\u{2029}') {
+            if !in_break {
+                out.push(' ');
+            }
+            in_break = true;
+        } else {
+            out.push(c);
+            in_break = false;
+        }
+    }
+    out
 }
 
 /// A condition's values as strings: `value` as one, or its array; non-strings are not there.
@@ -425,5 +474,16 @@ mod tests {
             active_until: None,
         });
         assert_eq!(m.version(), 2);
+    }
+
+    #[test]
+    fn one_line_values_are_saved_on_one_line_and_a_rejection_text_keeps_its_lines() {
+        let text = r#"{"id":"1","name":"N","enabled":true,"matchType":"all","conditions":[{"field":"subject","comparator":"is","value":"a\nb"},{"field":"from","comparator":"is","value":["c\r\nd","e"]}],"actions":[{"type":"move","value":"F\nG","mailboxId":"m\n1"},{"type":"reject","value":"No.\nThanks."}],"stopProcessing":false}"#;
+        let mut rule = Rule::from_j(&J::parse(text).unwrap()).unwrap();
+        rule.one_line_values();
+        assert_eq!(
+            rule.to_j().to_json(),
+            r#"{"id":"1","name":"N","enabled":true,"matchType":"all","conditions":[{"field":"subject","comparator":"is","value":"a b"},{"field":"from","comparator":"is","value":["c d","e"]}],"actions":[{"type":"move","value":"F G","mailboxId":"m 1"},{"type":"reject","value":"No.\nThanks."}],"stopProcessing":false}"#
+        );
     }
 }
