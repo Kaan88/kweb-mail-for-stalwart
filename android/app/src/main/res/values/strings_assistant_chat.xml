@@ -359,6 +359,7 @@
     <string name="chat_delete_masked_q">Delete the masked address %1$s?</string>
     <string name="chat_masked_deleted">Deleted the masked address %1$s</string>
     <string name="chat_delete_masked_warning">Mail to this address is turned away from then on. This cannot be undone, and the same address cannot be made again. It is done only when you tap Approve on this card.</string>
+    <string name="chat_masked_off_warning">Mail to this address is turned away while it is off. You can switch it on again with Undo or under Masked addresses in the settings. It is done only when you tap Approve on this card.</string>
     <string name="chat_detail_signature">Signature</string>
     <string name="chat_detail_site">Site</string>
     <!-- A draft card: never taken for a sent mail -->

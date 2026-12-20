@@ -426,11 +426,15 @@ fn drive(
             if let Some(step) = toolbox.describe(call) {
                 on_step(step);
             }
-            // What a tool returns about mail or calendar entries is text a sender may have written.
+            // What a tool returns about mail or calendar entries is text a sender may have written: so is the
+            // subject of a scheduled reply, a trusted sender's address, and a masked address's site.
             if matches!(
                 tools::kind_of(&call.name),
                 Some(
                     AiToolKind::SearchMail
+                        | AiToolKind::ListScheduled
+                        | AiToolKind::ListTrustedSenders
+                        | AiToolKind::ListMaskedAddresses
                         | AiToolKind::ListMessages
                         | AiToolKind::ReadMessage
                         | AiToolKind::ReadThread
@@ -1020,6 +1024,16 @@ mod tests {
         let mut model = Scripted::new(vec![asks(vec![call("1", "find_free_time", json!({}))]), says("ok")]);
         go(&mut chat, "when am I free", &mut model, &Fake::default()).0.unwrap();
         assert!(chat.mail_seen, "entry titles are written by whoever invited the user");
+    }
+
+    #[test]
+    fn lists_of_scheduled_mail_trusted_senders_and_masked_addresses_count_as_reading_mail() {
+        for tool in ["list_scheduled", "list_trusted_senders", "list_masked_addresses"] {
+            let mut chat = Chat::new("c1", "a");
+            let mut model = Scripted::new(vec![asks(vec![call("1", tool, json!({}))]), says("ok")]);
+            let _ = go(&mut chat, "what is there", &mut model, &Fake::default()).0;
+            assert!(chat.mail_seen, "{tool}: subjects and addresses are written by senders");
+        }
     }
 
     #[test]

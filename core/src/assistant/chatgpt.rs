@@ -450,7 +450,12 @@ async fn token_request(
         .or_else(|| before.map(|b| b.refresh.clone()))
         .ok_or_else(|| Error::temporary("ChatGPT sent no refresh token"))?;
     let id_token = v["id_token"].as_str().map(str::to_owned).or_else(|| before.and_then(|b| b.id_token.clone()));
-    let scope = v["scope"].as_str().map(str::to_owned).or_else(|| before.map(|b| b.scope.clone())).unwrap_or_default();
+    // A token answer may leave `scope` out when it is what was asked for (RFC 6749, 5.1).
+    let scope = v["scope"]
+        .as_str()
+        .map(str::to_owned)
+        .or_else(|| before.map(|b| b.scope.clone()))
+        .unwrap_or_else(|| SCOPES.to_owned());
     let email = id_token
         .as_deref()
         .and_then(|t| claims(t)["email"].as_str().map(str::to_owned))

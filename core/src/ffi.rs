@@ -1196,6 +1196,14 @@ impl Core {
         let (Some(header), Some(body)) = (headers.first(), bodies.first()) else {
             return Err(Error::invalid(format!("the server has no draft '{message_id}'")));
         };
+        // Only a message the server has in Drafts is opened for writing. The cache can still show a
+        // copy in Drafts for a moment after it was sent or scheduled (the row goes at once, the
+        // cache with the next sync); opening that one and saving it would destroy the sent copy
+        // and could send it again.
+        let drafts = self.store.mailbox_by_role(account_id, "drafts")?.map(|m| m.id);
+        if !drafts.is_some_and(|drafts| header.mailbox_ids.contains(&drafts)) {
+            return Err(Error::invalid(format!("'{message_id}' is no longer a draft")));
+        }
         let draft = compose::opened((header, body), identities, id, at);
         let threading = header_ids.map(|h| Threading { in_reply_to: h.in_reply_to, references: h.references });
         self.store.draft_insert(account_id, &draft, Some(&threading.unwrap_or_default()), false)?;

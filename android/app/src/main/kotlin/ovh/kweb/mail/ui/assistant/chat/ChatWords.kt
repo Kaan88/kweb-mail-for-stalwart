@@ -176,6 +176,9 @@ interface ChatWords {
 
     /** The warning of a card that deletes a masked address: mail to it is turned away for good. */
     fun deleteMaskedWarning(): String
+
+    /** The warning of a card that switches a masked address off: mail to it is turned away while it is off. */
+    fun maskedOffWarning(): String
 }
 
 /** The chat's wording from the string resources. */
@@ -410,6 +413,8 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
     override fun newMaskedWarning(): String = resources.getString(R.string.chat_new_masked_warning)
 
     override fun deleteMaskedWarning(): String = resources.getString(R.string.chat_delete_masked_warning)
+
+    override fun maskedOffWarning(): String = resources.getString(R.string.chat_masked_off_warning)
 
     override fun trashWarning(count: Int): String = resources.getQuantityString(R.plurals.chat_trash_warning, count, count)
 

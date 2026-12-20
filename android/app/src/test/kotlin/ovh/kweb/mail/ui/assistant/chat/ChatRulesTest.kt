@@ -158,6 +158,7 @@ class ChatRulesTest {
         override fun signatureWarning() = "new signature"
         override fun newMaskedWarning() = "no undo"
         override fun deleteMaskedWarning() = "delete masked"
+        override fun maskedOffWarning() = "masked off"
     }
 
     private fun settings(enabled: Boolean = true, consented: Boolean = true, allowChat: Boolean = true, chatConsented: Boolean = true) = AiSettings(
@@ -647,6 +648,7 @@ class ChatRulesTest {
         val on = uniffi.kweb_core.AiMaskedFields("Shop", true)
         val off = AiChange.ChangeMaskedAddress("mk1", "x@mask.test", on, on.copy(enabled = false))
         assertEquals(DetailLine(DetailField.BEFORE, "On"), ChatRules.detailLines(off, Words, Locale.UK, zone).last())
+        assertEquals("masked off", ChatRules.warning(AiProposal("p", AiRisk.CONFIRM, off), Words))
         val delete = AiChange.DeleteMaskedAddress("mk1", "x@mask.test", "shop.test", on)
         assertEquals(ChangeKind.DELETE_MASKED, ChatRules.kind(delete))
         assertEquals("delete masked", ChatRules.warning(AiProposal("p", AiRisk.CONFIRM, delete), Words))

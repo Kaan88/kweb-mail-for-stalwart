@@ -1229,6 +1229,22 @@ Plan (ticked as built):
 - [x] CI green (PR #35, 2026-12-20).
 - [ ] Emulator check with screenshots (needs the owner's PC: this environment has no Android SDK or emulator).
 
+### Release review for 0.3.8 (Fable, 2026-12-20)
+
+Owner, 2026-12-20: release from here, after Fable reviews the changes since 0.3.7. Three Fable reviewers read v0.3.7..HEAD (ChatGPT sign-in; chat tools and cards; drafts in a conversation, dependencies, CI). No blocker.
+
+Fixed:
+- `open_draft` opens only a message the server has in Drafts. Just after a send or a schedule the cache can still show the copy in Drafts (the row goes at once, the cache with the next sync); opening and saving it would have destroyed the sent copy and could have sent it again. Test `a_copy_the_cache_still_has_in_drafts_is_not_opened_once_the_server_moved_it`.
+- A thrown-away draft's copy leaves the cache when the server confirms the destroy, as `make_copy` already did.
+- `list_scheduled`, `list_trusted_senders` and `list_masked_addresses` count as reading mail (`mail_seen`): their subjects and addresses are written by senders.
+- The card that switches a masked address off has its own warning (it showed the filter-rule warning).
+- ChatGPT: a token answer without `scope` means the scope asked for (RFC 6749 5.1), not "plan not allowed"; a grant that cannot be stored is revoked; a sign-in whose browser never came back drops the stored registration, so a registration OpenAI no longer knows cannot block every later sign-in; a 400 about the conversation (a call without its output, an input item, a schema) is no longer read as "tools not supported".
+
+Left, with the reason (each is narrow or pre-existing; none breaks a rule of CLAUDE.md):
+- Drafts: for a few seconds after a send a conversation can still draw the copy as a Draft (a tap now says it cannot be opened); a received message moved into Drafts is drawn as a draft (as the Drafts folder already treats it); an old copy whose destroy the server did not confirm stays as a second draft (pre-existing orphan).
+- ChatGPT: a refresh racing a new sign-in, a removal or a sign-out can leave one rotated token unrevoked at OpenAI; a cancel during the discovery fetch still opens the browser; a persistent `accept()` error spins until the deadline; a 401 does not drop the grant; the loopback page's fallback text is the body of a 302. Needs a real ChatGPT account to judge; see M14 "Not checked".
+- Chat: `delete_forever` checks Trash or Junk against the cache, as the app's own delete in Trash does; Retry offered where the core closed a mail card (same as BlockSender); a cancelled scheduled send whose answer was lost is told to the model as "could not be done"; Undo of `not_spam` does not check where the mail is now; the new masked address is not shown after Approve; the signature link check is a prefix test (the Confirm card shows the whole signature); moving a rule with "stop" earlier is a Change card; a folder or label delete skips the filter check when the script cannot be read as rules.
+
 ## Owner's open list
 
 Moved here from CLAUDE.md on 2026-12-20. Take an item out when it is done (and say in its section above how).

@@ -63,8 +63,14 @@ impl Core {
             None => return Err(Error::invalid("no ChatGPT sign-in is waiting; start it again")),
         };
         let result = self.rt.block_on(async {
-            let returned = pending.wait(chatgpt::WAIT, &cancel).await?;
-            pending.exchange(returned).await
+            let returned = pending.wait(chatgpt::WAIT, &cancel).await;
+            if returned.is_err() {
+                // The browser never came back: OpenAI may have shown an error page for a registration it no longer
+                // knows, without sending the error here. The next sign-in registers the app again (grants keep their
+                // own client id), so a stale registration cannot block every later attempt.
+                let _ = self.store.kv_delete(&account_id, chatgpt::CLIENT_KEY);
+            }
+            pending.exchange(returned?).await
         });
         // The sign-in is over, whatever came of it (unless a newer one took its place).
         {
@@ -87,7 +93,16 @@ impl Core {
             "" => Vec::new(),
             id => assistant::chatgpt_grants(&self.store, &*self.secrets, &account_id, Some(id)).unwrap_or_default(),
         };
-        let after = assistant::signed_in(&self.store, &*self.secrets, &account_id, service_id.trim(), &grant)?;
+        let after = match assistant::signed_in(&self.store, &*self.secrets, &account_id, service_id.trim(), &grant) {
+            Ok(after) => after,
+            Err(e) => {
+                // Not kept here: not left alive at OpenAI either.
+                let _ = self.rt.block_on(async {
+                    tokio::time::timeout(std::time::Duration::from_secs(10), chatgpt::revoke(&grant)).await
+                });
+                return Err(e);
+            }
+        };
         for old in before.iter().filter(|old| old.refresh != grant.refresh) {
             let _ = self.rt.block_on(async {
                 tokio::time::timeout(std::time::Duration::from_secs(10), chatgpt::revoke(old)).await

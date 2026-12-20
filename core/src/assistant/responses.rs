@@ -195,15 +195,24 @@ fn refusal(status: u16, body: &[u8]) -> Error {
 }
 
 /// Whether a refused request's body is about its tools: an unsupported option named `tools`, or a
-/// message about tools or namespaces. Only this one fact is taken from it.
+/// message about tools or namespaces. Only this one fact is taken from it. A complaint about the
+/// conversation (a call without its answer, an input item) or about a tool's schema is not: dropping
+/// the tools would not help, and the chat would wrongly be told the model cannot use them.
 fn about_tools(body: &[u8]) -> bool {
     let v: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
     let param = v["error"]["param"].as_str().unwrap_or_default().to_ascii_lowercase();
     if param.starts_with("tools") {
         return true;
     }
+    if param.starts_with("input") {
+        return false;
+    }
     let lower = body.to_ascii_lowercase();
     let has = |w: &str| lower.windows(w.len()).any(|x| x == w.as_bytes());
+    const ABOUT_THE_REQUEST: [&str; 5] = ["call_id", "function_call_output", "schema", "properties", "no tool output"];
+    if ABOUT_THE_REQUEST.iter().any(|w| has(w)) {
+        return false;
+    }
     has("tool") || has("namespace") || has("function")
 }
 
@@ -579,5 +588,11 @@ mod tests {
         assert!(!refusal(400, br#"{"error":{"message":"tok secret"}}"#).to_string().contains("secret"));
         assert!(about_tools(br#"{"error":{"code":"subscription_sharing_unsupported_capability","param":"tools[0]"}}"#));
         assert!(!about_tools(br#"{"error":{"code":"x","param":"model"}}"#));
+        // About the conversation, not about tools being offered.
+        assert!(!about_tools(
+            br#"{"error":{"message":"No tool output found for function call call_1.","param":"input"}}"#
+        ));
+        assert!(!about_tools(br#"{"error":{"message":"Invalid schema for function 'search_mail'"}}"#));
+        assert!(about_tools(br#"{"error":{"message":"Namespaces are not supported for this model"}}"#));
     }
 }

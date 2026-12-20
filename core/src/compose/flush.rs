@@ -98,8 +98,14 @@ async fn run(conn: &Connection, store: &Store, account_id: &str, now: i64, chang
                 }
             }
             match conn.destroy_email(server_id).await {
+                // Removed: the copy leaves the cache at once, so a conversation does not show a
+                // thrown-away draft until the next sync.
+                Ok(()) => {
+                    misses = 0;
+                    store.delete_messages(account_id, std::slice::from_ref(server_id))?;
+                }
                 // Gone, or not ours to remove: the row goes either way.
-                Ok(()) | Err(Error::Invalid { .. }) => misses = 0,
+                Err(Error::Invalid { .. }) => misses = 0,
                 Err(e) => {
                     missed(e, &mut misses)?;
                     continue;

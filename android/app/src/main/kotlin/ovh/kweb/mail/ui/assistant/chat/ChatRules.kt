@@ -919,6 +919,8 @@ object ChatRules {
         proposal.change is AiChange.ChangeSendingAddress -> words.signatureWarning()
         proposal.change is AiChange.CreateMaskedAddress -> words.newMaskedWarning()
         proposal.change is AiChange.DeleteMaskedAddress -> words.deleteMaskedWarning()
+        // Switching an address off is the one change of a masked address that asks first.
+        proposal.change is AiChange.ChangeMaskedAddress -> words.maskedOffWarning()
         proposal.change is AiChange.AnswerInvitation -> words.replyWarning((proposal.change as AiChange.AnswerInvitation).organiser)
         proposal.change is AiChange.ReportSpam -> words.spamWarning(messages(proposal.change).size)
         proposal.change is AiChange.BlockSender -> words.blockWarning((proposal.change as AiChange.BlockSender).address)

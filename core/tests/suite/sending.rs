@@ -737,6 +737,21 @@ fn a_conversation_tells_drafts_and_sends_apart_and_opens_only_a_draft() {
 }
 
 #[test]
+fn a_copy_the_cache_still_has_in_drafts_is_not_opened_once_the_server_moved_it() {
+    let rig = Rig::new();
+    let copy = rig.server.deliver("Alice Test", USERNAME, "Sent from here", "Dear Bo");
+    rig.server.move_to(&copy, "drafts");
+    rig.sync();
+    // Sent (or scheduled) meanwhile: the server has it in Sent, the cache still in Drafts until the next sync.
+    rig.server.move_to(&copy, "sent");
+    assert_eq!(rig.core.outgoing_marks(vec![copy.clone()]).unwrap().len(), 1, "the cache still shows it");
+    let before = rig.core.drafts().unwrap().len();
+    let opened = rig.core.new_draft(DraftKind::Existing { message_id: copy.clone() }, "UTC".into());
+    assert!(matches!(opened, Err(Error::Invalid { .. })), "{opened:?}");
+    assert_eq!(rig.core.drafts().unwrap().len(), before, "no draft was made of a sent message");
+}
+
+#[test]
 fn replying_to_what_is_not_cached_is_an_error() {
     let rig = Rig::synced();
     assert!(matches!(
