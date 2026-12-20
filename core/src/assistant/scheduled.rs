@@ -109,7 +109,7 @@ pub(super) fn apply(look: &Look<'_>, writer: &dyn Writer, change: &AiChange) -> 
             result: Ok(AiApplied { can_undo: false, event_id: None, notice: String::new(), draft_id: None }),
             undo: None,
         },
-        Err(e) => failed(e),
+        Err(e) => failed(super::abilities::server_refused(e)),
     }
 }
 

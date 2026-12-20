@@ -46,8 +46,8 @@ pub const USAGE_PAGE: &str = "https://chatgpt.com/settings/usage";
 const CALLBACK_PATH: &str = "/auth/callback";
 /// Where the loopback page sends the browser next: the app's own link, which brings it to the front.
 pub const RETURN_URL: &str = "ovh.kweb.mail:/oauth/chatgpt";
-/// A token this close to its end is refreshed first.
-const EARLY: i64 = 300;
+/// A token this close to its end is refreshed first: a chat run with several tool rounds fits in it.
+const EARLY: i64 = 15 * 60;
 const HTTP_LIMIT: Duration = Duration::from_secs(30);
 /// The most that is read of a token answer.
 const MAX_ANSWER: usize = 64 * 1024;
@@ -290,14 +290,19 @@ async fn read_target(stream: &mut TcpStream) -> Option<String> {
         let mut parts = line.split_whitespace();
         (parts.next()? == "GET").then(|| parts.next().map(str::to_owned)).flatten()
     };
-    tokio::time::timeout(Duration::from_secs(10), read).await.ok().flatten()
+    tokio::time::timeout(Duration::from_secs(3), read).await.ok().flatten()
 }
 
 /// What came back from the browser: the code and the client id to exchange it with.
-#[derive(Debug)]
 pub struct Returned {
     code: String,
     client_id: String,
+}
+
+impl fmt::Debug for Returned {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Returned").finish_non_exhaustive()
+    }
 }
 
 impl Pending {
@@ -340,6 +345,7 @@ impl Pending {
                 answer_browser(&mut stream, false).await;
                 return Err(match error.as_str() {
                     "access_denied" => Error::invalid("the sign-in was declined at ChatGPT"),
+                    "invalid_client" | "unauthorized_client" => Error::invalid(NOT_REGISTERED),
                     _ => Error::temporary("ChatGPT did not finish the sign-in; try again"),
                 });
             }
@@ -347,11 +353,12 @@ impl Pending {
                 answer_browser(&mut stream, false).await;
                 return Err(Error::temporary("ChatGPT sent no sign-in code; try again"));
             };
-            answer_browser(&mut stream, true).await;
             let client_id = get("client_id").filter(|c| !c.is_empty()).unwrap_or_else(|| self.client_id.clone());
             if client_id == DYNAMIC {
-                return Err(Error::temporary("ChatGPT did not register kweb mail; try signing in again"));
+                answer_browser(&mut stream, false).await;
+                return Err(Error::invalid(NOT_REGISTERED));
             }
+            answer_browser(&mut stream, true).await;
             return Ok(Returned { code, client_id });
         }
     }
@@ -396,10 +403,14 @@ fn token_error(status: u16, body: &Value) -> Error {
         "invalid_grant" | "refresh_token_reused" | "refresh_token_expired" | "refresh_token_invalidated" => {
             Error::invalid(SIGN_IN_AGAIN)
         }
-        "invalid_client" => Error::invalid("ChatGPT no longer knows this app's registration; sign in again"),
+        "invalid_client" | "unauthorized_client" => Error::invalid(NOT_REGISTERED),
         _ => Error::temporary(format!("OpenAI's sign-in answered {status}; try again later")),
     }
 }
+
+/// ChatGPT does not know (or no longer knows) the app's registration: the next sign-in registers
+/// it again (the stored client id is dropped).
+pub const NOT_REGISTERED: &str = "ChatGPT no longer knows this app's registration; sign in to ChatGPT again";
 
 /// The grant can no longer be refreshed.
 pub const SIGN_IN_AGAIN: &str = "the ChatGPT sign-in has ended; sign in to ChatGPT again in the assistant settings";
@@ -500,6 +511,12 @@ fn store_error() -> Error {
     Error::temporary("the secret store could not be used just now")
 }
 
+/// Waits until no refresh runs, so that a removal (of a service, a reset, a sign-out) does not
+/// meet a refresh that would store a new grant after it. Hold the guard across the removal.
+pub async fn quiet() -> tokio::sync::MutexGuard<'static, ()> {
+    REFRESH.lock().await
+}
+
 /// The grant stored under `key_name`, if it is one.
 pub fn stored(secrets: &dyn SecretStore, key_name: &str) -> Result<Option<Grant>> {
     Ok(secrets.get(key_name.into()).map_err(|_| store_error())?.as_deref().and_then(Grant::from_json))
@@ -514,7 +531,17 @@ pub async fn access(secrets: &dyn SecretStore, key_name: &str) -> Result<String>
     if grant.expires_at - now() > EARLY {
         return Ok(grant.access);
     }
-    let new = refresh(&grant).await?;
+    let new = match refresh(&grant).await {
+        Ok(new) => new,
+        Err(e) => {
+            // OpenAI's rule: a grant that can no longer be refreshed is dropped, and the user signs
+            // in again (the screen then shows the service without a sign-in).
+            if matches!(&e, Error::Invalid { msg } if msg == SIGN_IN_AGAIN || msg == NOT_REGISTERED) {
+                let _ = secrets.delete(key_name.into());
+            }
+            return Err(e);
+        }
+    };
     // The service may have been removed meanwhile: then the new grant is not stored again.
     if stored(secrets, key_name)?.is_none() {
         return Err(Error::invalid(SIGN_IN_AGAIN));

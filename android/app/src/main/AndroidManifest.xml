@@ -117,13 +117,13 @@
                 android:value="Keeps the user's own JMAP EventSource connection to their mail server open so new mail and changes made on other devices are notified within seconds, without Google services or a relay server." />
         </service>
 
-        <!-- Carries a running download of an attachment or a file, so that it goes on when the app is left. -->
         <!-- Keeps the process awake while a ChatGPT sign-in waits for the browser (a few minutes at most). -->
         <service
             android:name=".ui.signin.SignInWaitService"
             android:exported="false"
             android:foregroundServiceType="shortService" />
 
+        <!-- Carries a running download of an attachment or a file, so that it goes on when the app is left. -->
         <service
             android:name=".ui.transfer.DownloadService"
             android:exported="false"

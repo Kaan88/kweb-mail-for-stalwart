@@ -73,7 +73,7 @@ impl Core {
                 *waiting = None;
             }
         }
-        let grant = result?;
+        let grant = self.chatgpt_registration_check(&account_id, result)?;
         if !grant.uses_plan() {
             // Signed in, but without the plan: end it at OpenAI and keep nothing.
             let _ = self.rt.block_on(chatgpt::revoke(&grant));
@@ -82,7 +82,18 @@ impl Core {
             ));
         }
         self.store.kv_set(&account_id, chatgpt::CLIENT_KEY, &grant.client_id)?;
-        assistant::signed_in(&self.store, &*self.secrets, &account_id, service_id.trim(), &grant)
+        // Signing in again: the grant it replaces is ended at OpenAI too (best effort).
+        let before = match service_id.trim() {
+            "" => Vec::new(),
+            id => assistant::chatgpt_grants(&self.store, &*self.secrets, &account_id, Some(id)).unwrap_or_default(),
+        };
+        let after = assistant::signed_in(&self.store, &*self.secrets, &account_id, service_id.trim(), &grant)?;
+        for old in before.iter().filter(|old| old.refresh != grant.refresh) {
+            let _ = self.rt.block_on(async {
+                tokio::time::timeout(std::time::Duration::from_secs(10), chatgpt::revoke(old)).await
+            });
+        }
+        Ok(after)
     }
 
     /// Stops the sign-in that waits, if any. Does not block.
@@ -99,6 +110,15 @@ impl Core {
 }
 
 impl Core {
+    /// Passes `result` on; when it says that ChatGPT no longer knows the app's registration, the
+    /// stored client id is dropped first, so that the next sign-in registers the app again.
+    fn chatgpt_registration_check<T>(&self, account_id: &str, result: Result<T>) -> Result<T> {
+        if matches!(&result, Err(Error::Invalid { msg }) if msg == chatgpt::NOT_REGISTERED) {
+            let _ = self.store.kv_delete(account_id, chatgpt::CLIENT_KEY);
+        }
+        result
+    }
+
     fn chatgpt_lock(&self) -> std::sync::MutexGuard<'_, Option<Waiting>> {
         self.chatgpt.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -109,7 +129,9 @@ impl Core {
         let mut endpoint = assistant::endpoint(settings, &*self.secrets)?;
         if settings.chatgpt {
             let name = key_name(&settings.service_id);
-            endpoint.key = Some(self.rt.block_on(chatgpt::access(&*self.secrets, &name))?);
+            let account_id = self.account_id()?;
+            let token = self.rt.block_on(chatgpt::access(&*self.secrets, &name));
+            endpoint.key = Some(self.chatgpt_registration_check(&account_id, token)?);
         }
         Ok(endpoint)
     }
@@ -121,7 +143,8 @@ impl Core {
             return Ok(None);
         }
         let name = key_name(service_id);
-        self.rt.block_on(chatgpt::access(&*self.secrets, &name)).map(Some)
+        let token = self.rt.block_on(chatgpt::access(&*self.secrets, &name));
+        self.chatgpt_registration_check(account_id, token).map(Some)
     }
 
     /// Ends at OpenAI the ChatGPT sign-ins of `service_id` (or of every service), best effort and

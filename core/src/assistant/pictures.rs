@@ -133,7 +133,7 @@ pub(super) fn apply(look: &Look<'_>, writer: &dyn Writer, change: &AiChange) -> 
     match written {
         Ok(()) if trust => done(Some(Undo::Untrust { address })),
         Ok(()) => done(Some(Undo::Trust { address })),
-        Err(e) => failed(e),
+        Err(e) => failed(super::abilities::server_refused(e)),
     }
 }
 

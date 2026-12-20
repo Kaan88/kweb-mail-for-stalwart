@@ -35,7 +35,10 @@ class SignInWaitService : Service() {
         } catch (e: Exception) {
             Log.w(Background.TAG, "the sign-in wait could not go to the foreground: ${e.javaClass.simpleName}")
             stopSelf()
+            return START_NOT_STICKY
         }
+        started = true
+        // The sign-in may have ended before this ran: then there is nothing to keep awake.
         if (!waiting) {
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -43,10 +46,22 @@ class SignInWaitService : Service() {
         return START_NOT_STICKY
     }
 
-    /** A short service ends after about three minutes: it stops, and the wait goes on without it. */
-    override fun onTimeout(startId: Int, fgsType: Int) {
+    /** A short service ends after about three minutes: it stops, and the wait goes on without it (Android 15 and later). */
+    override fun onTimeout(startId: Int, fgsType: Int) = timedOut()
+
+    /** The same on Android 14, which calls this one. */
+    @Deprecated("Android 15 calls onTimeout(Int, Int)")
+    override fun onTimeout(startId: Int) = timedOut()
+
+    private fun timedOut() {
+        started = false
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
+    }
+
+    override fun onDestroy() {
+        started = false
+        super.onDestroy()
     }
 
     companion object {
@@ -55,6 +70,10 @@ class SignInWaitService : Service() {
 
         @Volatile
         private var waiting = false
+
+        /** The service went to the foreground. Until then it must not be stopped: Android ends an app whose service was started for the foreground and stopped before it got there. */
+        @Volatile
+        private var started = false
 
         /** A sign-in starts waiting for the browser. Call while the app is in front (Android allows the start then). */
         fun begin(context: Context) {
@@ -69,7 +88,8 @@ class SignInWaitService : Service() {
         /** The sign-in is over. */
         fun end(context: Context) {
             waiting = false
-            context.stopService(Intent(context, SignInWaitService::class.java))
+            // A service that has not reached the foreground yet stops itself there, seeing [waiting] false.
+            if (started) context.stopService(Intent(context, SignInWaitService::class.java))
         }
 
         private fun notification(context: Context): Notification =

@@ -441,7 +441,8 @@ object ChatRules {
         val maybeDone = (change is AiChange.DeleteTask || change is AiChange.DeleteEvent || change is AiChange.DeleteContact || change is AiChange.ChangeContact) && !refused
         return CardState.Failed(
             message(error, R.string.chat_apply_failed),
-            canUndo = !refused && (!single || maybeDone),
+            // Mail deleted for good has no Undo; mail marked not spam keeps none after a failure either.
+            canUndo = !refused && (!single || maybeDone) && change !is AiChange.DeleteForever && change !is AiChange.NotSpam,
             canRetry = !refused && single && !once,
         )
     }

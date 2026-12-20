@@ -117,6 +117,7 @@ const MOVE_OPENS: &str = "moving this rule later could let a rule that forwards,
 /// What the user reads when a filter write failed at the tap: nothing of the rule or the server.
 const NOT_SAVED: &str = "the filters could not be saved; the server did not accept this change";
 const OFFLINE_AT_TAP: &str = "the server cannot be reached right now";
+const NOT_ACCEPTED: &str = "the server did not accept this change";
 /// The sentences of this file that may reach the user unchanged.
 const OWN: [&str; 16] = [
     MOVE_OPENS,
@@ -1006,7 +1007,7 @@ fn apply_folder_or_label(look: &Look<'_>, writer: &dyn Writer, change: &AiChange
         if filters_if_any(look)?.is_some_and(|f| sets_label(&f.rules, label_id)) {
             return refuse(LABEL_IN_FILTER);
         }
-        writer.delete_label(label_id)?;
+        writer.delete_label(label_id).map_err(server_refused)?;
         return Ok(Some(Undo::RestoreLabel { label }));
     }
     let folders = look.folders()?;
@@ -1019,7 +1020,7 @@ fn apply_folder_or_label(look: &Look<'_>, writer: &dyn Writer, change: &AiChange
             if &folder.name != before {
                 return refuse(FOLDER_CHANGED);
             }
-            writer.rename_folder(mailbox_id, before, name)?;
+            writer.rename_folder(mailbox_id, before, name).map_err(server_refused)?;
             Ok(Some(Undo::FolderName { id: mailbox_id.clone(), from: name.clone(), to: before.clone() }))
         }
         AiChange::MoveFolder { mailbox_id, from_parent_id, parent_id, .. } => {
@@ -1036,7 +1037,7 @@ fn apply_folder_or_label(look: &Look<'_>, writer: &dyn Writer, change: &AiChange
                     return refuse(INTO_KEPT_OUT);
                 }
             }
-            writer.move_folder(mailbox_id, from_parent_id.as_deref(), parent_id.as_deref())?;
+            writer.move_folder(mailbox_id, from_parent_id.as_deref(), parent_id.as_deref()).map_err(server_refused)?;
             Ok(Some(Undo::FolderParent { id: mailbox_id.clone(), from: parent_id.clone(), to: from_parent_id.clone() }))
         }
         AiChange::DeleteFolder { mailbox_id, name, parent_id, .. } => {
@@ -1047,7 +1048,7 @@ fn apply_folder_or_label(look: &Look<'_>, writer: &dyn Writer, change: &AiChange
             }
             deletable(&folders, filters_if_any(look)?.as_ref(), mailbox_id)?;
             // Without its mail: the server refuses a folder that holds mail now.
-            writer.delete_folder(mailbox_id)?;
+            writer.delete_folder(mailbox_id).map_err(server_refused)?;
             Ok(Some(Undo::RecreateFolder { name: name.clone(), parent_id: parent_id.clone() }))
         }
         AiChange::FolderNotify { mailbox_id, on, .. } => {
@@ -1055,10 +1056,19 @@ fn apply_folder_or_label(look: &Look<'_>, writer: &dyn Writer, change: &AiChange
             if folder.notify == *on {
                 return Ok(None);
             }
-            writer.set_folder_notify(mailbox_id, *on)?;
+            writer.set_folder_notify(mailbox_id, *on).map_err(server_refused)?;
             Ok(Some(Undo::FolderNotify { id: mailbox_id.clone(), on: !*on }))
         }
         _ => refuse("that is no change of this kind"),
+    }
+}
+
+/// A refusal of the server at the tap as the user reads it: a fixed sentence, never its words.
+pub(super) fn server_refused(e: Error) -> Error {
+    match e {
+        Error::Invalid { .. } => Error::invalid(NOT_ACCEPTED),
+        Error::Temporary { .. } => Error::temporary(OFFLINE_AT_TAP),
+        other => other,
     }
 }
 

@@ -1733,13 +1733,17 @@ impl Core {
     /// sent only where the service listed it. A service that cannot be asked is
     /// `Error::Temporary`.
     pub fn ai_models(&self, settings: AiSettings, key: Option<String>) -> Result<AiModelList> {
-        let base_url = settings.base_url.trim().trim_end_matches('/').to_string();
+        let mut base_url = settings.base_url.trim().trim_end_matches('/').to_string();
         // The address first: a bad one is refused before the secret store is looked at.
         assistant::settings::check_base_url(&base_url)?;
         let account_id = self.account_id()?;
         let key = match self.ai_chatgpt_token(&account_id, settings.service_id.trim())? {
-            // A ChatGPT sign-in has no address to type: its list comes from OpenAI with its token.
-            Some(token) if key.is_none() => Some(token),
+            // A ChatGPT sign-in has no address to type: its list comes from OpenAI with its token,
+            // and the token goes to OpenAI whatever address the caller passed.
+            Some(token) if key.is_none() => {
+                base_url = assistant::chatgpt::API.to_string();
+                Some(token)
+            }
             _ => assistant::models_key(&self.store, &*self.secrets, &account_id, &settings, key)?,
         };
         let list = self.rt.block_on(assistant::models::list(&base_url, key.as_deref()))?;
@@ -1779,6 +1783,8 @@ impl Core {
             .begin("remove")
             .map_err(|_| Error::invalid("the assistant is working on something: stop it first"))?;
         self.ai_chatgpt_end(&account_id, Some(&service_id));
+        // No refresh may store a new grant once it is removed.
+        let _quiet = self.rt.block_on(assistant::chatgpt::quiet());
         let after = assistant::remove(&self.store, &*self.secrets, &account_id, &service_id)?;
         self.ai_chat_forget_service(&service_id);
         Ok(after)
@@ -1859,6 +1865,8 @@ impl Core {
             .begin("reset")
             .map_err(|_| Error::invalid("the assistant is working on something: stop it first"))?;
         self.ai_chatgpt_end(&account_id, None);
+        // No refresh may store a new grant once it is removed.
+        let _quiet = self.rt.block_on(assistant::chatgpt::quiet());
         let after = assistant::reset(&self.store, &*self.secrets, &account_id)?;
         self.ai_chat_forget();
         // The earlier chats go with the rest of the assistant's settings.

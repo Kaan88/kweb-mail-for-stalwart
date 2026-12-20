@@ -87,6 +87,8 @@ pub fn risk(change: &AiChange) -> AiRisk {
     match change {
         AiChange::ChangeSendingAddress { before, after, .. } if before.signature != after.signature => AiRisk::Confirm,
         AiChange::CreateMaskedAddress { .. } | AiChange::DeleteMaskedAddress { .. } => AiRisk::Confirm,
+        // Switched off, mail to it is turned away.
+        AiChange::ChangeMaskedAddress { before, after, .. } if before.enabled && !after.enabled => AiRisk::Confirm,
         _ => AiRisk::Change,
     }
 }
@@ -662,7 +664,7 @@ mod tests {
             suggest(&fake, AiToolKind::ChangeMaskedAddress, json!({ "masked_id": "mk1", "enabled": false })).unwrap();
         let AiChange::ChangeMaskedAddress { email, before, after, .. } = &change else { panic!() };
         assert_eq!((email.as_str(), before.enabled, after.enabled), ("shop.x1@mask.test", true, false));
-        assert_eq!(changes::risk(&change), AiRisk::Change);
+        assert_eq!(changes::risk(&change), AiRisk::Confirm, "switched off, mail to it is turned away");
         asks_on_its_own_card(&change);
         let applied = changes::apply(&fake, &fake, &change);
         applied.result.unwrap();
