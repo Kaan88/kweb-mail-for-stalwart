@@ -142,6 +142,7 @@ mod tests {
             subject: format!("Plan\n{id}"),
             to: vec!["ann@example.test".into(), "bo@example.test".into()],
             send_at: 1_794_100_000,
+            message_id: String::new(),
         }
     }
 
