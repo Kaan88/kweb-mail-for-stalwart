@@ -148,7 +148,7 @@ const SUGGESTED: &str = "Suggested to the user as a card; nothing was changed. I
 const LEFT_OUT: &str = "[Part of this message was left out to fit.]";
 
 /// The closed list: every tool there is, by the name the model uses.
-const TOOLS: [(&str, AiToolKind); 42] = [
+const TOOLS: [(&str, AiToolKind); 49] = [
     ("search_mail", AiToolKind::SearchMail),
     ("list_messages", AiToolKind::ListMessages),
     ("read_message", AiToolKind::ReadMessage),
@@ -191,6 +191,13 @@ const TOOLS: [(&str, AiToolKind); 42] = [
     ("add_contact", AiToolKind::AddContact),
     ("change_contact", AiToolKind::ChangeContact),
     ("delete_contact", AiToolKind::DeleteContact),
+    ("rename_folder", AiToolKind::RenameFolder),
+    ("move_folder", AiToolKind::MoveFolder),
+    ("delete_folder", AiToolKind::DeleteFolder),
+    ("folder_notifications", AiToolKind::FolderNotifications),
+    ("delete_label", AiToolKind::DeleteLabel),
+    ("move_filter_rule", AiToolKind::MoveFilter),
+    ("remove_filter_rule", AiToolKind::RemoveFilter),
 ];
 
 /// The tools offered: read and ui always, change tools only with AskFirst.
@@ -258,7 +265,14 @@ pub fn risk_of(kind: AiToolKind) -> AiRisk {
         | AiToolKind::SaveDraft
         | AiToolKind::AddContact
         | AiToolKind::ChangeContact
-        | AiToolKind::DeleteContact => AiRisk::Change,
+        | AiToolKind::DeleteContact
+        | AiToolKind::RenameFolder
+        | AiToolKind::MoveFolder
+        | AiToolKind::DeleteFolder
+        | AiToolKind::FolderNotifications
+        | AiToolKind::DeleteLabel
+        | AiToolKind::MoveFilter
+        | AiToolKind::RemoveFilter => AiRisk::Change,
     }
 }
 
@@ -437,6 +451,40 @@ fn description(kind: AiToolKind) -> &'static str {
             "Suggests deleting one task (by its id from list_tasks). The user sees a card that says the task \
              is deleted, and it is done only if the user taps it. Repeating tasks cannot be deleted."
         }
+        AiToolKind::RenameFolder => {
+            "Suggests renaming one folder the user made (by its id from list_folders). Folders with a role \
+             (Inbox, Sent, Drafts, Trash, Junk, Archive) cannot be renamed. The user sees a card and decides."
+        }
+        AiToolKind::MoveFolder => {
+            "Suggests moving one folder the user made (by its id from list_folders) into another folder, or to \
+             the top level when parent_id is left out. Folders with a role cannot be moved, and nothing goes \
+             into Trash, Junk or Drafts. The user sees a card and decides."
+        }
+        AiToolKind::DeleteFolder => {
+            "Suggests deleting one empty folder the user made (by its id from list_folders): no mail and no \
+             folders inside, and no filter rule puts mail into it. Folders with a role cannot be deleted. The \
+             user sees a card that says the folder is deleted, and it is done only if the user taps it."
+        }
+        AiToolKind::FolderNotifications => {
+            "Suggests switching new-mail notifications on this phone on or off for one folder (by its id from \
+             list_folders, which says which folders notify). The Inbox always notifies; Drafts, Sent, Trash and \
+             Junk never do. The user sees a card and decides."
+        }
+        AiToolKind::DeleteLabel => {
+            "Suggests taking one label (by its id from list_labels) off the user's list in the app. Messages \
+             that carry it keep it on the server. Not for a label a filter rule puts on mail. The user sees a \
+             card that says so, and it is done only if the user taps it."
+        }
+        AiToolKind::MoveFilter => {
+            "Suggests moving one filter rule (by its id from list_filters) to another place in the order \
+             (position 1 is applied first). Rules that forward, reject, discard or delete cannot be moved, nor \
+             a rule that stops later ones past such a rule. The user sees a card and decides."
+        }
+        AiToolKind::RemoveFilter => {
+            "Suggests removing one filter rule (by its id from list_filters). Rules that forward, reject, \
+             discard or delete cannot be removed by the assistant, nor a rule that keeps mail from such a rule. \
+             The user sees a card that says the rule is removed, and it is done only if the user taps it."
+        }
     }
 }
 
@@ -593,6 +641,43 @@ fn schema(kind: AiToolKind) -> Value {
             }),
             &["event_id"],
         ),
+        AiToolKind::RenameFolder => (
+            json!({
+                "folder_id": text("The id of the folder, from list_folders."),
+                "name": text("The new name."),
+            }),
+            &["folder_id", "name"],
+        ),
+        AiToolKind::MoveFolder => (
+            json!({
+                "folder_id": text("The id of the folder to move, from list_folders."),
+                "parent_id": text("The id of the folder to put it in, from list_folders. The top level if left out."),
+            }),
+            &["folder_id"],
+        ),
+        AiToolKind::DeleteFolder => {
+            (json!({ "folder_id": text("The id of the folder, from list_folders.") }), &["folder_id"])
+        }
+        AiToolKind::FolderNotifications => (
+            json!({
+                "folder_id": text("The id of the folder, from list_folders."),
+                "on": flag("true: new mail in it notifies. false: it does not."),
+            }),
+            &["folder_id", "on"],
+        ),
+        AiToolKind::DeleteLabel => {
+            (json!({ "label_id": text("The id of the label, from list_labels.") }), &["label_id"])
+        }
+        AiToolKind::MoveFilter => (
+            json!({
+                "rule_id": text("The id of the rule, from list_filters."),
+                "position": { "type": "integer", "minimum": 1, "description": "Its new place in the order, counted from 1 (the first rule applied)." },
+            }),
+            &["rule_id", "position"],
+        ),
+        AiToolKind::RemoveFilter => {
+            (json!({ "rule_id": text("The id of the rule, from list_filters.") }), &["rule_id"])
+        }
         AiToolKind::CreateFolder => (
             json!({
                 "name": text("The name of the new folder."),
@@ -777,7 +862,10 @@ fn detail_of(kind: AiToolKind, args: &Value) -> String {
         AiToolKind::AddFilter | AiToolKind::ChangeFilter | AiToolKind::CreateLabel | AiToolKind::CreateFolder => {
             text("name")
         }
-        AiToolKind::ToggleFilter => text("rule_id"),
+        AiToolKind::ToggleFilter | AiToolKind::MoveFilter | AiToolKind::RemoveFilter => text("rule_id"),
+        AiToolKind::RenameFolder => text("name"),
+        AiToolKind::MoveFolder | AiToolKind::DeleteFolder | AiToolKind::FolderNotifications => text("folder_id"),
+        AiToolKind::DeleteLabel => text("label_id"),
         AiToolKind::FindContacts => text("query"),
         AiToolKind::SaveDraft => match text("subject") {
             subject if subject.is_empty() => text("kind"),
@@ -891,7 +979,14 @@ fn act(look: &Look<'_>, env: &Env<'_>, kind: AiToolKind, args: &Value) -> Result
         | AiToolKind::SaveDraft
         | AiToolKind::AddContact
         | AiToolKind::ChangeContact
-        | AiToolKind::DeleteContact => {
+        | AiToolKind::DeleteContact
+        | AiToolKind::RenameFolder
+        | AiToolKind::MoveFolder
+        | AiToolKind::DeleteFolder
+        | AiToolKind::FolderNotifications
+        | AiToolKind::DeleteLabel
+        | AiToolKind::MoveFilter
+        | AiToolKind::RemoveFilter => {
             if env.actions != AiActionMode::AskFirst {
                 return Err(Error::invalid(ACTIONS_OFF));
             }
@@ -1311,6 +1406,9 @@ fn list_folders(look: &Look<'_>) -> Result<Vec<String>> {
             line.push_str(&format!(" | parent={}", field(parent, ID_CHARS)));
         }
         line.push_str(&format!(" | unread={} | total={}", f.unread_emails, f.total_emails));
+        if f.notify {
+            line.push_str(" | notifies");
+        }
         lines.push(line);
     }
     Ok(lines)
@@ -1775,6 +1873,12 @@ pub(crate) mod fake {
         ChangeContact(String),
         DeleteContact(String),
         RecreateContact(String),
+        RenameFolder(String, String),
+        MoveFolder(String, Option<String>),
+        DeleteFolder(String),
+        FolderNotify(String, bool),
+        DeleteLabel(String),
+        RestoreLabel(String),
     }
 
     /// How the reader fails, when it is to fail.
@@ -2640,6 +2744,62 @@ pub(crate) mod fake {
             self.folders.borrow_mut().retain(|f| f.id != id);
             Ok(())
         }
+        fn rename_folder(&self, id: &str, from: &str, to: &str) -> Result<()> {
+            let mut folders = self.folders.borrow_mut();
+            let folder = folders.iter_mut().find(|f| f.id == id).ok_or_else(|| Error::invalid("gone"))?;
+            if folder.name == to {
+                return Ok(());
+            }
+            if folder.name != from {
+                return Err(Error::invalid("the folder changed since"));
+            }
+            folder.name = to.to_string();
+            self.calls.borrow_mut().push(Call::RenameFolder(id.to_string(), to.to_string()));
+            Ok(())
+        }
+        fn move_folder(&self, id: &str, from: Option<&str>, to: Option<&str>) -> Result<()> {
+            let mut folders = self.folders.borrow_mut();
+            let folder = folders.iter_mut().find(|f| f.id == id).ok_or_else(|| Error::invalid("gone"))?;
+            if folder.parent_id.as_deref() == to {
+                return Ok(());
+            }
+            if folder.parent_id.as_deref() != from {
+                return Err(Error::invalid("the folder changed since"));
+            }
+            folder.parent_id = to.map(str::to_string);
+            self.calls.borrow_mut().push(Call::MoveFolder(id.to_string(), to.map(str::to_string)));
+            Ok(())
+        }
+        fn delete_folder(&self, id: &str) -> Result<()> {
+            let held = self.mail.borrow().iter().any(|m| m.mailbox_ids.iter().any(|f| f == id));
+            if held || self.folders.borrow().iter().any(|f| f.parent_id.as_deref() == Some(id)) {
+                return Err(Error::invalid("the folder holds mail or folders"));
+            }
+            self.calls.borrow_mut().push(Call::DeleteFolder(id.to_string()));
+            self.folders.borrow_mut().retain(|f| f.id != id);
+            Ok(())
+        }
+        fn set_folder_notify(&self, id: &str, on: bool) -> Result<()> {
+            let mut folders = self.folders.borrow_mut();
+            let folder = folders.iter_mut().find(|f| f.id == id).ok_or_else(|| Error::invalid("gone"))?;
+            folder.notify = on;
+            self.calls.borrow_mut().push(Call::FolderNotify(id.to_string(), on));
+            Ok(())
+        }
+        fn delete_label(&self, id: &str) -> Result<()> {
+            self.calls.borrow_mut().push(Call::DeleteLabel(id.to_string()));
+            self.labels.borrow_mut().retain(|l| l.id != id);
+            Ok(())
+        }
+        fn restore_label(&self, label: &Label) -> Result<()> {
+            let lower = label.name.to_lowercase();
+            if self.labels.borrow().iter().any(|l| l.id == label.id || l.name.to_lowercase() == lower) {
+                return Err(Error::invalid("there is such a label again"));
+            }
+            self.calls.borrow_mut().push(Call::RestoreLabel(label.id.clone()));
+            self.labels.borrow_mut().push(label.clone());
+            Ok(())
+        }
     }
 }
 
@@ -2684,7 +2844,7 @@ mod tests {
         }
     }
 
-    const ALL: [AiToolKind; 42] = [
+    const ALL: [AiToolKind; 49] = [
         AiToolKind::SearchMail,
         AiToolKind::ListMessages,
         AiToolKind::ReadMessage,
@@ -2727,20 +2887,36 @@ mod tests {
         AiToolKind::AddContact,
         AiToolKind::ChangeContact,
         AiToolKind::DeleteContact,
+        AiToolKind::RenameFolder,
+        AiToolKind::MoveFolder,
+        AiToolKind::DeleteFolder,
+        AiToolKind::FolderNotifications,
+        AiToolKind::DeleteLabel,
+        AiToolKind::MoveFilter,
+        AiToolKind::RemoveFilter,
     ];
 
     #[test]
     fn the_registry_is_closed() {
         let offered = specs(AiActionMode::AskFirst);
         let kinds: Vec<AiToolKind> = offered.iter().map(|s| kind_of(s.name).expect("a tool")).collect();
-        assert_eq!(kinds, ALL, "the names are exactly the forty-two kinds, once each");
+        assert_eq!(kinds, ALL, "the names are exactly the forty-nine kinds, once each");
         for spec in &offered {
             let kind = kind_of(spec.name).unwrap();
             assert_ne!(risk_of(kind), AiRisk::Confirm, "{}", spec.name);
             // Deleting is a card done only on the user's own tap (owner, 2026-12-06): the named
             // exceptions only, each tested where it is built.
-            let tap_only =
-                ["delete_task", "delete_event", "report_spam", "move_to_trash", "block_sender", "delete_contact"];
+            let tap_only = [
+                "delete_task",
+                "delete_event",
+                "report_spam",
+                "move_to_trash",
+                "block_sender",
+                "delete_contact",
+                "delete_folder",
+                "delete_label",
+                "remove_filter_rule",
+            ];
             // Contacts are reached through their own tools (stage 5), each a card on the user's tap.
             let contact_tools = ["find_contacts", "add_contact", "change_contact", "delete_contact"];
             for word in ["send", "delete", "destroy", "spam", "contact", "trash", "junk", "forward", "remove"] {
