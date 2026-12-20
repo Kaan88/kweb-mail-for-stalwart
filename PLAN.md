@@ -761,11 +761,19 @@ Skipped, with the reason: files and raw JMAP (rule: no tool reaches files or a s
 Sources: https://developers.openai.com/cookbook/articles/sign-in-with-chatgpt, https://developers.openai.com/siwc/token-sharing-open-source, https://developers.openai.com/siwc/llms-full.txt, Claude Switch `docs/NATIVE-CHATGPT-SIGNIN.md`.
 
 Progress (updated as it goes):
-- [ ] Part 1 core: sign-in, refresh, revoke, Responses protocol, settings
-- [ ] Part 1 FFI and Android: sign-in button, foreground wait, way back
-- [ ] Part 2 core tools and cards
-- [ ] Part 2 Android cards
-- [ ] Review, CI
+- [x] Part 1 core: sign-in, refresh, revoke, Responses protocol, settings (`assistant/chatgpt.rs`, `assistant/responses.rs`, `ffi/chatgpt.rs`; CLI `kweb ai chatgpt`)
+- [x] Part 1 Android: "Sign in with ChatGPT" in the assistant settings, `SignInWaitService` (short foreground service), `SignInReturnActivity` takes `ovh.kweb.mail:/oauth/chatgpt`; a ChatGPT service shows its account, Sign in again, Manage ChatGPT usage, Sign out
+- [x] Part 2 core tools and cards (four groups, merged; 63 tools)
+- [x] Part 2 Android cards
+- [x] Independent review of both parts, fixes (2026-12-20): token only to OpenAI in the model list, registration dropped when OpenAI no longer knows it, unusable grant removed, removal waits for a refresh, old grant revoked on a new sign-in, wait service stopped only after it reached the foreground and Android 14's timeout handled; switching a masked address off is a Confirm card; server words of a refused folder, label, scheduled or picture change become fixed sentences
+- [ ] CI green on the branch
+
+Decided without asking (M14):
+- The way back from OpenAI is the loopback the open-source flow documents, kept alive by a short foreground service; an App Link redirect is only for registered (commercial) clients. If the phone still freezes the app after the service's three minutes, the browser's request waits in the socket and the sign-in finishes once kweb is opened again.
+- Signing in again to the same ChatGPT service keeps its model and consent (the address does not change).
+- Tools: plain function tools as a fallback after the namespace (OpenAI's docs say namespaces; the fallback costs one request when they are refused). Reasoning items are not carried between tool rounds (`store: false` without `reasoning.encrypted_content`).
+
+Not checked (needs the owner's phone or a ChatGPT account): the sign-in itself, whether Chrome on the phone follows the loopback page's redirect back to the app, whether `GET /v1/models` answers with a ChatGPT token (if not, type the model name), a real chat with tools through the namespace, the Kotlin screens on the emulator.
 
 ## Scope
 
