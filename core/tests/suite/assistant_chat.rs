@@ -157,7 +157,9 @@ fn the_model_searches_reads_and_answers_and_what_it_read_is_framed_and_escaped()
     // sends, and contacts are reached only through their own tools (stage 5).
     let tap_only = ["delete_task", "delete_event", "report_spam", "move_to_trash", "block_sender", "delete_contact"];
     let contact_tools = ["find_contacts", "add_contact", "change_contact", "delete_contact"];
-    assert!(!offered.iter().any(|t| ((t.contains("send") || t.contains("delete")) && !tap_only.contains(&t.as_str()))
+    // A sender is not a send: the trusted senders' tools only name one.
+    let sends = |t: &str| t.replace("sender", "").contains("send");
+    assert!(!offered.iter().any(|t| ((sends(t) || t.contains("delete")) && !tap_only.contains(&t.as_str()))
         || (t.contains("contact") && !contact_tools.contains(&t.as_str()))));
     // The key went to the service it was entered for and is in no request body.
     assert!(rig.ai.seen().iter().all(|s| !s.body.to_string().contains(KEY)));
@@ -2245,4 +2247,73 @@ hQEMA
         assert!(turn.proposals.is_empty(), "{id}");
         assert!(result_of(&rig, "c1").contains("encrypted"));
     }
+}
+
+// ---- scheduled sends and trusted senders (M14) ------------------------------------------------
+
+#[test]
+fn a_scheduled_message_is_taken_back_only_by_its_own_tap_and_never_sent() {
+    let rig = ready();
+    rig.sync();
+    let mut draft = rig.core.new_draft(kweb_core::model::DraftKind::New, "UTC".into()).unwrap();
+    draft.to = vec![kweb_core::model::Address { name: "Bo".into(), email: "bo@example.test".into() }];
+    draft.subject = "Next hour".into();
+    draft.body = "Hello Bo".into();
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64 + 3600;
+    let held = rig.core.schedule_send(draft, at).unwrap();
+
+    one_tool(&rig, "list_scheduled", json!({}));
+    let listed = result_of(&rig, "c1");
+    assert!(
+        listed.contains(&held.id) && listed.contains("Next hour") && listed.contains("bo@example.test"),
+        "{listed}"
+    );
+
+    let card = one_tool(&rig, "cancel_scheduled", json!({"scheduled_id": held.id})).proposals[0].clone();
+    assert_eq!(card.risk, AiRisk::Confirm);
+    assert!(matches!(&card.change, AiChange::CancelScheduled { id, send_at, .. } if *id == held.id && *send_at == at));
+    // Suggested is not done, and a batch does not do it.
+    let batch = rig.core.ai_apply_all(vec![card.id.clone()]).unwrap();
+    assert!(batch.applied.is_empty() && batch.failed[0].message.contains("one at a time"));
+    assert_eq!(rig.server.held().len(), 1);
+
+    let applied = rig.core.ai_apply(card.id.clone()).unwrap();
+    assert!(!applied.can_undo);
+    assert!(rig.server.held().is_empty());
+    assert_eq!(rig.server.cancelled().len(), 1);
+    rig.server.release_held();
+    rig.sync();
+    assert!(rig.server.submissions().is_empty(), "nothing leaves");
+    assert!(rig.core.scheduled_sends().unwrap().is_empty());
+    assert_eq!(refused(rig.core.ai_undo(card.id)), "this can no longer be undone");
+}
+
+#[test]
+fn a_sender_is_trusted_with_pictures_by_its_own_tap_and_taken_off_again() {
+    let rig = ready();
+    let id = rig.mail("Newsletter", "Pictures inside.");
+    let trust = one_tool(&rig, "trust_sender", json!({"message_id": id})).proposals[0].clone();
+    assert_eq!(trust.risk, AiRisk::Confirm);
+    assert!(matches!(&trust.change, AiChange::TrustSender { address, .. } if address == "maria@example.test"));
+    assert!(rig.core.remote_allowed_senders().unwrap().is_empty(), "suggested is not done");
+    let batch = rig.core.ai_apply_all(vec![trust.id.clone()]).unwrap();
+    assert!(batch.applied.is_empty());
+
+    assert!(rig.core.ai_apply(trust.id.clone()).unwrap().can_undo);
+    assert_eq!(rig.core.remote_allowed_senders().unwrap(), ["maria@example.test"]);
+    // Its own account only: a shared account and S/MIME content still never load.
+    assert!(rig.core.remote_pictures_for("maria@example.test".into(), None, false).unwrap());
+    assert!(!rig.core.remote_pictures_for("maria@example.test".into(), Some("other".into()), false).unwrap());
+    assert!(!rig.core.remote_pictures_for("maria@example.test".into(), None, true).unwrap());
+
+    rig.ai.queue(vec![asks(&[("c9", "list_trusted_senders", json!({}))]), answers("Done.")]);
+    say(&rig, "who is trusted?").unwrap();
+    let listed = result_of(&rig, "c9");
+    assert!(listed.contains("maria@example.test"), "{listed}");
+    let untrust = one_tool(&rig, "untrust_sender", json!({"sender": "maria@example.test"})).proposals[0].clone();
+    assert_eq!(untrust.risk, AiRisk::Change);
+    rig.core.ai_apply(untrust.id.clone()).unwrap();
+    assert!(rig.core.remote_allowed_senders().unwrap().is_empty());
+    rig.core.ai_undo(untrust.id).unwrap();
+    assert_eq!(rig.core.remote_allowed_senders().unwrap(), ["maria@example.test"]);
 }
