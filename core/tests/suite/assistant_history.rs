@@ -309,3 +309,31 @@ fn a_catch_up_needs_the_consent_and_the_summaries_switch_and_an_unreadable_answe
 fn state_now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64
 }
+
+#[test]
+fn catchup_counts_preferences_and_date_in_preview_and_result_with_stable_system() {
+    let rig = catchup_rig();
+    rig.server.deliver_at("Maria", "maria@example.test", "Hello", "Please reply.", state_now() - 10);
+    rig.sync();
+
+    let plain_preview = rig.core.ai_catchup_preview(TODAY.into(), ZONE.into()).unwrap();
+    assert!(plain_preview.text.contains(&format!("Today is {TODAY}")));
+    assert_eq!(plain_preview.characters as usize, plain_preview.text.chars().count());
+
+    let mut s = rig.core.ai_settings().unwrap();
+    s.instructions = "Write in German.".into();
+    rig.core.set_ai_settings(s, None).unwrap();
+
+    let preview = rig.core.ai_catchup_preview(TODAY.into(), ZONE.into()).unwrap();
+    assert!(preview.text.starts_with("<user_instructions>\nWrite in German.\n</user_instructions>\n\n"));
+    assert!(preview.characters > plain_preview.characters);
+    assert_eq!(preview.characters as usize, preview.text.chars().count());
+
+    rig.ai.answer(&["ITEM | 1 | ANSWER | Bitte antworten"]);
+    let result = rig.core.ai_catchup_run(TODAY.into(), ZONE.into(), fresh_id()).unwrap();
+    let seen = rig.ai.last();
+    assert!(!seen.system().contains("Write in German.") && !seen.system().contains("Today is "));
+    assert_eq!(seen.user(), preview.text);
+    assert_eq!(result.characters, preview.characters);
+    assert_eq!(result.usage.unwrap().cached_tokens, Some(3));
+}

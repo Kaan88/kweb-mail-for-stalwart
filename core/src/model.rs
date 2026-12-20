@@ -763,7 +763,7 @@ pub struct AiSettings {
     /// `has_key`: `set_ai_settings` ignores it. Kept while the address and model stay the same.
     pub tools_unsupported: bool,
     /// The user's own instructions to the assistant ("Your instructions"), per account and shared
-    /// by every service: framed at the start of the current user message.
+    /// by every service: framed at the start of a user message on the wire, never kept in history.
     /// At most [`AI_INSTRUCTIONS_MAX`] characters. Never in a log or an error.
     pub instructions: String,
     /// Every service the user set up, in the order they were added, the one in use marked. An

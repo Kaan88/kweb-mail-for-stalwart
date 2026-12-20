@@ -247,7 +247,16 @@ impl Usage {
             return;
         }
         let Ok(event) = serde_json::from_str::<Value>(data) else { return };
-        let usage = &event["usage"];
+        self.note_value(&event["usage"]);
+    }
+
+    /// Takes the token counts from one `usage` JSON object (Chat Completions or Responses API).
+    /// A later count of the same request replaces an earlier one; a cached count above the input
+    /// count is ignored.
+    pub(super) fn note_value(&mut self, usage: &Value) {
+        if !usage.is_object() {
+            return;
+        }
         let count =
             |a: &str, b: &str| usage[a].as_u64().or(usage[b].as_u64()).map(|n| n.min(u64::from(u32::MAX)) as u32);
         self.input = count("prompt_tokens", "input_tokens").or(self.input);
@@ -514,12 +523,9 @@ pub async fn complete_with_usage(
     };
     let mut response = post(&client, parts(ask_usage), &host, timeouts).await?;
     if ask_usage && is_bad_request(response.status().as_u16()) {
-        let status = response.status().as_u16();
-        let body = read_capped(response, REFUSAL_BODY, timeouts.idle).await.unwrap_or_default();
-        if !mentions_usage_option(&body) {
-            return Err(status_error(status));
-        }
-        // The same endpoint, so the key goes where it went before, and only once more.
+        // The same endpoint, so the key goes where it went before, and only once more. Retrying
+        // any 400/422 once without `stream_options` keeps services working that answer with a bare
+        // 400 or generic message for an unknown field.
         response = post(&client, parts(false), &host, timeouts).await?;
     }
     if !response.status().is_success() {
@@ -1117,6 +1123,8 @@ pub async fn converse_with_usage(
         } else if with_tools && says_no_tools(&body) {
             with_tools = false;
             refused = ToolsRefused::Yes;
+        } else if with_usage && !names_tools(&body) {
+            with_usage = false;
         } else if refused == ToolsRefused::Yes {
             return Err(Error::ToolsUnsupported);
         } else {

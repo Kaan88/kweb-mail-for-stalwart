@@ -40,6 +40,8 @@ pub struct MockCall {
 pub enum Script {
     /// A normal answer, one event per piece, ended properly.
     Answer(Vec<String>),
+    /// An error status with an empty body (no error text).
+    BareStatus(u16),
     /// An error status; the body echoes the credentials it was sent.
     Status(u16),
     /// An error status with this body, followed by the credentials it was sent.
@@ -409,6 +411,9 @@ fn respond(s: &Shared, headers: &HeaderMap, vendor: Vendor, tools: bool, usage: 
     let script = queued.unwrap_or_else(|| s.script.lock().unwrap().clone());
     let echoed = credentials(headers);
     let (pieces, tail) = match script {
+        Script::BareStatus(code) => {
+            return (StatusCode::from_u16(code).unwrap(), String::new()).into_response();
+        }
         Script::Status(code) => {
             let body = json!({"error": {"message": format!("Incorrect API key provided: {echoed}")}});
             return (StatusCode::from_u16(code).unwrap(), body.to_string()).into_response();

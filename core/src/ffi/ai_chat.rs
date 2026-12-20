@@ -990,7 +990,7 @@ struct Live<'a> {
     core: &'a Core,
     endpoint: &'a Endpoint,
     running: &'a Running<'a>,
-    /// Sent with the latest user turn only.
+    /// Wire-only: prepended to the first user turn in each request, never kept in history.
     instructions: &'a str,
 }
 

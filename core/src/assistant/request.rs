@@ -324,6 +324,10 @@ pub(crate) fn extract_with_budget(
 
 /// The request of "Check the mail": the task's title and that one mail.
 pub fn build_check(task_title: &str, mail: &MailInput) -> Result<Prepared> {
+    check_with_budget(task_title, mail, REQUEST_CHARS)
+}
+
+pub(crate) fn check_with_budget(task_title: &str, mail: &MailInput, budget: usize) -> Result<Prepared> {
     let (title, title_cut) = prompts::escape_cut(prompts::flatten(task_title).trim(), TASK_TITLE_CHARS);
     if title.trim().is_empty() {
         return Err(Error::invalid("the task has no title"));
@@ -331,7 +335,7 @@ pub fn build_check(task_title: &str, mail: &MailInput) -> Result<Prepared> {
     let head = format!("{}\n\n<task>\n{title}\n</task>\n\n<mail>\n", prompts::check_line());
     let close = "</mail>";
     let packed =
-        pack(std::slice::from_ref(mail), false, REQUEST_CHARS.saturating_sub(chars(&head) + chars(close)), BODY_CHARS);
+        pack(std::slice::from_ref(mail), false, budget.saturating_sub(chars(&head) + chars(close)), BODY_CHARS);
     let user = format!("{head}{}{close}", packed.blocks.concat());
     Ok(done(prompts::check_system(), user, packed.blocks.len(), packed.is_cut || title_cut))
 }

@@ -168,6 +168,8 @@ class SparkleRulesTest {
         assertEquals("Sent the day to OpenAI · gpt-5 at 09:41", note)
         val half = SparkleRules.costNote(AiSparkle.ReplyIdeas("m"), result(messages = 1, usage = AiUsage(null, 7u, null)), "X", "9:00", FakeWords, Locale.ENGLISH)
         assertEquals("Sent 1 mails to X · gpt-5 at 9:00 · 7 out", half)
+        val cachedOnly = SparkleRules.costNote(AiSparkle.ReplyIdeas("m"), result(messages = 1, usage = AiUsage(null, null, 500u)), "X", "9:00", FakeWords, Locale.ENGLISH)
+        assertEquals("Sent 1 mails to X · gpt-5 at 9:00", cachedOnly)
     }
 
     @Test fun theCostNoteForALookupMentionsWhatItRead() {

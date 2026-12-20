@@ -561,7 +561,8 @@ impl Core {
                 let (header, body) = self.run_source(account_id, message_id)?;
                 prep.senders.push(sender(&header));
                 prep.tasks = 1;
-                prep.prepared = request::build_check(&found.title, &request::mail_input(&header, &body))?;
+                let budget = request::REQUEST_CHARS.saturating_sub(prefix.chars().count());
+                prep.prepared = request::check_with_budget(&found.title, &request::mail_input(&header, &body), budget)?;
                 prep.kind = Kind::Check;
             }
             AiSparkle::ReplyIdeas { message_id } => {

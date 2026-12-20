@@ -294,11 +294,6 @@ impl<'a> Reader<'a> {
     /// One `data` payload of the stream, or the whole answer of a service that ignored `stream`.
     fn event(&mut self, data: &str, prior: usize) -> Result<()> {
         let Ok(event) = serde_json::from_str::<Value>(data) else { return Ok(()) };
-        let note_usage = |usage: &mut Usage, u: &Value| {
-            let count = |k: &str| u[k].as_u64().map(|n| n.min(u64::from(u32::MAX)) as u32);
-            usage.input = count("input_tokens").or(usage.input);
-            usage.output = count("output_tokens").or(usage.output);
-        };
         match event["type"].as_str().unwrap_or_default() {
             "response.output_text.delta" => self.text(event["delta"].as_str().unwrap_or_default())?,
             "response.refusal.done" => return Err(declined()),
@@ -306,7 +301,7 @@ impl<'a> Reader<'a> {
                 self.call(&event["item"], prior)?
             }
             "response.completed" => {
-                note_usage(&mut self.usage, &event["response"]["usage"]);
+                self.usage.note_value(&event["response"]["usage"]);
                 self.finished = true;
             }
             "response.incomplete" => {
@@ -336,7 +331,7 @@ impl<'a> Reader<'a> {
                     Some("incomplete") => return Err(cut_off()),
                     _ => return Err(stream_error()),
                 }
-                note_usage(&mut self.usage, &event["usage"]);
+                self.usage.note_value(&event["usage"]);
             }
             _ => {}
         }
@@ -553,16 +548,198 @@ mod tests {
         r.event(r#"{"type":"response.output_text.delta","delta":"Hel"}"#, 0).unwrap();
         r.event(r#"{"type":"response.output_text.delta","delta":"lo"}"#, 0).unwrap();
         r.event(r#"{"type":"response.output_item.done","item":{"type":"function_call","id":"fc","call_id":"c9","name":"kweb.read_message","namespace":"kweb","arguments":"{\"id\":\"m\"}"}}"#, 0).unwrap();
-        r.event(r#"{"type":"response.completed","response":{"usage":{"input_tokens":10,"output_tokens":3}}}"#, 0)
-            .unwrap();
+        r.event(
+            r#"{"type":"response.completed","response":{"usage":{"input_tokens":10,"input_tokens_details":{"cached_tokens":7},"output_tokens":3}}}"#,
+            0,
+        )
+        .unwrap();
         assert!(r.finished);
         let (reply, usage) = r.finish().unwrap();
         assert_eq!(reply.text, "Hello");
         assert_eq!(reply.calls[0].name, "read_message");
         assert_eq!(reply.calls[0].args, json!({"id": "m"}));
         assert_eq!(reply.raw.unwrap()["responses_items"][0]["call_id"], "c9");
-        assert_eq!((usage.input, usage.output), (Some(10), Some(3)));
+        assert_eq!(usage, Usage { input: Some(10), output: Some(3), cached: Some(7) });
         assert_eq!(heard, "Hello");
+
+        // Whole non-streamed response also reads cached_tokens, and drops counts above input_tokens.
+        let mut on_text = |_: &str| {};
+        let mut whole = Reader::new(&mut on_text);
+        whole
+            .event(
+                r#"{"object":"response","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"Hi"}]}],"usage":{"input_tokens":20,"input_tokens_details":{"cached_tokens":12},"output_tokens":4}}"#,
+                0,
+            )
+            .unwrap();
+        let (_, usage) = whole.finish().unwrap();
+        assert_eq!(usage, Usage { input: Some(20), output: Some(4), cached: Some(12) });
+
+        let mut on_text = |_: &str| {};
+        let mut bogus = Reader::new(&mut on_text);
+        bogus
+            .event(
+                r#"{"object":"response","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"Hi"}]}],"usage":{"input_tokens":10,"input_tokens_details":{"cached_tokens":11},"output_tokens":2}}"#,
+                0,
+            )
+            .unwrap();
+        let (_, usage) = bogus.finish().unwrap();
+        assert_eq!(usage, Usage { input: Some(10), output: Some(2), cached: None });
+    }
+
+    #[test]
+    fn responses_chat_keeps_stable_prefix_and_plan_rules_across_rounds_and_turns() {
+        use crate::{
+            assistant::{
+                chat::{self, Chat, Model},
+                prompts, request, tools,
+            },
+            model::{
+                Agenda, AiActionMode, Calendar, EventDetail, Label, Mailbox, MessageBody, MessageHeader, SearchFilter,
+                SearchResult,
+            },
+        };
+
+        struct EmptyReader;
+        impl tools::Reader for EmptyReader {
+            fn folders(&self) -> Result<Vec<Mailbox>> {
+                Ok(Vec::new())
+            }
+            fn list(&self, _: &str, _: u32) -> Result<Vec<MessageHeader>> {
+                Ok(Vec::new())
+            }
+            fn search(&self, _: &str, _: &SearchFilter, _: u32) -> Result<SearchResult> {
+                Ok(SearchResult { messages: Vec::new(), from_cache: false })
+            }
+            fn header(&self, _: &str) -> Result<Option<MessageHeader>> {
+                Ok(None)
+            }
+            fn body(&self, _: &str) -> Result<MessageBody> {
+                Err(Error::invalid("none"))
+            }
+            fn thread(&self, _: &str) -> Result<Vec<MessageHeader>> {
+                Ok(Vec::new())
+            }
+            fn labels(&self) -> Result<Vec<Label>> {
+                Ok(Vec::new())
+            }
+            fn labels_of(&self, _: &[String]) -> Result<std::collections::HashMap<String, Vec<String>>> {
+                Ok(std::collections::HashMap::new())
+            }
+            fn calendars(&self) -> Result<Vec<Calendar>> {
+                Ok(Vec::new())
+            }
+            fn agenda(&self, _: i64, _: i64, _: &str) -> Result<Agenda> {
+                Ok(Agenda { entries: Vec::new(), from_cache: false })
+            }
+            fn event(&self, _: &str, _: Option<&str>) -> Result<EventDetail> {
+                Err(Error::invalid("none"))
+            }
+        }
+
+        struct RecordingResponses {
+            ep: Endpoint,
+            prefs: String,
+            replies: std::collections::VecDeque<Reply>,
+            bodies: Vec<Value>,
+        }
+        impl Model for RecordingResponses {
+            fn preferences(&self) -> &str {
+                &self.prefs
+            }
+            fn turn(
+                &mut self,
+                system: &str,
+                turns: &[Turn],
+                tools: &[ToolSpec],
+                _: &mut (dyn FnMut(&str) + Send),
+            ) -> Result<(Reply, ToolsRefused)> {
+                self.bodies.push(parts(&self.ep, system, turns, tools, Shape::Namespace).body);
+                Ok((self.replies.pop_front().unwrap(), ToolsRefused::No))
+            }
+            fn cancelled(&self) -> bool {
+                false
+            }
+        }
+
+        let item = json!({
+            "type": "function_call",
+            "call_id": "c1",
+            "name": "list_folders",
+            "namespace": NAMESPACE,
+            "arguments": "{}",
+        });
+        let call = ToolCall { id: "c1".into(), name: "list_folders".into(), args: json!({}) };
+        let mut model = RecordingResponses {
+            ep: ep(),
+            prefs: "Keep it brief.".into(),
+            replies: std::collections::VecDeque::from([
+                Reply { text: String::new(), calls: vec![call], raw: Some(json!({"responses_items": [item]})) },
+                Reply { text: "No folders.".into(), calls: Vec::new(), raw: None },
+                Reply { text: "Still none.".into(), calls: Vec::new(), raw: None },
+            ]),
+            bodies: Vec::new(),
+        };
+        let mut chat = Chat::new("c1", "a1");
+        let env = tools::Env {
+            zone: "Europe/Berlin",
+            now: 0,
+            actions: AiActionMode::AskFirst,
+            limits: request::Limits::SMALL,
+        };
+        chat::send(
+            &mut chat,
+            "Folders?",
+            &env,
+            "2026-12-20, Sunday",
+            &mut model,
+            &EmptyReader,
+            &mut |_| {},
+            &mut |_| {},
+        )
+        .unwrap();
+        chat::send(&mut chat, "Sure?", &env, "2026-12-20, Sunday", &mut model, &EmptyReader, &mut |_| {}, &mut |_| {})
+            .unwrap();
+
+        assert_eq!(model.bodies.len(), 3);
+        let expected_instructions = prompts::chat_system(AiActionMode::AskFirst, false, false, false);
+        for body in &model.bodies {
+            assert_eq!(body["store"], false);
+            assert_eq!(body["stream"], true);
+            assert_eq!(body["instructions"], expected_instructions);
+            assert!(!body["instructions"].as_str().unwrap().contains("Keep it brief."));
+            assert!(!body["instructions"].as_str().unwrap().contains("Today is "));
+            for forbidden in [
+                "temperature",
+                "top_p",
+                "max_output_tokens",
+                "metadata",
+                "user",
+                "previous_response_id",
+                "stream_options",
+                "prompt_cache_key",
+            ] {
+                assert!(body.get(forbidden).is_none(), "forbidden field {forbidden}");
+            }
+        }
+        // Tools and instructions are byte-identical across every round and follow-up turn.
+        assert_eq!(model.bodies[0]["instructions"].to_string(), model.bodies[1]["instructions"].to_string());
+        assert_eq!(model.bodies[0]["instructions"].to_string(), model.bodies[2]["instructions"].to_string());
+        assert_eq!(model.bodies[0]["tools"].to_string(), model.bodies[1]["tools"].to_string());
+        assert_eq!(model.bodies[0]["tools"].to_string(), model.bodies[2]["tools"].to_string());
+        // Earlier input items are byte-identical across tool rounds AND across follow-up turns.
+        let i0 = model.bodies[0]["input"].as_array().unwrap();
+        let i1 = model.bodies[1]["input"].as_array().unwrap();
+        let i2 = model.bodies[2]["input"].as_array().unwrap();
+        assert_eq!(i0[0].to_string(), i1[0].to_string());
+        assert_eq!(
+            i1[..3].iter().map(ToString::to_string).collect::<Vec<_>>(),
+            i2[..3].iter().map(ToString::to_string).collect::<Vec<_>>()
+        );
+        let first_user = i0[0]["content"].as_str().unwrap();
+        assert!(first_user.starts_with("<user_instructions>\nKeep it brief.\n</user_instructions>\n\nToday is 2026-12-20, Sunday. The user's time zone is Europe/Berlin.\n\n"));
+        assert_eq!(i2.last().unwrap()["content"], "<text>\nSure?\n</text>");
+        // Never persisted in chat.turns.
+        assert_eq!(chat.turns[0], Turn::User("<text>\nFolders?\n</text>".into()));
     }
 
     #[test]

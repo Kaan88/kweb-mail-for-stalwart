@@ -795,4 +795,31 @@ mod tests {
     fn flatten_makes_one_line() {
         assert_eq!(flatten("a\r\nb\tc\u{1b}[0m"), "a  b c [0m");
     }
+
+    #[test]
+    fn safety_rules_come_first_and_preferences_guidance_last_in_every_system_prompt() {
+        for task in task_all().into_iter().chain(stage_two()) {
+            let text = system(&task);
+            assert!(text.starts_with(BASE), "{task:?}");
+            assert!(text.ends_with(PREFERENCES), "{task:?}");
+            assert!(!text.contains("Today is "));
+        }
+        for text in [plan_system(), catchup_system(), check_system(), look_system()] {
+            assert!(text.starts_with(SPARKLE_BASE));
+            assert!(text.ends_with(PREFERENCES));
+            assert!(!text.contains("Today is "));
+        }
+        for actions in [AiActionMode::AskFirst, AiActionMode::Off] {
+            for tools_off in [false, true] {
+                for about in [false, true] {
+                    for auto in [false, true] {
+                        let text = chat_system(actions, tools_off, about, auto);
+                        assert!(text.starts_with(CHAT_BASE));
+                        assert!(text.ends_with(PREFERENCES));
+                        assert!(!text.contains("Today is "));
+                    }
+                }
+            }
+        }
+    }
 }

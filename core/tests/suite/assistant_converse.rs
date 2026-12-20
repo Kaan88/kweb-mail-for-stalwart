@@ -503,3 +503,106 @@ fn queued_scripts_answer_one_request_each_and_then_the_set_one_does() {
     let texts: Vec<String> = (0..4).map(|_| converse(&rig, &ep, &question(), &[]).0.unwrap().0.text).collect();
     assert_eq!(texts, ["first", "second", "set", "set"]);
 }
+
+#[test]
+fn usage_and_tool_refusals_end_in_a_working_request_with_bounded_retries() {
+    let rig = Rig::new();
+    let ep = endpoint(&rig);
+    let ask = |rig: &Rig, with_tools: bool| {
+        let mut heard = String::new();
+        let specs = if with_tools { tools() } else { Vec::new() };
+        rig.rt.block_on(provider::converse_with_usage(
+            &ep,
+            "sys",
+            &question(),
+            &specs,
+            TIMEOUTS,
+            &mut |p| heard.push_str(p),
+            true,
+        ))
+    };
+
+    // 1. Bare 400 with empty body for unknown stream_options: retried once without it, keeping tools.
+    let before = rig.ai.requests();
+    rig.ai.queue(vec![Script::BareStatus(400), Script::Answer(vec!["Ok.".into()])]);
+    let (reply, refused, usage) = ask(&rig, true).unwrap();
+    assert_eq!((reply.text.as_str(), refused, usage), ("Ok.", ToolsRefused::No, Usage::default()));
+    let seen = rig.ai.seen();
+    assert_eq!(seen.len() - before, 2);
+    assert!(seen[before].body.get("stream_options").is_some() && !seen[before].tool_names().is_empty());
+    assert!(seen[before + 1].body.get("stream_options").is_none() && !seen[before + 1].tool_names().is_empty());
+
+    // Bare 400 on complete_with_usage also retries once without stream_options.
+    let before = rig.ai.requests();
+    rig.ai.queue(vec![Script::BareStatus(400), Script::Answer(vec!["Single.".into()])]);
+    let (text, usage) =
+        rig.rt.block_on(provider::complete_with_usage(&ep, "sys", "usr", TIMEOUTS, &mut |_| {}, true)).unwrap();
+    assert_eq!((text.as_str(), usage), ("Single.", Usage::default()));
+    assert_eq!(rig.ai.requests() - before, 2);
+
+    // 2. Service refuses tools only (with ask_usage=true): retried without tools, keeping usage + cached tokens.
+    let before = rig.ai.requests();
+    rig.ai.set(Script::NoTools(vec!["No tools.".into()]));
+    let (reply, refused, usage) = ask(&rig, true).unwrap();
+    assert_eq!((reply.text.as_str(), refused), ("No tools.", ToolsRefused::Yes));
+    assert_eq!(usage, Usage { input: Some(USAGE_IN), output: Some(USAGE_OUT), cached: Some(3) });
+    assert_eq!(rig.ai.requests() - before, 2);
+
+    // 3a. Service refuses both: usage first (bare 400), then tools -> succeeds on 3rd request.
+    let before = rig.ai.requests();
+    rig.ai.queue(vec![
+        Script::BareStatus(400),
+        Script::StatusBody(400, "This model does not support tools.".into()),
+        Script::Answer(vec!["Plain.".into()]),
+    ]);
+    let (reply, refused, usage) = ask(&rig, true).unwrap();
+    assert_eq!((reply.text.as_str(), refused, usage), ("Plain.", ToolsRefused::Yes, Usage::default()));
+    let seen = rig.ai.seen();
+    assert_eq!(seen.len() - before, 3);
+    assert!(seen[before].body.get("stream_options").is_some() && !seen[before].tool_names().is_empty());
+    assert!(seen[before + 1].body.get("stream_options").is_none() && !seen[before + 1].tool_names().is_empty());
+    assert!(seen[before + 2].body.get("stream_options").is_none() && seen[before + 2].tool_names().is_empty());
+
+    // 3b. Service refuses both: tools first, then usage (named 422) -> succeeds on 3rd request.
+    let before = rig.ai.requests();
+    rig.ai.queue(vec![
+        Script::StatusBody(400, "This model does not support tools.".into()),
+        Script::StatusBody(422, "Unknown parameter: stream_options".into()),
+        Script::Answer(vec!["Plain 2.".into()]),
+    ]);
+    let (reply, refused, usage) = ask(&rig, true).unwrap();
+    assert_eq!((reply.text.as_str(), refused, usage), ("Plain 2.", ToolsRefused::Yes, Usage::default()));
+    assert_eq!(rig.ai.requests() - before, 3);
+
+    // 3c. Service refuses both: tools first, then bare 400 for usage -> succeeds on 3rd request.
+    let before = rig.ai.requests();
+    rig.ai.queue(vec![
+        Script::StatusBody(400, "This model does not support tools.".into()),
+        Script::BareStatus(400),
+        Script::Answer(vec!["Plain 3.".into()]),
+    ]);
+    let (reply, refused, usage) = ask(&rig, true).unwrap();
+    assert_eq!((reply.text.as_str(), refused, usage), ("Plain 3.", ToolsRefused::Yes, Usage::default()));
+    assert_eq!(rig.ai.requests() - before, 3);
+
+    // 4. Bad tool schema or tool_use_failed (with ask_usage=true): fails immediately in 1 request.
+    let before = rig.ai.requests();
+    rig.ai.set(Script::StatusBody(400, "Invalid schema for function 'search_mail'".into()));
+    assert_eq!(temporary(ask(&rig, true).map(|(r, f, _)| (r, f))), provider::TOOLS_NOT_ACCEPTED);
+    assert_eq!(rig.ai.requests() - before, 1);
+
+    // 5. Model refuses everything naming functions (with ask_usage=true): ToolsUnsupported in 2 requests.
+    let before = rig.ai.requests();
+    rig.ai.set(Script::NoFunctions);
+    assert_eq!(ask(&rig, true).unwrap_err(), Error::ToolsUnsupported);
+    assert_eq!(rig.ai.requests() - before, 2);
+
+    // 6. Bare 400 on every request: bounded at 2 requests (one retry without stream_options).
+    let before = rig.ai.requests();
+    rig.ai.set(Script::BareStatus(400));
+    assert_eq!(
+        temporary(ask(&rig, true).map(|(r, f, _)| (r, f))),
+        "the service did not accept the request (status 400)"
+    );
+    assert_eq!(rig.ai.requests() - before, 2);
+}
