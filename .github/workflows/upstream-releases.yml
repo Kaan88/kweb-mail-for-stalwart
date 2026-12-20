@@ -1,0 +1,40 @@
+name: Upstream releases
+
+# Opens one issue for each new release of Stalwart, Bulwark and Bulwark Mobile, so each
+# gets a release check. What is followed and the versions already checked are in
+# .github/upstream-releases.json; how it avoids duplicates is in the script.
+on:
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Only print the issues it would open"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  issues: write
+
+# Two runs at once could each open the same issue.
+concurrency:
+  group: upstream-releases
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - run: python3 -m unittest discover -s .github/scripts
+
+      # Release text never passes through the shell: the script reads it from the API.
+      - name: Open issues for new releases
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DRY_RUN: ${{ inputs.dry_run && '--dry-run' || '' }}
+        run: python3 .github/scripts/upstream_releases.py $DRY_RUN
