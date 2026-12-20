@@ -21,11 +21,13 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ovh.kweb.mail.R
 import ovh.kweb.mail.background.Background
+import ovh.kweb.mail.ui.signin.SignInWaitService
 import ovh.kweb.mail.ui.UiMessage
 import uniffi.kweb_core.AiModel
 import uniffi.kweb_core.AiModelList
 import uniffi.kweb_core.AiService
 import uniffi.kweb_core.AiSettings
+import uniffi.kweb_core.CoreException
 
 enum class AssistantPhase { LOADING, READY, FAILED }
 
@@ -72,6 +74,12 @@ data class AssistantSettingsState(
     val info: UiMessage? = null,
     /** The address and model a chat found to take no tools, for the shown service; null when none is known. */
     val tools: AssistantRules.ToolsFact? = null,
+    /** The shown service is a ChatGPT sign-in: OpenAI's address and no key to type. */
+    val chatgpt: Boolean = false,
+    /** The ChatGPT account it is signed in as (its email), when known. */
+    val chatgptAccount: String = "",
+    /** A ChatGPT sign-in waits for the browser. */
+    val signingIn: Boolean = false,
 )
 
 /**
@@ -178,6 +186,8 @@ class AssistantSettingsViewModel(app: Application, private val session: AccountS
                 hasKey = settings.hasKey,
                 services = settings.services,
                 tools = AssistantRules.toolsFact(settings),
+                chatgpt = settings.chatgpt,
+                chatgptAccount = settings.chatgptAccount,
             )
         }
         learnLevels()
@@ -289,6 +299,8 @@ class AssistantSettingsViewModel(app: Application, private val session: AccountS
                         modelList = null,
                         models = null,
                         tools = AssistantRules.toolsFact(service),
+                        chatgpt = service.chatgpt,
+                        chatgptAccount = service.chatgptAccount,
                     )
                 }
                 learnLevels()
@@ -474,8 +486,59 @@ class AssistantSettingsViewModel(app: Application, private val session: AccountS
         doneChannel.trySend(Unit)
     }
 
+    // ---- Sign in with ChatGPT ----
+
+    /**
+     * Signs in to ChatGPT: the core starts the sign-in and gives OpenAI's page, [open] shows it in the browser, and the
+     * core waits for the browser to come back to it (a short foreground service keeps the process awake meanwhile).
+     * [again]: for the shown ChatGPT service (a new sign-in for it); otherwise a new service is added. What comes back is
+     * shown like a read: the new service with no model yet, for the user to pick one and save.
+     */
+    fun signInChatGpt(again: Boolean, open: (String) -> Boolean) {
+        val s = stateFlow.value
+        if (s.signingIn || s.saving || s.switching || s.removing || s.resetting || s.phase != AssistantPhase.READY) return
+        val serviceId = if (again && s.chatgpt) s.form?.serviceId.orEmpty() else ""
+        switchJob?.cancel()
+        modelsJob?.cancel()
+        stateFlow.update { it.copy(signingIn = true, models = null, error = null, info = null) }
+        val app = getApplication<Application>()
+        viewModelScope.launch {
+            try {
+                val url = withContext(Dispatchers.IO) { session.core.aiChatgptBegin() }
+                SignInWaitService.begin(app)
+                if (!open(url)) {
+                    session.core.aiChatgptCancel()
+                    stateFlow.update { it.copy(signingIn = false, error = UiMessage.Res(R.string.chatgpt_no_browser)) }
+                    return@launch
+                }
+                val after = withContext(Dispatchers.IO) { session.core.aiChatgptFinish(serviceId) }
+                keyText = ""
+                take(after)
+                stateFlow.update { it.copy(info = UiMessage.Res(R.string.chatgpt_signed_in)) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(Background.TAG, "the ChatGPT sign-in failed: ${e.javaClass.simpleName}")
+                val stopped = e is CoreException.Invalid && e.msg == "cancelled"
+                stateFlow.update { it.copy(signingIn = false, error = if (stopped) null else AssistantMessages.of(e, R.string.chatgpt_sign_in_failed)) }
+            } finally {
+                SignInWaitService.end(app)
+                stateFlow.update { it.copy(signingIn = false) }
+            }
+        }
+    }
+
+    /** "Stop the sign-in": the core stops waiting, and the sign-in ends without a message. */
+    fun cancelChatGpt() {
+        if (stateFlow.value.signingIn) session.core.aiChatgptCancel()
+    }
+
+    /** OpenAI's page where the user sees and manages the apps that use their plan. */
+    fun chatGptUsagePage(): String = session.core.aiChatgptUsagePage()
+
     override fun onCleared() {
         keyText = ""
+        if (stateFlow.value.signingIn) session.core.aiChatgptCancel()
         super.onCleared()
     }
 }

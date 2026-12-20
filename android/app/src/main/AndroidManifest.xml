@@ -118,6 +118,12 @@
         </service>
 
         <!-- Carries a running download of an attachment or a file, so that it goes on when the app is left. -->
+        <!-- Keeps the process awake while a ChatGPT sign-in waits for the browser (a few minutes at most). -->
+        <service
+            android:name=".ui.signin.SignInWaitService"
+            android:exported="false"
+            android:foregroundServiceType="shortService" />
+
         <service
             android:name=".ui.transfer.DownloadService"
             android:exported="false"

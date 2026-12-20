@@ -86,6 +86,18 @@ pub fn run(core: &Core, what: Ai, env_key: Option<String>) -> Result<(), String>
             println!("{}", status_text(&stored));
             Ok(())
         }
+        Ai::ChatGpt { service } => {
+            let url = core.ai_chatgpt_begin().map_err(|e| e.to_string())?;
+            println!("Open this address to sign in to ChatGPT:\n{url}");
+            crate::commands::offer_browser(&url);
+            println!("Waiting for the browser (up to 15 minutes)...");
+            let after = core.ai_chatgpt_finish(service.unwrap_or_default()).map_err(|e| e.to_string())?;
+            println!(
+                "Signed in to ChatGPT. Pick a model with `kweb ai models`, then `kweb ai set`.\n{}",
+                status_text(&after)
+            );
+            Ok(())
+        }
         Ai::Remove { service } => {
             let after = core.ai_service_remove(service).map_err(|e| e.to_string())?;
             println!("Removed, with its key and consent.\n{}", services_text(&after));

@@ -146,7 +146,7 @@ class ChatRulesTest {
         enabled = enabled, serviceId = "s1", serviceName = "OpenAI", baseUrl = "https://api.openai.com/v1", model = "gpt-x", effort = AiEffort.DEFAULT, contextSize = AiContextSize.NORMAL, hasKey = false, consented = consented,
         allowSummaries = true, allowDrafts = true, allowRewrites = true,
         allowIdeas = false, allowExtract = false, allowExplain = false, allowChat = allowChat, chatConsented = chatConsented, actions = AiActionMode.ASK_FIRST, toolsUnsupported = false, instructions = "",
-        services = emptyList(),
+        services = emptyList(), chatgpt = false, chatgptAccount = "",
     )
 
     private fun ref(id: String) = AiMessageRef(id, "t-$id", "Subject $id", "Ada <ada@example.org>", "Inbox")
