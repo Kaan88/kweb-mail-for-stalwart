@@ -226,7 +226,7 @@ impl Core {
     }
 
     /// The JMAP account id the app is signed in with.
-    fn signed_in_account(&self) -> Result<String> {
+    pub(crate) fn signed_in_account(&self) -> Result<String> {
         Ok(self.lock().session.as_ref().ok_or_else(not_signed_in)?.account.id.clone())
     }
 }

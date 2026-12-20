@@ -157,6 +157,18 @@ fn mail_for_a_domain_is_switched_off_and_on() {
 }
 
 #[test]
+fn the_domain_the_administrator_signs_in_with_is_not_switched_off() {
+    // Stalwart 1.3.1: a domain switched off also stops its accounts signing in with its addresses.
+    let rig = Rig::admin();
+    let msg = invalid(rig.core.admin_domain_set_enabled(DOMAIN_ID.into(), false));
+    assert!(msg.contains("lock you out"), "{msg}");
+    assert_eq!(rig.server.server_domain(DOMAIN_ID).unwrap()["enable"], true);
+    // Switching it on is never refused, and another domain still goes off.
+    rig.core.admin_domain_set_enabled(DOMAIN_ID.into(), true).unwrap();
+    rig.core.admin_domain_set_enabled(OTHER_DOMAIN_ID.into(), false).unwrap();
+}
+
+#[test]
 fn an_unused_domain_is_deleted_with_its_keys() {
     let rig = Rig::admin();
     let d = rig.core.admin_domain_add("gone.example.org".into()).unwrap();

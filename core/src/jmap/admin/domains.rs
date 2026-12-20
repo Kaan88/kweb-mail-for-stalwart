@@ -212,7 +212,15 @@ impl Connection {
         list.first().and_then(domain_row).ok_or_else(|| Error::temporary("the new domain could not be read back"))
     }
 
-    pub(crate) async fn domain_enable(&self, id: &str, enabled: bool) -> Result<()> {
+    /// Switches a domain on or off. From Stalwart 1.3.1 off is real: the domain takes no mail and
+    /// its accounts cannot sign in with its addresses (before, the setting was ignored). So off is
+    /// refused for the domain of `signed_in` (the accounts this app is signed in with: the app's
+    /// own and the key's), which would lock the administrator out of the app and the server. The
+    /// guard is here, not in the host, and a key that cannot look does not switch off.
+    pub(crate) async fn domain_enable(&self, id: &str, enabled: bool, signed_in: &[String]) -> Result<()> {
+        if !enabled {
+            self.refuse_own_domain(id, signed_in).await?;
+        }
         let args = json!({ "accountId": self.account_id(), "update": { id: { "enable": enabled } } });
         let responses = self.admin_request("change domains", &[("x:Domain/set", args)]).await?;
         let set = response(&responses, "x:Domain/set")?;
@@ -297,6 +305,24 @@ impl Connection {
     }
 
     /// `Error::Invalid` when an account still has an address or an alias in the domain.
+    async fn refuse_own_domain(&self, id: &str, signed_in: &[String]) -> Result<()> {
+        let mut ids: Vec<&str> = signed_in.iter().map(String::as_str).filter(|a| !a.is_empty()).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let args = json!({ "accountId": self.account_id(), "ids": ids, "properties": ["domainId"] });
+        let responses = self.admin_request("see which accounts use the domain", &[("x:Account/get", args)]).await?;
+        let answer = response(&responses, "x:Account/get")?;
+        if uses_domain(answer, id)? {
+            return Err(Error::invalid(
+                "you sign in with an address in this domain: switching it off would lock you out of this app and the server. Switch it off from an account in another domain",
+            ));
+        }
+        Ok(())
+    }
+
     async fn refuse_when_in_use(&self, id: &str) -> Result<()> {
         let account = self.account_id();
         let query = json!({ "accountId": account, "filter": { "domainId": id }, "limit": 1, "calculateTotal": true });
@@ -335,9 +361,33 @@ impl Connection {
     }
 }
 
+/// Whether one of the accounts of an `x:Account/get` answer has its address in domain `id`. An
+/// account the registry does not have (the recovery administrator, an account id of another
+/// kind) is in no domain; an account whose domain the answer leaves out fails closed.
+fn uses_domain(answer: &Value, id: &str) -> Result<bool> {
+    let mut uses = false;
+    for item in answer["list"].as_array().into_iter().flatten() {
+        match item.get("domainId") {
+            Some(Value::String(domain)) => uses |= domain == id,
+            Some(Value::Null) => {}
+            _ => return Err(Error::invalid("the server did not say which domain the signed-in account is in")),
+        }
+    }
+    Ok(uses)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_domain_of_a_signed_in_account_is_found() {
+        let answer = json!({"list": [{"id": "b", "domainId": "d1"}, {"id": "c", "domainId": null}], "notFound": ["x"]});
+        assert!(uses_domain(&answer, "d1").unwrap());
+        assert!(!uses_domain(&answer, "d2").unwrap());
+        assert!(!uses_domain(&json!({"list": [], "notFound": ["b"]}), "d1").unwrap());
+        assert!(uses_domain(&json!({"list": [{"id": "b"}]}), "d1").is_err());
+    }
 
     #[test]
     fn a_domain_name_is_checked_and_made_lower_case() {
