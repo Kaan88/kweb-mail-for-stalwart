@@ -100,7 +100,7 @@ impl Core {
         let settings = assistant::load(&self.store, &*self.secrets, &account_id)?;
         assistant::check_allowed(&settings, &AiTask::SummarizeThread { thread_id: String::new() })?;
         let prep = self.catchup_prepare(&account_id, &today, &time_zone)?;
-        let endpoint = assistant::endpoint(&settings, &*self.secrets)?;
+        let endpoint = self.ai_endpoint(&settings)?;
         let host = assistant::settings::host_label(&assistant::settings::check_base_url(&settings.base_url)?);
         let system = assistant::prompts::with_instructions(&prep.prepared.system, &settings.instructions);
         let mut quiet = |_: &str| {};

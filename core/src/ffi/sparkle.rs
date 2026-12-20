@@ -195,7 +195,7 @@ impl Core {
         let settings = assistant::load(&self.store, &*self.secrets, &account_id)?;
         logic::check_sparkle(&settings, &task)?;
         let prep = self.sparkle_prepare(&account_id, &task)?;
-        let endpoint = assistant::endpoint(&settings, &*self.secrets)?;
+        let endpoint = self.ai_endpoint(&settings)?;
         let host = assistant::settings::host_label(&assistant::settings::check_base_url(&settings.base_url)?);
         let reader = CoreReader { core: self, account_id: account_id.clone(), about: None, added: Vec::new() };
 

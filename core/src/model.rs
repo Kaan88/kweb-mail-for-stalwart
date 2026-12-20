@@ -653,6 +653,9 @@ pub struct AiService {
     pub consented: bool,
     /// This is the service in use.
     pub active: bool,
+    /// A ChatGPT sign-in (the user's ChatGPT plan through the Responses API) rather than an
+    /// address with a key.
+    pub chatgpt: bool,
 }
 
 /// How hard the model is asked to think. Sent only when the service itself listed the level for
@@ -759,6 +762,13 @@ pub struct AiSettings {
     /// Every service the user set up, in the order they were added, the one in use marked. An
     /// answer only: `set_ai_settings` ignores it.
     pub services: Vec<AiService>,
+    /// This service is a ChatGPT sign-in (`ai_chatgpt_finish` makes one): its address is OpenAI's
+    /// and cannot be changed, it has no key to type, and requests use the Responses API with the
+    /// user's ChatGPT plan. An answer only: `set_ai_settings` keeps what is stored.
+    pub chatgpt: bool,
+    /// The ChatGPT account it is signed in as (its email, from OpenAI's ID token), when known.
+    /// An answer only.
+    pub chatgpt_account: String,
 }
 
 /// The longest the assistant instructions are (in characters).

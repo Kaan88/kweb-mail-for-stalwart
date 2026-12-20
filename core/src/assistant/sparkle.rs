@@ -508,6 +508,8 @@ mod tests {
             tools_unsupported: false,
             instructions: String::new(),
             services: Vec::new(),
+            chatgpt: false,
+            chatgpt_account: String::new(),
         }
     }
 

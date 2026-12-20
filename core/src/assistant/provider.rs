@@ -45,11 +45,11 @@ pub struct Timeouts {
 pub const TIMEOUTS: Timeouts =
     Timeouts { connect: Duration::from_secs(30), first: Duration::from_secs(300), idle: Duration::from_secs(60) };
 
-fn cut_off() -> Error {
+pub(super) fn cut_off() -> Error {
     Error::temporary("the answer was cut off by the service's length limit")
 }
 
-fn declined() -> Error {
+pub(super) fn declined() -> Error {
     Error::temporary("the model declined to answer this request")
 }
 
@@ -62,6 +62,9 @@ pub struct Endpoint {
     /// listed the level for this address and model (see `settings::Levels`).
     pub effort: AiEffort,
     pub key: Option<String>,
+    /// The Responses API (`POST {base}/responses`) rather than chat completions: a ChatGPT
+    /// sign-in, whose access token is `key`.
+    pub responses: bool,
 }
 
 impl fmt::Debug for Endpoint {
@@ -71,6 +74,7 @@ impl fmt::Debug for Endpoint {
             .field("model", &self.model)
             .field("effort", &self.effort)
             .field("key", &if self.key.is_some() { "set" } else { "none" })
+            .field("responses", &self.responses)
             .finish()
     }
 }
@@ -85,6 +89,15 @@ pub struct Parts {
 
 /// Builds the request for `system` and `user`.
 pub fn request_parts(ep: &Endpoint, system: &str, user: &str) -> Parts {
+    if ep.responses {
+        return super::responses::parts(
+            ep,
+            system,
+            &[Turn::User(user.to_string())],
+            &[],
+            super::responses::Shape::Namespace,
+        );
+    }
     let mut body = json!({
         "model": ep.model,
         "stream": true,
@@ -281,7 +294,7 @@ pub fn parse_openai(data: &str) -> Result<Parsed> {
     })
 }
 
-fn stream_error() -> Error {
+pub(super) fn stream_error() -> Error {
     Error::temporary("the service reported an error while answering")
 }
 
@@ -352,15 +365,15 @@ pub async fn refused(response: reqwest::Response, idle: Duration) -> Error {
 
 /// Collects the visible answer and hands each new piece out. Leading blank space is held back
 /// until there is a first word, so the pieces together equal the trimmed answer.
-struct Sink<'a> {
-    answer: String,
+pub(super) struct Sink<'a> {
+    pub(super) answer: String,
     /// Characters in `answer`.
-    chars: usize,
-    on_text: &'a mut (dyn FnMut(&str) + Send),
+    pub(super) chars: usize,
+    pub(super) on_text: &'a mut (dyn FnMut(&str) + Send),
 }
 
 impl Sink<'_> {
-    fn push(&mut self, piece: &str) -> Result<()> {
+    pub(super) fn push(&mut self, piece: &str) -> Result<()> {
         let piece = if self.answer.is_empty() { piece.trim_start() } else { piece };
         if !piece.is_empty() {
             self.chars += piece.chars().count();
@@ -399,7 +412,12 @@ impl Reader<'_> {
 }
 
 /// Sends one request. The status is the caller's to judge.
-async fn post(client: &reqwest::Client, parts: Parts, host: &str, timeouts: Timeouts) -> Result<reqwest::Response> {
+pub(super) async fn post(
+    client: &reqwest::Client,
+    parts: Parts,
+    host: &str,
+    timeouts: Timeouts,
+) -> Result<reqwest::Response> {
     let mut request = client
         .post(&parts.url)
         .header("content-type", "application/json")
@@ -418,12 +436,12 @@ async fn post(client: &reqwest::Client, parts: Parts, host: &str, timeouts: Time
 
 /// Whether a refused request is one of those whose body is worth one look: 400, and 422, which
 /// Mistral answers for a request it cannot take.
-fn is_bad_request(status: u16) -> bool {
+pub(super) fn is_bad_request(status: u16) -> bool {
     matches!(status, 400 | 422)
 }
 
 /// Whether the service ignored `stream` and sent the whole answer as one JSON document.
-fn is_one_piece(response: &reqwest::Response) -> bool {
+pub(super) fn is_one_piece(response: &reqwest::Response) -> bool {
     response
         .headers()
         .get("content-type")
@@ -456,6 +474,9 @@ pub async fn complete_with_usage(
     on_text: &mut (dyn FnMut(&str) + Send),
     ask_usage: bool,
 ) -> Result<(String, Usage)> {
+    if ep.responses {
+        return super::responses::complete(ep, system, user, timeouts, on_text).await;
+    }
     let url = settings::check_base_url(&ep.base_url)?;
     let host = settings::host_label(&url);
     let client = client(timeouts.connect, None)?;
@@ -530,9 +551,9 @@ fn ask_for_usage(parts: &mut Parts) {
 }
 
 /// The most calls taken from one turn; what the model asks for beyond them is dropped.
-const MAX_CALLS: usize = 8;
+pub(super) const MAX_CALLS: usize = 8;
 /// More than this many characters of arguments in one turn is a model that does not stop.
-const MAX_ARGS_CHARS: usize = 20_000;
+pub(super) const MAX_ARGS_CHARS: usize = 20_000;
 /// The most that is read of a refused request's answer, to see whether it is about the tools.
 pub const REFUSAL_BODY: usize = 64 * 1024;
 
@@ -591,7 +612,7 @@ fn tools_refusal(status: u16, body: &[u8]) -> Error {
     }
 }
 
-fn too_much() -> Error {
+pub(super) fn too_much() -> Error {
     Error::temporary("the model asked for too much at once and was stopped")
 }
 
@@ -611,6 +632,9 @@ pub const ENDED: &str = "[This request ended here.]";
 /// model made earlier is left out and its result goes in a user message, framed as data as
 /// always. A service refuses tool calls and results in a request that has no tools.
 pub fn chat_parts(ep: &Endpoint, system: &str, turns: &[Turn], tools: &[ToolSpec]) -> Parts {
+    if ep.responses {
+        return super::responses::parts(ep, system, turns, tools, super::responses::Shape::Namespace);
+    }
     let mut parts = request_parts(ep, system, "");
     let gemini = takes_gemini_rules(ep);
     let mut messages = vec![json!({"role": "system", "content": system})];
@@ -705,7 +729,7 @@ pub fn chat_parts(ep: &Endpoint, system: &str, turns: &[Turn], tools: &[ToolSpec
 }
 
 /// A tool result as plain text, framed as data (the results the tools give are framed already).
-fn plain_result(result: &ToolResult) -> String {
+pub(super) fn plain_result(result: &ToolResult) -> String {
     if result.content.starts_with(prompts::TOOL_RESULT_OPEN) {
         result.content.clone()
     } else {
@@ -719,7 +743,7 @@ fn plain_result(result: &ToolResult) -> String {
 const KEPT_FIELDS: [&str; 2] = ["reasoning_content", "reasoning_details"];
 
 /// What the model sent as arguments, when it is a JSON object; `{}` when it is anything else.
-fn object_or_empty(text: &str) -> Value {
+pub(super) fn object_or_empty(text: &str) -> Value {
     serde_json::from_str::<Value>(text).ok().filter(Value::is_object).unwrap_or_else(|| json!({}))
 }
 
@@ -1026,6 +1050,9 @@ pub async fn converse_with_usage(
     on_text: &mut (dyn FnMut(&str) + Send),
     ask_usage: bool,
 ) -> Result<(Reply, ToolsRefused, Usage)> {
+    if ep.responses {
+        return super::responses::converse(ep, system, turns, tools, timeouts, on_text).await;
+    }
     let url = settings::check_base_url(&ep.base_url)?;
     let host = settings::host_label(&url);
     let client = client(timeouts.connect, None)?;
@@ -1123,6 +1150,7 @@ mod tests {
             model: "m-1".into(),
             effort: AiEffort::Default,
             key: key.map(String::from),
+            responses: false,
         }
     }
 

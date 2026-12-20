@@ -948,7 +948,7 @@ impl Core {
         chat::check_text(&text)?;
         let zone = jmap::check_span(0, 1, &time_zone)?;
         // The one endpoint of this send: every turn, and a retry without tools, goes there.
-        let endpoint = assistant::endpoint(&settings, &*self.secrets)?;
+        let endpoint = self.ai_endpoint(&settings)?;
         let origin = origin_of(&settings);
         // The run works on a copy. How many tap outcomes the copy holds (they are told to the
         // model and cleared) is noted, so that the commit keeps the ones that come meanwhile.

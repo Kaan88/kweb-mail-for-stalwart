@@ -124,6 +124,8 @@ impl Rig {
             tools_unsupported: false,
             instructions: String::new(),
             services: Vec::new(),
+            chatgpt: false,
+            chatgpt_account: String::new(),
         }
     }
 
@@ -224,6 +226,8 @@ fn core_settings() -> AiSettings {
         tools_unsupported: false,
         instructions: String::new(),
         services: Vec::new(),
+        chatgpt: false,
+        chatgpt_account: String::new(),
     }
 }
 
@@ -879,8 +883,13 @@ fn a_redirect_is_not_followed_so_the_key_goes_nowhere_else() {
 fn a_service_that_goes_quiet_is_given_up_on() {
     let rig = Rig::new();
     rig.ai.set(Script::Hang(vec!["start".into()]));
-    let ep =
-        Endpoint { base_url: rig.ai.base_url(), model: "m".into(), effort: AiEffort::Default, key: Some(KEY.into()) };
+    let ep = Endpoint {
+        base_url: rig.ai.base_url(),
+        model: "m".into(),
+        effort: AiEffort::Default,
+        key: Some(KEY.into()),
+        responses: false,
+    };
     let timeouts =
         Timeouts { connect: Duration::from_secs(5), first: Duration::from_secs(5), idle: Duration::from_millis(300) };
     let mut heard = Vec::new();
@@ -1036,7 +1045,13 @@ fn an_answer_that_never_stops_is_cut_at_a_size_limit() {
 fn the_wait_for_the_first_word_is_longer_than_the_pause_between_words() {
     let rig = Rig::new();
     rig.ai.set(Script::Hang(Vec::new()));
-    let ep = Endpoint { base_url: rig.ai.base_url(), model: "m".into(), effort: AiEffort::Default, key: None };
+    let ep = Endpoint {
+        base_url: rig.ai.base_url(),
+        model: "m".into(),
+        effort: AiEffort::Default,
+        key: None,
+        responses: false,
+    };
     let timeouts = Timeouts {
         connect: Duration::from_secs(5),
         first: Duration::from_millis(900),

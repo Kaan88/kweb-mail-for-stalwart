@@ -11,6 +11,7 @@ mod admin_more;
 mod ai_chat;
 mod attention;
 mod catchup;
+mod chatgpt;
 mod crypto;
 mod crypto_card;
 mod crypto_send;
@@ -164,6 +165,8 @@ pub struct Core {
     batches: Mutex<sparkle::Batches>,
     /// What the encryption feature keeps in memory (see `ffi/crypto.rs`).
     crypto: crate::crypto::State,
+    /// A ChatGPT sign-in that waits for the browser (see `ffi/chatgpt.rs`).
+    chatgpt: Mutex<Option<chatgpt::Waiting>>,
 }
 
 #[uniffi::export]
@@ -193,6 +196,7 @@ impl Core {
             runs: Mutex::new(None),
             batches: Mutex::default(),
             crypto: crate::crypto::State::default(),
+            chatgpt: Mutex::new(None),
         }))
     }
 
@@ -281,7 +285,10 @@ impl Core {
         // The user's private keys and kept passphrases go with the account, before it is forgotten.
         if let Ok(account_id) = self.account_id() {
             self.crypto_wipe_secrets(&account_id);
+            // A ChatGPT sign-in is ended at OpenAI too (best effort, a few seconds at most).
+            self.ai_chatgpt_end(&account_id, None);
         }
+        self.ai_chatgpt_cancel();
         // The subscription for push through Google is destroyed on the server while the grant
         // still works (best effort, bounded): a dead one is never dropped by the server itself.
         let _ = self.web_push_drop_within(Some(webpush::SIGN_OUT_BUDGET));
@@ -1730,7 +1737,11 @@ impl Core {
         // The address first: a bad one is refused before the secret store is looked at.
         assistant::settings::check_base_url(&base_url)?;
         let account_id = self.account_id()?;
-        let key = assistant::models_key(&self.store, &*self.secrets, &account_id, &settings, key)?;
+        let key = match self.ai_chatgpt_token(&account_id, settings.service_id.trim())? {
+            // A ChatGPT sign-in has no address to type: its list comes from OpenAI with its token.
+            Some(token) if key.is_none() => Some(token),
+            _ => assistant::models_key(&self.store, &*self.secrets, &account_id, &settings, key)?,
+        };
         let list = self.rt.block_on(assistant::models::list(&base_url, key.as_deref()))?;
         let service_id = settings.service_id.trim();
         assistant::remember_levels(&self.store, &*self.secrets, &account_id, service_id, &base_url, &list)?;
@@ -1767,6 +1778,7 @@ impl Core {
             .ai
             .begin("remove")
             .map_err(|_| Error::invalid("the assistant is working on something: stop it first"))?;
+        self.ai_chatgpt_end(&account_id, Some(&service_id));
         let after = assistant::remove(&self.store, &*self.secrets, &account_id, &service_id)?;
         self.ai_chat_forget_service(&service_id);
         Ok(after)
@@ -1809,7 +1821,7 @@ impl Core {
         let settings = assistant::load(&self.store, &*self.secrets, &account_id)?;
         assistant::check_allowed(&settings, &task)?;
         let prepared = self.ai_prepare(&account_id, &task)?;
-        let endpoint = assistant::endpoint(&settings, &*self.secrets)?;
+        let endpoint = self.ai_endpoint(&settings)?;
         let system = assistant::prompts::with_instructions(&prepared.system, &settings.instructions);
         let mut on_text = |piece: &str| listener.text(piece.to_string());
         self.rt.block_on(async {
@@ -1846,6 +1858,7 @@ impl Core {
             .ai
             .begin("reset")
             .map_err(|_| Error::invalid("the assistant is working on something: stop it first"))?;
+        self.ai_chatgpt_end(&account_id, None);
         let after = assistant::reset(&self.store, &*self.secrets, &account_id)?;
         self.ai_chat_forget();
         // The earlier chats go with the rest of the assistant's settings.

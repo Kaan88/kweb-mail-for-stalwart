@@ -1179,6 +1179,8 @@ mod tests {
 
     fn current() -> AiSettings {
         AiSettings {
+            chatgpt: false,
+            chatgpt_account: String::new(),
             enabled: false,
             service_id: String::new(),
             service_name: String::new(),
@@ -1364,6 +1366,7 @@ mod tests {
             has_key: active,
             consented: active,
             active,
+            chatgpt: false,
         };
         let s = AiSettings { services: vec![entry("openai", "Work", true), entry("s1", "Home", false)], ..current() };
         let text = services_text(&s);
