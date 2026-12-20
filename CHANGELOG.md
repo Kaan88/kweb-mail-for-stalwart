@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.8
+
+- Assistant: sign in with ChatGPT to use your ChatGPT plan, with no API key. The chat can now also search by sender, unread, files and dates; mark a folder read; rename, move or delete folders and delete labels; reorder or remove filter rules; take mail out of Spam, or delete it for good from Trash or Spam; list and cancel scheduled messages; manage trusted senders for pictures, sending addresses and masked addresses; switch folder notifications; and add a repeat or reminders to a new event or task. Each change waits for your tap on its card, and anything that deletes or cancels asks first.
+- Conversations: your drafts look like drafts (a pencil and "Draft") and open in Compose with a tap; a message on its way shows "Sending", and a scheduled one "Scheduled for …".
+- Fixes from the release review: a message just sent or scheduled can no longer be reopened as a draft before the next sync.
+
 ## 0.3.7
 
 - Compose: a recipient takes one line again (since 0.3.6 an empty line followed each recipient field); the field labels no longer wrap with large text, sit level with the chips, and a chip keeps its remove button at the largest text size.

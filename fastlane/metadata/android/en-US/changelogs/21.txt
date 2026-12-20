@@ -1,0 +1,3 @@
+- Assistant: sign in with ChatGPT to use your plan without an API key.
+- The chat can manage folders, labels, filters, scheduled sends, trusted senders and masked addresses, each on your tap.
+- Drafts in a conversation look like drafts and open in Compose.
