@@ -25,7 +25,7 @@ use crate::{
     compose::rules,
     model::{
         Action, Address, AiActionMode, AiApplied, AiChange, AiContactFields, AiMessageRef, AiRisk, AiToolKind,
-        AwayMessage, Calendar, EventInput, Mailbox, MessageHeader,
+        AwayMessage, Calendar, EventInput, Frequency, Mailbox, MessageHeader, RepeatRule,
     },
     Error, Result,
 };
@@ -320,6 +320,24 @@ const NO_CALENDAR: &str = "there is no such calendar; use an id from list_events
 const READ_ONLY: &str = "that calendar cannot be added to";
 const NO_WRITABLE: &str = "the user has no calendar that can be added to";
 const BAD_START: &str = "the argument 'start' must be a local date and time such as 2026-11-12T10:00:00";
+/// The most reminders of a new entry, and how long before its start one may be (four weeks).
+pub(super) const REMINDERS: usize = 3;
+const MOST_REMINDER: u64 = 40_320;
+/// The most of a repeat: every this many days, weeks, months or years; this many times.
+const MOST_INTERVAL: u64 = 99;
+const MOST_COUNT: u64 = 999;
+const WEEKDAYS: [&str; 7] = ["mo", "tu", "we", "th", "fr", "sa", "su"];
+const BAD_REPEAT: &str = "the argument 'repeat' must be an object with a frequency";
+const BAD_FREQUENCY: &str = "the repeat's 'frequency' must be daily, weekly, monthly or yearly";
+const BAD_INTERVAL: &str = "the repeat's 'interval' must be between 1 and 99";
+const BAD_WEEKDAYS: &str = "the repeat's 'weekdays' must be a list of mo, tu, we, th, fr, sa, su";
+const WEEKDAYS_WEEKLY: &str = "weekdays can only be given for a weekly repeat";
+const BAD_UNTIL: &str = "the repeat's 'until' must be a local date such as 2026-12-31, on or after the start";
+const BAD_COUNT: &str = "the repeat's 'count' must be between 1 and 999";
+const UNTIL_OR_COUNT: &str = "a repeat ends on a date or after a number of times, not both";
+const BAD_REMINDERS: &str =
+    "the argument 'reminders' must be a list of at most 3 numbers of minutes before the start, each at most 40320";
+const UNDATED: &str = "a task without a due date cannot repeat or have reminders";
 const NOT_A_CHANGE: &str = "that tool suggests no change";
 const GONE: &str = "one of these messages is no longer there";
 
@@ -540,6 +558,8 @@ fn new_event(look: &Look<'_>, env: &Env<'_>, args: &Value) -> Result<AiChange> {
         (false, true) => minutes.map_or(1, |m| m.div_ceil(1_440)) * 86_400,
         (false, false) => minutes.unwrap_or(60) * 60,
     };
+    let repeat = repeat_arg(args, start.date())?;
+    let alert_minutes = reminders_arg(args)?;
     let calendars = look.calendars()?;
     let calendar = calendar_for(&calendars, optional_id(args, "calendar_id")?.as_deref())?;
     Ok(AiChange::AddEvent {
@@ -553,15 +573,15 @@ fn new_event(look: &Look<'_>, env: &Env<'_>, args: &Value) -> Result<AiChange> {
             duration_secs,
             all_day,
             is_task,
-            repeat: None,
-            alert_minutes: Vec::new(),
+            repeat,
+            alert_minutes,
         },
         calendar_name: calendar.name.clone(),
     })
 }
 
-/// A new task: a title, a due date or time if there is one, no repeat, nobody invited, in a
-/// calendar the user may write to. The same change as an event with `is_task`, so it is applied,
+/// A new task: a title, a due date or time if there is one (and with one, perhaps a repeat and
+/// reminders), nobody invited, in a calendar the user may write to. The same change as an event with `is_task`, so it is applied,
 /// taken back and (in a chat the user switched to automatic) done by the same path.
 fn new_task(look: &Look<'_>, env: &Env<'_>, args: &Value) -> Result<AiChange> {
     zone_of(env.zone)?;
@@ -586,6 +606,11 @@ fn new_task(look: &Look<'_>, env: &Env<'_>, args: &Value) -> Result<AiChange> {
             }
         },
     };
+    let (repeat, alert_minutes) = match parse_start(&start) {
+        Some((due, _)) => (repeat_arg(args, due.date())?, reminders_arg(args)?),
+        None if has_arg(args, "repeat") || has_arg(args, "reminders") => return refuse(UNDATED),
+        None => (None, Vec::new()),
+    };
     let calendars = look.calendars()?;
     let calendar = calendar_for(&calendars, optional_id(args, "calendar_id")?.as_deref())?;
     Ok(AiChange::AddEvent {
@@ -599,11 +624,145 @@ fn new_task(look: &Look<'_>, env: &Env<'_>, args: &Value) -> Result<AiChange> {
             duration_secs: 0,
             all_day,
             is_task: true,
-            repeat: None,
-            alert_minutes: Vec::new(),
+            repeat,
+            alert_minutes,
         },
         calendar_name: calendar.name.clone(),
     })
+}
+
+/// An argument that is given (not left out, not null).
+fn has_arg(args: &Value, key: &str) -> bool {
+    !matches!(args.get(key), None | Some(Value::Null))
+}
+
+/// The repeat of a new entry whose first day is `first`: None when it is left out.
+fn repeat_arg(args: &Value, first: NaiveDate) -> Result<Option<RepeatRule>> {
+    let repeat = match args.get("repeat") {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::Object(repeat)) => Value::Object(repeat.clone()),
+        Some(_) => return refuse(BAD_REPEAT),
+    };
+    let frequency = match text_arg(&repeat, "frequency").map_err(|_| Error::invalid(BAD_FREQUENCY))? {
+        None => return refuse(BAD_REPEAT),
+        Some(text) => match text.trim().to_ascii_lowercase().as_str() {
+            "daily" => Frequency::Daily,
+            "weekly" => Frequency::Weekly,
+            "monthly" => Frequency::Monthly,
+            "yearly" => Frequency::Yearly,
+            _ => return refuse(BAD_FREQUENCY),
+        },
+    };
+    let interval = int_arg(&repeat, "interval").map_err(|_| Error::invalid(BAD_INTERVAL))?.unwrap_or(1);
+    if !(1..=MOST_INTERVAL).contains(&interval) {
+        return refuse(BAD_INTERVAL);
+    }
+    let by_day = match repeat.get("weekdays") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(days)) => {
+            let mut named = Vec::new();
+            for day in days {
+                let day = day.as_str().map(|d| d.trim().to_ascii_lowercase()).unwrap_or_default();
+                let Some(at) = WEEKDAYS.iter().position(|w| *w == day) else { return refuse(BAD_WEEKDAYS) };
+                named.push(at);
+            }
+            named.sort_unstable();
+            named.dedup();
+            named.into_iter().map(|at| WEEKDAYS[at].to_string()).collect()
+        }
+        Some(_) => return refuse(BAD_WEEKDAYS),
+    };
+    let until = match text_arg(&repeat, "until").map_err(|_| Error::invalid(BAD_UNTIL))? {
+        None => None,
+        Some(text) if text.trim().is_empty() => None,
+        Some(text) => match parse_start(text.trim()) {
+            Some((at, true)) => Some(at.date().format("%Y-%m-%d").to_string()),
+            _ => return refuse(BAD_UNTIL),
+        },
+    };
+    let count = int_arg(&repeat, "count").map_err(|_| Error::invalid(BAD_COUNT))?;
+    if count.is_some_and(|c| !(1..=MOST_COUNT).contains(&c)) {
+        return refuse(BAD_COUNT);
+    }
+    let rule = RepeatRule { frequency, interval: interval as u32, by_day, until, count: count.map(|c| c as u32) };
+    repeat_fits(&rule, first)?;
+    Ok(Some(rule))
+}
+
+/// Whether a repeat is one a card can show and the calendar takes, for an entry whose first day
+/// is `first`. Checked when it is suggested and again at the tap.
+fn repeat_fits(rule: &RepeatRule, first: NaiveDate) -> Result<()> {
+    if !(1..=MOST_INTERVAL).contains(&u64::from(rule.interval)) {
+        return refuse(BAD_INTERVAL);
+    }
+    if rule.by_day.iter().any(|d| !WEEKDAYS.contains(&d.as_str())) {
+        return refuse(BAD_WEEKDAYS);
+    }
+    if !rule.by_day.is_empty() && rule.frequency != Frequency::Weekly {
+        return refuse(WEEKDAYS_WEEKLY);
+    }
+    if let Some(until) = &rule.until {
+        match parse_start(until) {
+            Some((at, true)) if at.date() >= first => {}
+            _ => return refuse(BAD_UNTIL),
+        }
+    }
+    if rule.count.is_some_and(|c| !(1..=MOST_COUNT).contains(&u64::from(c))) {
+        return refuse(BAD_COUNT);
+    }
+    if rule.until.is_some() && rule.count.is_some() {
+        return refuse(UNTIL_OR_COUNT);
+    }
+    Ok(())
+}
+
+/// The reminders of a new entry, minutes before its start, soonest last, each once.
+fn reminders_arg(args: &Value) -> Result<Vec<u32>> {
+    let list = match args.get("reminders") {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Array(list)) if list.len() <= 4 * REMINDERS => list,
+        Some(_) => return refuse(BAD_REMINDERS),
+    };
+    let mut minutes = Vec::new();
+    for item in list {
+        let one = json_minutes(item).ok_or_else(|| Error::invalid(BAD_REMINDERS))?;
+        if !minutes.contains(&one) {
+            minutes.push(one);
+        }
+    }
+    minutes.sort_unstable_by(|a, b| b.cmp(a));
+    reminders_fit(&minutes)?;
+    Ok(minutes)
+}
+
+fn json_minutes(item: &Value) -> Option<u32> {
+    let n = int_arg(&serde_json::json!({ "m": item }), "m").ok()??;
+    (n <= MOST_REMINDER).then_some(n as u32)
+}
+
+/// At most three reminders, each once, none further ahead than four weeks.
+fn reminders_fit(minutes: &[u32]) -> Result<()> {
+    let distinct: HashSet<&u32> = minutes.iter().collect();
+    if minutes.len() > REMINDERS
+        || distinct.len() != minutes.len()
+        || minutes.iter().any(|m| u64::from(*m) > MOST_REMINDER)
+    {
+        return refuse(BAD_REMINDERS);
+    }
+    Ok(())
+}
+
+/// What the card of a new entry promised beyond its time and calendar: a repeat and reminders
+/// as a suggestion can make them, and neither on a task without a due date.
+fn extras_fit(input: &EventInput) -> Result<()> {
+    if input.repeat.is_none() && input.alert_minutes.is_empty() {
+        return Ok(());
+    }
+    let Some((start, _)) = parse_start(&input.start) else { return refuse(UNDATED) };
+    if let Some(rule) = &input.repeat {
+        repeat_fits(rule, start.date())?;
+    }
+    reminders_fit(&input.alert_minutes)
 }
 
 fn messages_of(change: &AiChange) -> &[AiMessageRef] {
@@ -651,8 +810,9 @@ pub fn risk(change: &AiChange) -> AiRisk {
 ///
 /// A new calendar entry is named too (owner), a new task included (`add_task` makes the same
 /// `AddEvent` with `is_task`): it is made in the user's own calendar, has no
-/// participants (so saving mails no invitation: `EventInput` has no way to name any), does not
-/// repeat, and its Undo deletes it again. Anything in a shared calendar is not a change of the
+/// participants (so saving mails no invitation: `EventInput` has no way to name any), and its
+/// Undo deletes it again. One that repeats is not named: it always waits for the user's tap
+/// (M14), since it fills the calendar far ahead. Reminders alone do not change that. Anything in a shared calendar is not a change of the
 /// chat at all. Marking a task, a new due time and deleting a task (`tasks`) are changes of the
 /// chat that always ask (owner, 2026-12-06: task titles can come from invitations); a new kind
 /// asks until it is named here.
@@ -662,15 +822,15 @@ pub fn risk(change: &AiChange) -> AiRisk {
 /// Neither is a draft nor any change of a contact (`drafts`, `people`; owner, 2026-12-06).
 pub fn automatic(change: &AiChange, risk: AiRisk) -> bool {
     risk == AiRisk::Change
-        && matches!(
-            change,
+        && match change {
             AiChange::MarkRead { .. }
-                | AiChange::Star { .. }
-                | AiChange::Tag { .. }
-                | AiChange::Archive { .. }
-                | AiChange::Move { .. }
-                | AiChange::AddEvent { .. }
-        )
+            | AiChange::Star { .. }
+            | AiChange::Tag { .. }
+            | AiChange::Archive { .. }
+            | AiChange::Move { .. } => true,
+            AiChange::AddEvent { input, .. } => input.repeat.is_none(),
+            _ => false,
+        }
 }
 
 /// The one mail action a change means for one message; None for a tag and a calendar entry.
@@ -783,10 +943,9 @@ pub fn apply(reader: &dyn Reader, writer: &dyn Writer, change: &AiChange) -> App
 
 fn plan(look: &Look<'_>, change: &AiChange) -> Result<Plan> {
     if let AiChange::AddEvent { input, .. } = change {
-        // The card promised an entry that does not repeat, in a calendar that is still there.
-        if input.repeat.is_some() {
-            return refuse(NOT_A_CHANGE);
-        }
+        // The card promised a repeat and reminders a suggestion can make, in a calendar that is
+        // still there.
+        extras_fit(input)?;
         calendar_for(&look.calendars()?, Some(&input.calendar_id))?;
         return Ok(Plan::Event(input.clone()));
     }
@@ -1514,18 +1673,119 @@ mod tests {
         assert_eq!(record, Some(Undo::Event { id: "ev-new".into() }));
         undo(&fake, &record.unwrap()).unwrap();
         assert_eq!(submitted(&fake)[1], Call::DeleteEvent("ev-new".into()));
-        // A record that repeats is not what a card can show: it is not saved.
-        let mut odd = input.clone();
-        odd.repeat = Some(crate::model::RepeatRule {
-            frequency: crate::model::Frequency::Daily,
-            interval: 1,
-            by_day: vec![],
-            until: None,
-            count: None,
-        });
-        let applied = apply(&fake, &fake, &AiChange::AddEvent { input: odd, calendar_name: "Home".into() });
-        assert!(applied.result.is_err() && applied.undo.is_none());
+        // A record whose repeat or reminders a suggestion cannot make is not saved.
+        let rule = RepeatRule { frequency: Frequency::Monthly, interval: 1, by_day: vec![], until: None, count: None };
+        let odd_rules = [
+            RepeatRule { by_day: vec!["mo".into()], ..rule.clone() },
+            RepeatRule { interval: 0, ..rule.clone() },
+            RepeatRule { until: Some("2026-11-19".into()), ..rule.clone() },
+            RepeatRule { until: Some("2026-12-31".into()), count: Some(3), ..rule.clone() },
+            RepeatRule { count: Some(0), ..rule.clone() },
+        ];
+        for odd_rule in odd_rules {
+            let odd = EventInput { repeat: Some(odd_rule.clone()), ..input.clone() };
+            let applied = apply(&fake, &fake, &AiChange::AddEvent { input: odd, calendar_name: "Home".into() });
+            assert!(applied.result.is_err() && applied.undo.is_none(), "{odd_rule:?}");
+        }
+        for odd_alerts in [vec![5, 10, 15, 20], vec![5, 5], vec![40_321]] {
+            let odd = EventInput { alert_minutes: odd_alerts.clone(), ..input.clone() };
+            let applied = apply(&fake, &fake, &AiChange::AddEvent { input: odd, calendar_name: "Home".into() });
+            assert!(applied.result.is_err() && applied.undo.is_none(), "{odd_alerts:?}");
+        }
+        let undated = EventInput {
+            start: String::new(),
+            is_task: true,
+            duration_secs: 0,
+            alert_minutes: vec![5],
+            ..input.clone()
+        };
+        assert!(apply(&fake, &fake, &AiChange::AddEvent { input: undated, calendar_name: "Home".into() })
+            .result
+            .is_err());
         assert_eq!(submitted(&fake).len(), 2);
+        // One the card could show is saved as it is.
+        let fine = EventInput { repeat: Some(rule), alert_minutes: vec![60, 0], ..input.clone() };
+        let applied = apply(&fake, &fake, &AiChange::AddEvent { input: fine.clone(), calendar_name: "Home".into() });
+        assert!(applied.result.is_ok());
+        assert_eq!(submitted(&fake)[2], Call::SaveEvent(fine));
+    }
+
+    #[test]
+    fn a_new_entry_repeats_and_reminds_as_asked() {
+        let fake = Fake::new();
+        let lunch = |extra: Value| {
+            let mut args = json!({ "title": "Lunch", "start": "2026-11-20T12:00:00" });
+            for (key, value) in extra.as_object().unwrap() {
+                args[key] = value.clone();
+            }
+            args
+        };
+        let (input, _) = event(
+            &fake,
+            lunch(json!({
+                "repeat": { "frequency": "Weekly", "interval": 2, "weekdays": ["fr", "MO", "fr"], "until": "2027-03-01" },
+                "reminders": [15, 60, 15, 0],
+            })),
+        );
+        assert_eq!(
+            input.repeat,
+            Some(RepeatRule {
+                frequency: Frequency::Weekly,
+                interval: 2,
+                by_day: vec!["mo".into(), "fr".into()],
+                until: Some("2027-03-01".into()),
+                count: None,
+            })
+        );
+        assert_eq!(input.alert_minutes, vec![60, 15, 0]);
+        let (input, _) = event(&fake, lunch(json!({ "repeat": { "frequency": "yearly", "count": 5 } })));
+        assert_eq!(
+            input.repeat,
+            Some(RepeatRule { frequency: Frequency::Yearly, interval: 1, by_day: vec![], until: None, count: Some(5) })
+        );
+        assert!(input.alert_minutes.is_empty());
+        // Left out or null: none.
+        let (input, _) = event(&fake, lunch(json!({ "repeat": null, "reminders": null })));
+        assert_eq!((input.repeat, input.alert_minutes), (None, vec![]));
+
+        let bad = |extra: Value| refused(&fake, AiToolKind::AddEvent, lunch(extra));
+        assert_eq!(bad(json!({ "repeat": "weekly" })), BAD_REPEAT);
+        assert_eq!(bad(json!({ "repeat": {} })), BAD_REPEAT);
+        assert_eq!(bad(json!({ "repeat": { "frequency": "hourly" } })), BAD_FREQUENCY);
+        assert_eq!(bad(json!({ "repeat": { "frequency": "daily", "interval": 0 } })), BAD_INTERVAL);
+        assert_eq!(bad(json!({ "repeat": { "frequency": "daily", "interval": 100 } })), BAD_INTERVAL);
+        assert_eq!(bad(json!({ "repeat": { "frequency": "weekly", "weekdays": ["monday"] } })), BAD_WEEKDAYS);
+        assert_eq!(bad(json!({ "repeat": { "frequency": "weekly", "weekdays": "mo" } })), BAD_WEEKDAYS);
+        assert_eq!(bad(json!({ "repeat": { "frequency": "daily", "weekdays": ["mo"] } })), WEEKDAYS_WEEKLY);
+        assert_eq!(bad(json!({ "repeat": { "frequency": "daily", "until": "2026-11-19" } })), BAD_UNTIL);
+        assert_eq!(bad(json!({ "repeat": { "frequency": "daily", "until": "2026-12-01T10:00:00" } })), BAD_UNTIL);
+        assert_eq!(bad(json!({ "repeat": { "frequency": "daily", "count": 0 } })), BAD_COUNT);
+        assert_eq!(bad(json!({ "repeat": { "frequency": "daily", "count": 1_000 } })), BAD_COUNT);
+        assert_eq!(
+            bad(json!({ "repeat": { "frequency": "daily", "count": 3, "until": "2026-12-01" } })),
+            UNTIL_OR_COUNT
+        );
+        assert_eq!(bad(json!({ "reminders": [5, 10, 15, 20] })), BAD_REMINDERS);
+        assert_eq!(bad(json!({ "reminders": [40_321] })), BAD_REMINDERS);
+        assert_eq!(bad(json!({ "reminders": [-5] })), BAD_REMINDERS);
+        assert_eq!(bad(json!({ "reminders": 15 })), BAD_REMINDERS);
+
+        // A task: only with a due date.
+        let task = |args: Value| match suggest(&fake, AiToolKind::AddTask, args) {
+            AiChange::AddEvent { input, .. } => input,
+            other => panic!("{other:?}"),
+        };
+        let input = task(
+            json!({ "title": "Rent", "due": "2026-12-01", "repeat": { "frequency": "monthly" }, "reminders": [1_440] }),
+        );
+        assert_eq!(input.repeat.map(|r| r.frequency), Some(Frequency::Monthly));
+        assert_eq!(input.alert_minutes, vec![1_440]);
+        assert_eq!(refused(&fake, AiToolKind::AddTask, json!({ "title": "Rent", "reminders": [5] })), UNDATED);
+        assert_eq!(
+            refused(&fake, AiToolKind::AddTask, json!({ "title": "Rent", "repeat": { "frequency": "daily" } })),
+            UNDATED
+        );
+        assert_eq!(task(json!({ "title": "Rent", "repeat": null })).repeat, None);
     }
 
     /// Every kind a change can be, and whether it is applied without a tap. A new kind has no
@@ -1571,6 +1831,15 @@ mod tests {
                 true,
             ),
         ];
+        // A new entry that repeats always waits for the tap; reminders alone do not.
+        let AiChange::AddEvent { input, calendar_name } = kinds.last().unwrap().0.clone() else { unreachable!() };
+        let rule = RepeatRule { frequency: Frequency::Daily, interval: 1, by_day: vec![], until: None, count: Some(3) };
+        let repeating = EventInput { repeat: Some(rule), ..input.clone() };
+        let reminded = EventInput { alert_minutes: vec![15], ..input };
+        let kinds = kinds.into_iter().chain([
+            (AiChange::AddEvent { input: repeating, calendar_name: calendar_name.clone() }, false),
+            (AiChange::AddEvent { input: reminded, calendar_name }, true),
+        ]);
         for (change, allowed) in kinds {
             assert_eq!(automatic(&change, AiRisk::Change), allowed, "{change:?}");
             // A change that needs the user's eye (more than ten messages) asks, whatever it is.

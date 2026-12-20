@@ -321,12 +321,15 @@ fn description(kind: AiToolKind) -> &'static str {
              The user sees a card and decides; nothing is changed until the user approves it."
         }
         AiToolKind::AddTask => {
-            "Suggests a new task (a to-do) with a title and, if there is one, a due date or time. It does not \
-             repeat. The user sees a card and decides; nothing is added until the user approves it."
+            "Suggests a new task (a to-do) with a title and, if there is one, a due date or time. With a due \
+             date it may repeat and have up to 3 reminders. The user sees a card and decides; nothing is added \
+             until the user approves it."
         }
         AiToolKind::AddEvent => {
-            "Suggests a new calendar entry or task. Nobody is invited and it does not repeat. The user sees a \
-             card and decides; nothing is added until the user approves it."
+            "Suggests a new calendar entry or task. Nobody is invited. It may repeat (daily, weekly on chosen \
+             days, monthly or yearly; every n; until a date or a number of times) and have up to 3 reminders. \
+             The user sees a card and decides; nothing is added until the user approves it, and one that \
+             repeats always waits for the user's tap."
         }
         AiToolKind::ListFilters => {
             "Lists the user's mail filter rules (applied to new mail on the server) with their ids, names, \
@@ -633,6 +636,8 @@ fn schema(kind: AiToolKind) -> Value {
                 "due": text("When it is due: a local date such as 2026-11-12 or a date and time such as 2026-11-12T10:00:00. Leave out for a task without a date."),
                 "description": text("Notes."),
                 "calendar_id": text("The id of a calendar, from list_events. The user's default if left out."),
+                "repeat": repeat_schema(),
+                "reminders": reminders_schema(),
             }),
             &["title"],
         ),
@@ -678,6 +683,8 @@ fn schema(kind: AiToolKind) -> Value {
                 "description": text("Notes."),
                 "calendar_id": text("The id of a calendar, from list_events. The user's default if left out."),
                 "is_task": flag("A task (a to-do with a due time) and not an event."),
+                "repeat": repeat_schema(),
+                "reminders": reminders_schema(),
             }),
             &["title", "start"],
         ),
@@ -689,6 +696,36 @@ fn schema(kind: AiToolKind) -> Value {
         schema["required"] = json!(required);
     }
     schema
+}
+
+/// How a new entry repeats (add_event, add_task).
+fn repeat_schema() -> Value {
+    json!({
+        "type": "object",
+        "description": "How it repeats. Leave out for one that does not repeat.",
+        "properties": {
+            "frequency": { "type": "string", "enum": ["daily", "weekly", "monthly", "yearly"] },
+            "interval": { "type": "integer", "minimum": 1, "maximum": 99, "description": "Every n days, weeks, months or years; 1 if left out." },
+            "weekdays": {
+                "type": "array",
+                "items": { "type": "string", "enum": ["mo", "tu", "we", "th", "fr", "sa", "su"] },
+                "description": "Only for weekly: the days of the week. The day of the start if left out.",
+            },
+            "until": { "type": "string", "description": "The last day it happens, a local date such as 2026-12-31. Not with count." },
+            "count": { "type": "integer", "minimum": 1, "maximum": 999, "description": "How many times it happens. Not with until." },
+        },
+        "required": ["frequency"],
+    })
+}
+
+/// The reminders of a new entry (add_event, add_task).
+fn reminders_schema() -> Value {
+    json!({
+        "type": "array",
+        "items": { "type": "integer", "minimum": 0, "maximum": 40320 },
+        "maxItems": changes::REMINDERS,
+        "description": "Reminders, each as minutes before the start (a task: before it is due); 0 is at the start. None if left out.",
+    })
 }
 
 /// The arguments of add_filter and change_filter.

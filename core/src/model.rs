@@ -1016,7 +1016,9 @@ pub enum AiChange {
         label_name: String,
         on: bool,
     },
-    /// A new event or task; `input.repeat` is always None and nobody is invited.
+    /// A new event or task; nobody is invited. `input.repeat` is a rule the chat can make (every n
+    /// days, weeks on chosen days, months or years; until a date or a count) and `input.alert_minutes`
+    /// at most three reminders. One that repeats is never automatic: it waits for the user's tap.
     AddEvent {
         input: EventInput,
         calendar_name: String,

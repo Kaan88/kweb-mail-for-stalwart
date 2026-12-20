@@ -1,8 +1,12 @@
 package ovh.kweb.mail.ui.assistant.chat
 
 import android.content.res.Resources
+import java.util.Locale
 import ovh.kweb.mail.R
+import ovh.kweb.mail.ui.calendar.EventWording
+import ovh.kweb.mail.ui.calendar.ResourceWords
 import uniffi.kweb_core.DeleteRole
+import uniffi.kweb_core.RepeatRule
 import ovh.kweb.mail.ui.assistant.chat.ChatRules.ChangeKind
 import ovh.kweb.mail.ui.assistant.chat.ChatRules.StepKind
 import ovh.kweb.mail.ui.filters.FilterLabels
@@ -36,6 +40,9 @@ interface ChatWords {
 
     /** What the "Repeats" line says (also "Stop" of a rule: yes). */
     fun repeats(): String
+
+    /** How a new entry repeats, as the calendar says it: "Every 2 weeks on Mon, Fri, until 1 Mar 2027". */
+    fun repeatRule(rule: RepeatRule, locale: Locale): String
 
     /** The filter editor's words for fields, comparators and actions. */
     fun filterWords(): FilterWords
@@ -232,6 +239,8 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
     override fun reminder(minutes: Int): String = resources.getQuantityString(R.plurals.chat_event_reminder, minutes, minutes)
 
     override fun repeats(): String = resources.getString(R.string.chat_event_repeats_value)
+
+    override fun repeatRule(rule: RepeatRule, locale: Locale): String = EventWording.repeat(rule, locale, ResourceWords(resources))
 
     override fun filterWords(): FilterWords = FilterLabels.words(resources)
 

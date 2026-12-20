@@ -822,8 +822,8 @@ object ChatRules {
     data class EventLine(val field: EventField, val value: String)
 
     /**
-     * Every field of the entry a card would add, in the order it is read; a field that is empty has no line. The core
-     * adds neither reminders nor a repeat rule, but if the record carries one it is shown: the card is the record.
+     * Every field of the entry a card would add, in the order it is read; a field that is empty has no line. Its
+     * reminders and how it repeats ("Every 2 weeks on Mon, Fri, until …") are shown whole: the card is the record.
      */
     fun eventLines(input: EventInput, calendarName: String, locale: Locale, phoneZone: String, words: ChatWords): List<EventLine> = buildList {
         add(EventLine(EventField.TITLE, input.title))
@@ -832,7 +832,7 @@ object ChatRules {
         if (input.location.isNotBlank()) add(EventLine(EventField.PLACE, input.location))
         if (input.description.isNotBlank()) add(EventLine(EventField.DESCRIPTION, input.description))
         if (input.alertMinutes.isNotEmpty()) add(EventLine(EventField.REMINDERS, input.alertMinutes.joinToString { words.reminder(it.toInt()) }))
-        if (input.repeat != null) add(EventLine(EventField.REPEATS, words.repeats()))
+        input.repeat?.let { add(EventLine(EventField.REPEATS, words.repeatRule(it, locale))) }
     }
 
     /**

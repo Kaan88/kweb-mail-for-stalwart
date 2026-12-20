@@ -91,6 +91,9 @@ class ChatRulesTest {
 
         override fun repeats() = "Yes"
 
+        override fun repeatRule(rule: uniffi.kweb_core.RepeatRule, locale: Locale) =
+            "every ${rule.interval} ${rule.frequency}" + rule.byDay.joinToString("") { " $it" } + (rule.until?.let { " until $it" } ?: "") + (rule.count?.let { " $it times" } ?: "")
+
         override fun filterWords() = FilterWords(
             field = { f, header -> if (header.isNotBlank()) "$f($header)" else f },
             comparator = { it },
@@ -718,6 +721,11 @@ class ChatRulesTest {
         // The card is the record: reminders, if the record has any, are shown.
         val alerts = ChatRules.eventLines(event().copy(alertMinutes = listOf(15u, 60u)), "Private", locale, "Europe/Berlin", Words)
         assertEquals(ChatRules.EventLine(EventField.REMINDERS, "15 minutes before, 60 minutes before"), alerts.last())
+        // How it repeats is said whole, after the reminders.
+        val rule = uniffi.kweb_core.RepeatRule(uniffi.kweb_core.Frequency.WEEKLY, 2u, listOf("mo", "fr"), "2027-03-01", null)
+        val repeating = ChatRules.eventLines(event().copy(alertMinutes = listOf(15u), repeat = rule), "Private", locale, "Europe/Berlin", Words)
+        assertEquals(listOf(EventField.REMINDERS, EventField.REPEATS), repeating.takeLast(2).map { it.field })
+        assertEquals("every 2 WEEKLY mo fr until 2027-03-01", repeating.last().value)
     }
 
     // ---- steps ----
