@@ -1157,9 +1157,11 @@ Plan (ticked as built):
 - [x] `DraftKind::Existing` refuses a copy whose draft here is thrown away or being sent (before, a sending row opened in compose and could not be saved). `open_draft` itself is unchanged, so cancelling a scheduled message still opens what it gets back.
 - [x] `ScheduledSend.message_id`: the held copy's id, so a conversation can say "Scheduled for …".
 - [x] Core tests for the marks and the refusals (`a_conversation_tells_drafts_and_sends_apart_and_opens_only_a_draft`; the scheduled test checks `message_id`).
-- [ ] Thread: marks read with the messages; a thrown-away draft's copy is not shown; a draft is never opened as a card, and is not the newest message that opens by itself.
-- [ ] Draft card: a pencil instead of the sender's picture, "Draft" in the error colour, who it is to and its text; a tap opens it in compose (`DraftKind::Existing`, the same draft, no copy). Sending: "Sending" on the card. Scheduled (asked from the server once per visit, only when the thread has the user's own mail in Sent from the last seven days): "Scheduled for …"; a tap on that line opens Scheduled.
-- [ ] Unit tests of the rules; emulator check with screenshots; independent review; PR, CI.
+- [x] Thread: marks read with the messages; a thrown-away draft's copy is not shown; a draft is never opened as a card, and is not the newest message that opens by itself.
+- [x] Draft card: a pencil instead of the sender's picture, "Draft" in the error colour, who it is to and its text; a tap opens it in compose (`DraftKind::Existing`, the same draft, no copy). Sending: "Sending" on the card. Scheduled (asked from the server once per visit, only when the thread has the user's own mail in Sent from the last seven days): "Scheduled for …"; a tap on that line opens Scheduled.
+- [x] Unit tests of the rules (`OutgoingRulesTest`); draft PR #35 for CI.
+- [ ] Independent review and its fixes; CI green.
+- [ ] Emulator check with screenshots (needs the owner's PC: this environment has no Android SDK or emulator).
 
 ## Owner's open list
 
