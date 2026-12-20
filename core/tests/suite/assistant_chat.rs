@@ -155,7 +155,16 @@ fn the_model_searches_reads_and_answers_and_what_it_read_is_framed_and_escaped()
     assert!(offered.iter().any(|t| t == "search_mail") && offered.iter().any(|t| t == "archive"));
     // Deleting, reporting and blocking are only the tap-only cards named here (owner, 2026-12-06); nothing
     // sends, and contacts are reached only through their own tools (stage 5).
-    let tap_only = ["delete_task", "delete_event", "report_spam", "move_to_trash", "block_sender", "delete_contact"];
+    let tap_only = [
+        "delete_task",
+        "delete_event",
+        "report_spam",
+        "move_to_trash",
+        "block_sender",
+        "delete_contact",
+        "delete_folder",
+        "delete_label",
+    ];
     let contact_tools = ["find_contacts", "add_contact", "change_contact", "delete_contact"];
     assert!(!offered.iter().any(|t| ((t.contains("send") || t.contains("delete")) && !tap_only.contains(&t.as_str()))
         || (t.contains("contact") && !contact_tools.contains(&t.as_str()))));
