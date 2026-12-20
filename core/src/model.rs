@@ -1674,6 +1674,30 @@ pub struct ScheduledSend {
     pub to: Vec<String>,
     /// When the server sends it, Unix seconds.
     pub send_at: i64,
+    /// The message on the server (in Sent, held back): what a conversation shows it as.
+    #[uniffi(default = "")]
+    pub message_id: String,
+}
+
+/// What a message of a conversation is on its way out, as the cache knows it (see
+/// `Core::outgoing_marks`). A message the server holds for a later time is not known here: the
+/// server's list of scheduled messages says that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum OutgoingKind {
+    /// A draft: opened with `DraftKind::Existing`, it is the same draft, written on.
+    Draft,
+    /// A draft the user threw away; its server copy goes with the next pass. Not to be opened.
+    Discarded,
+    /// Sent from this phone and not settled: in its undo window, or being handed over or
+    /// scheduled. Not to be opened: the user takes it back first.
+    Sending,
+}
+
+/// One message of [`OutgoingKind`].
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct OutgoingMark {
+    pub message_id: String,
+    pub kind: OutgoingKind,
 }
 
 /// How far a share goes.

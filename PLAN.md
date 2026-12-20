@@ -1147,6 +1147,20 @@ The "process death" item of the two outside audits. Decided without asking:
 - A kept event or contact form is at most 50,000 characters (was 200,000).
 - Not tested (no Robolectric, and `SendingViewModel` needs a core): the `ScreenStores` round trip, `AppViewModel.restored` (its account check is `RouteCodec.decodeStack`, which is tested), and the sending bar's Undo. They need a device or a refactor.
 
+### Drafts in a conversation (2026-12-20, branch `claude/project-thread-6tz3jy`)
+
+Owner, 2026-12-20: "draft replies look exactly like normal replies and there no way to edit them from a conversation."
+
+Plan (ticked as built):
+
+- [x] Core `outgoing_marks(message_ids)`, cache only: Draft (a draft here's server copy, or a message in Drafts with no draft here), Discarded (a thrown-away draft whose copy is still to go), Sending (a row here in any other state: undo window, handing over, scheduling). `Store::draft_row_by_copy`.
+- [x] `DraftKind::Existing` refuses a copy whose draft here is thrown away or being sent (before, a sending row opened in compose and could not be saved). `open_draft` itself is unchanged, so cancelling a scheduled message still opens what it gets back.
+- [x] `ScheduledSend.message_id`: the held copy's id, so a conversation can say "Scheduled for …".
+- [ ] Core tests for the marks and the refusals.
+- [ ] Thread: marks read with the messages; a thrown-away draft's copy is not shown; a draft is never opened as a card, and is not the newest message that opens by itself.
+- [ ] Draft card: a pencil instead of the sender's picture, "Draft" in the error colour, who it is to and its text; a tap opens it in compose (`DraftKind::Existing`, the same draft, no copy). Sending: "Sending" on the card. Scheduled (asked from the server once per visit, only when the thread has the user's own mail in Sent from the last seven days): "Scheduled for …"; a tap on that line opens Scheduled.
+- [ ] Unit tests of the rules; emulator check with screenshots; independent review; PR, CI.
+
 ## Owner's open list
 
 Moved here from CLAUDE.md on 2026-12-20. Take an item out when it is done (and say in its section above how).
