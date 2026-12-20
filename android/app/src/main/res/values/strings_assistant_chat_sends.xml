@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The chat with the assistant: scheduled messages and the senders trusted with pictures (M14). -->
+<resources>
+    <string name="chat_step_scheduled">Looking at the scheduled messages</string>
+    <string name="chat_step_pictures">Looking at the trusted senders</string>
+
+    <string name="chat_cancel_scheduled_q">Take this scheduled message back?</string>
+    <string name="chat_scheduled_cancelled">Taken back to Drafts</string>
+    <string name="chat_cancel_scheduled_warning">It is not sent: it goes back to Drafts, where you send or schedule it again. Done only when you tap Approve.</string>
+
+    <string name="chat_trust_q">Show pictures from %1$s?</string>
+    <string name="chat_trusted">Pictures from %1$s load by themselves</string>
+    <string name="chat_trust_action">Remote pictures in their mail load without a tap, in this account only</string>
+    <string name="chat_trust_warning">When pictures load, %1$s can see that you opened the mail. Done only when you tap Approve.</string>
+
+    <string name="chat_untrust_q">Ask before showing pictures from %1$s?</string>
+    <string name="chat_untrusted">Pictures from %1$s wait for a tap again</string>
+    <string name="chat_untrust_action">Remote pictures in their mail wait for a tap again</string>
+</resources>

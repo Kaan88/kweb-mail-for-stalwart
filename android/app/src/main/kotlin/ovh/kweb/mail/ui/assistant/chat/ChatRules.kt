@@ -486,7 +486,7 @@ object ChatRules {
         ADD_FILTER, CHANGE_FILTER, FILTER_ON, FILTER_OFF, SET_AWAY, END_AWAY, NEW_LABEL, NEW_FOLDER,
         TASK_DONE, TASK_UNDONE, TASK_DUE, DELETE_TASK, CHANGE_EVENT, DELETE_EVENT,
         ANSWER_INVITATION, REPORT_SPAM, BLOCK_SENDER, UNSUBSCRIBE, MOVE_TO_TRASH,
-        SAVE_DRAFT, ADD_CONTACT, CHANGE_CONTACT, DELETE_CONTACT,
+        SAVE_DRAFT, ADD_CONTACT, CHANGE_CONTACT, DELETE_CONTACT, CANCEL_SCHEDULED, TRUST_SENDER, UNTRUST_SENDER,
     }
 
     fun kind(change: AiChange): ChangeKind = when (change) {
@@ -517,6 +517,9 @@ object ChatRules {
         is AiChange.AddContact -> ChangeKind.ADD_CONTACT
         is AiChange.ChangeContact -> ChangeKind.CHANGE_CONTACT
         is AiChange.DeleteContact -> ChangeKind.DELETE_CONTACT
+        is AiChange.CancelScheduled -> ChangeKind.CANCEL_SCHEDULED
+        is AiChange.TrustSender -> ChangeKind.TRUST_SENDER
+        is AiChange.UntrustSender -> ChangeKind.UNTRUST_SENDER
     }
 
     /** A change of the filters, the away message, or a new label or folder: shown as fields, never automatic. */
@@ -525,7 +528,8 @@ object ChatRules {
         is AiChange.CreateLabel, is AiChange.CreateFolder, is AiChange.TaskDone, is AiChange.TaskDue,
         is AiChange.DeleteTask, is AiChange.ChangeEvent, is AiChange.DeleteEvent, is AiChange.AnswerInvitation,
         is AiChange.BlockSender, is AiChange.Unsubscribe, is AiChange.SaveDraft, is AiChange.AddContact,
-        is AiChange.ChangeContact, is AiChange.DeleteContact -> true
+        is AiChange.ChangeContact, is AiChange.DeleteContact, is AiChange.CancelScheduled, is AiChange.TrustSender,
+        is AiChange.UntrustSender -> true
         else -> false
     }
 
@@ -540,6 +544,7 @@ object ChatRules {
         is AiChange.MoveToTrash -> change.messages
         is AiChange.BlockSender -> change.messages
         is AiChange.Unsubscribe -> change.messages
+        is AiChange.TrustSender -> change.messages
         else -> emptyList()
     }
 
@@ -563,6 +568,9 @@ object ChatRules {
         is AiChange.AddContact -> change.fields.name.ifBlank { change.fields.email }
         is AiChange.ChangeContact -> change.before.name.ifBlank { change.before.email }
         is AiChange.DeleteContact -> change.fields.name.ifBlank { change.fields.email }
+        is AiChange.CancelScheduled -> change.subject
+        is AiChange.TrustSender -> change.address
+        is AiChange.UntrustSender -> change.address
         else -> ""
     }
 
@@ -695,6 +703,19 @@ object ChatRules {
                 addAll(contactLines(change.fields))
                 add(DetailLine(DetailField.IN, change.bookName))
             }
+            is AiChange.CancelScheduled -> {
+                add(DetailLine(DetailField.SUBJECT, change.subject.ifBlank { words.none() }))
+                change.to.forEach { add(DetailLine(DetailField.TO, it)) }
+                add(DetailLine(DetailField.WHEN, moment(change.sendAt, locale, zone)))
+            }
+            is AiChange.TrustSender -> {
+                add(DetailLine(DetailField.SENDER, change.address))
+                add(DetailLine(DetailField.ACTION, words.trustAction()))
+            }
+            is AiChange.UntrustSender -> {
+                add(DetailLine(DetailField.SENDER, change.address))
+                add(DetailLine(DetailField.ACTION, words.untrustAction()))
+            }
             else -> {}
         }
     }
@@ -800,6 +821,8 @@ object ChatRules {
         proposal.change is AiChange.DeleteEvent -> words.deleteEventWarning((proposal.change as AiChange.DeleteEvent).role)
         proposal.change is AiChange.ChangeEvent -> words.guestsUpdateWarning()
         proposal.change is AiChange.SetAway -> words.awayWarning()
+        proposal.change is AiChange.CancelScheduled -> words.cancelScheduledWarning()
+        proposal.change is AiChange.TrustSender -> words.trustWarning((proposal.change as AiChange.TrustSender).address)
         isSetting(proposal.change) -> words.ruleWarning()
         else -> words.warning(messages(proposal.change).size)
     }
@@ -869,7 +892,7 @@ object ChatRules {
 
     // ---- steps ----
 
-    enum class StepKind { SEARCH, LIST, READ_MESSAGE, READ_THREAD, FOLDERS, LABELS, EVENTS, EVENT, OPEN, DRAFT, SUGGEST, FILTERS, AWAY, CONTACTS, OTHER }
+    enum class StepKind { SEARCH, LIST, READ_MESSAGE, READ_THREAD, FOLDERS, LABELS, EVENTS, EVENT, OPEN, DRAFT, SUGGEST, FILTERS, AWAY, CONTACTS, SCHEDULED, PICTURES, OTHER }
 
     /** What kind of line a tool gets. A tool this screen has no words for (one the core gains later) is "Working". */
     @Suppress("REDUNDANT_ELSE_IN_WHEN")
@@ -889,8 +912,11 @@ object ChatRules {
         AiToolKind.CREATE_LABEL, AiToolKind.CREATE_FOLDER, AiToolKind.MARK_TASK, AiToolKind.CHANGE_TASK_DUE,
         AiToolKind.DELETE_TASK, AiToolKind.CHANGE_EVENT, AiToolKind.DELETE_EVENT, AiToolKind.ANSWER_INVITATION,
         AiToolKind.REPORT_SPAM, AiToolKind.BLOCK_SENDER, AiToolKind.UNSUBSCRIBE, AiToolKind.MOVE_TO_TRASH,
-        AiToolKind.SAVE_DRAFT, AiToolKind.ADD_CONTACT, AiToolKind.CHANGE_CONTACT, AiToolKind.DELETE_CONTACT -> StepKind.SUGGEST
+        AiToolKind.SAVE_DRAFT, AiToolKind.ADD_CONTACT, AiToolKind.CHANGE_CONTACT, AiToolKind.DELETE_CONTACT,
+        AiToolKind.CANCEL_SCHEDULED, AiToolKind.TRUST_SENDER, AiToolKind.UNTRUST_SENDER -> StepKind.SUGGEST
         AiToolKind.FIND_CONTACTS -> StepKind.CONTACTS
+        AiToolKind.LIST_SCHEDULED -> StepKind.SCHEDULED
+        AiToolKind.LIST_TRUSTED_SENDERS -> StepKind.PICTURES
         AiToolKind.LIST_FILTERS -> StepKind.FILTERS
         AiToolKind.READ_AWAY -> StepKind.AWAY
         else -> StepKind.OTHER

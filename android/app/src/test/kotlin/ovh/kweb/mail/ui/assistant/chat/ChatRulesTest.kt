@@ -143,6 +143,10 @@ class ChatRulesTest {
         override fun unknownAddress(address: String) = "$address (unknown)"
         override fun unknownWarning() = "unknown"
         override fun filtersStart(rules: Int) = "filters on, $rules rules"
+        override fun trustAction() = "pictures load"
+        override fun untrustAction() = "pictures wait"
+        override fun trustWarning(address: String) = "trust $address"
+        override fun cancelScheduledWarning() = "back to Drafts"
     }
 
     private fun settings(enabled: Boolean = true, consented: Boolean = true, allowChat: Boolean = true, chatConsented: Boolean = true) = AiSettings(
@@ -548,6 +552,36 @@ class ChatRulesTest {
         val failed = ChatRules.applyFailed(delete, CoreException.Temporary("offline"))
         assertTrue(failed is CardState.Failed && failed.canUndo)
         assertEquals(StepKind.CONTACTS, ChatRules.stepKind(AiToolKind.FIND_CONTACTS))
+    }
+
+    @Test fun scheduledAndPictureCardsShowWhatTheyDoAndTheTwoThatMatterWarn() {
+        val zone = java.time.ZoneId.of("UTC")
+        val cancel = AiChange.CancelScheduled("s1", "Plan", listOf("ann@example.test", "bo@example.test"), 1_794_100_000L)
+        assertEquals(ChangeKind.CANCEL_SCHEDULED, ChatRules.kind(cancel))
+        assertTrue(ChatRules.isSetting(cancel))
+        val lines = ChatRules.detailLines(cancel, Words, Locale.UK, zone)
+        assertEquals(listOf(DetailField.SUBJECT, DetailField.TO, DetailField.TO, DetailField.WHEN), lines.map { it.field })
+        assertTrue(lines.last().value.contains("2026"))
+        assertEquals("back to Drafts", ChatRules.warning(AiProposal("p", AiRisk.CONFIRM, cancel), Words))
+        // A send taken back that could not be done is one write: tried again, nothing to undo.
+        val failed = ChatRules.applyFailed(cancel, CoreException.Temporary("offline"))
+        assertTrue(failed is CardState.Failed && failed.canRetry && !failed.canUndo)
+
+        val trust = AiChange.TrustSender("ann@example.test", listOf(ref("m1")))
+        assertEquals(ChangeKind.TRUST_SENDER, ChatRules.kind(trust))
+        assertEquals(listOf("ann@example.test", "pictures load"), ChatRules.detailLines(trust, Words, Locale.UK, zone).map { it.value })
+        assertEquals("trust ann@example.test", ChatRules.warning(AiProposal("p", AiRisk.CONFIRM, trust), Words))
+        assertEquals("TRUST_SENDER ann@example.test?", ChatRules.title(trust, Words))
+        val untrust = AiChange.UntrustSender("ann@example.test")
+        assertEquals(ChangeKind.UNTRUST_SENDER, ChatRules.kind(untrust))
+        assertEquals(listOf("ann@example.test", "pictures wait"), ChatRules.detailLines(untrust, Words, Locale.UK, zone).map { it.value })
+        assertNull(ChatRules.warning(AiProposal("p", AiRisk.CHANGE, untrust), Words))
+
+        assertEquals(StepKind.SCHEDULED, ChatRules.stepKind(AiToolKind.LIST_SCHEDULED))
+        assertEquals(StepKind.PICTURES, ChatRules.stepKind(AiToolKind.LIST_TRUSTED_SENDERS))
+        for (tool in listOf(AiToolKind.CANCEL_SCHEDULED, AiToolKind.TRUST_SENDER, AiToolKind.UNTRUST_SENDER)) {
+            assertEquals(StepKind.SUGGEST, ChatRules.stepKind(tool))
+        }
     }
 
     private val ann = uniffi.kweb_core.AiRecipient("Ann", "ann@example.test", true)

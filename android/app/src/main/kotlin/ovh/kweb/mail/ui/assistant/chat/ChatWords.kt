@@ -132,6 +132,18 @@ interface ChatWords {
     fun unknownWarning(): String
 
     fun filtersStart(rules: Int): String
+
+    /** What trusting a sender with pictures does. */
+    fun trustAction(): String
+
+    /** What taking a sender off the trusted senders does. */
+    fun untrustAction(): String
+
+    /** The warning of a card that trusts a sender with pictures: loading them tells the sender. */
+    fun trustWarning(address: String): String
+
+    /** The warning of a card that takes a scheduled message back to Drafts. */
+    fun cancelScheduledWarning(): String
 }
 
 /** The chat's wording from the string resources. */
@@ -152,6 +164,8 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
             StepKind.FILTERS -> R.string.chat_step_filters
             StepKind.AWAY -> R.string.chat_step_away
             StepKind.CONTACTS -> R.string.chat_step_contacts
+            StepKind.SCHEDULED -> R.string.chat_step_scheduled
+            StepKind.PICTURES -> R.string.chat_step_pictures
             StepKind.OTHER -> R.string.chat_step_other
         },
     )
@@ -192,6 +206,9 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
         ChangeKind.ADD_CONTACT -> resources.getString(R.string.chat_add_contact_q, target)
         ChangeKind.CHANGE_CONTACT -> resources.getString(R.string.chat_change_contact_q, target)
         ChangeKind.DELETE_CONTACT -> resources.getString(R.string.chat_delete_contact_q, target)
+        ChangeKind.CANCEL_SCHEDULED -> resources.getString(R.string.chat_cancel_scheduled_q)
+        ChangeKind.TRUST_SENDER -> resources.getString(R.string.chat_trust_q, target)
+        ChangeKind.UNTRUST_SENDER -> resources.getString(R.string.chat_untrust_q, target)
     }
 
     override fun done(kind: ChangeKind, count: Int, target: String): String = when (kind) {
@@ -228,6 +245,9 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
         ChangeKind.ADD_CONTACT -> resources.getString(R.string.chat_contact_added, target)
         ChangeKind.CHANGE_CONTACT -> resources.getString(R.string.chat_contact_changed, target)
         ChangeKind.DELETE_CONTACT -> resources.getString(R.string.chat_contact_deleted, target)
+        ChangeKind.CANCEL_SCHEDULED -> resources.getString(R.string.chat_scheduled_cancelled)
+        ChangeKind.TRUST_SENDER -> resources.getString(R.string.chat_trusted, target)
+        ChangeKind.UNTRUST_SENDER -> resources.getString(R.string.chat_untrusted, target)
     }
 
     override fun warning(count: Int): String = resources.getQuantityString(R.plurals.chat_warning, count, count)
@@ -321,4 +341,12 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
 
     override fun lastingDays(start: String, days: Int): String =
         resources.getQuantityString(R.plurals.chat_event_lasting_days, days, start, days)
+
+    override fun trustAction(): String = resources.getString(R.string.chat_trust_action)
+
+    override fun untrustAction(): String = resources.getString(R.string.chat_untrust_action)
+
+    override fun trustWarning(address: String): String = resources.getString(R.string.chat_trust_warning, address)
+
+    override fun cancelScheduledWarning(): String = resources.getString(R.string.chat_cancel_scheduled_warning)
 }
