@@ -703,6 +703,11 @@ fn tool_name(kind: AiToolKind) -> &'static str {
         AiToolKind::AddContact => "suggest a new contact",
         AiToolKind::ChangeContact => "suggest changing a contact",
         AiToolKind::DeleteContact => "suggest deleting a contact",
+        AiToolKind::ListScheduled => "list scheduled messages",
+        AiToolKind::CancelScheduled => "suggest taking a scheduled message back",
+        AiToolKind::ListTrustedSenders => "list trusted senders",
+        AiToolKind::TrustSender => "suggest trusting a sender with pictures",
+        AiToolKind::UntrustSender => "suggest no longer trusting a sender",
     }
 }
 
@@ -962,6 +967,22 @@ pub fn proposal_text(n: usize, proposal: &AiProposal) -> String {
             };
             (format!("DELETE {which}the event {} at {}{told}", named(&fields.title, event_id), fields.start), None)
         }
+        AiChange::CancelScheduled { id, subject, to, send_at } => (
+            format!(
+                "TAKE BACK the scheduled message [{}] \"{}\" to {}, due at {send_at}: not sent, back to Drafts",
+                line(id),
+                line(subject),
+                line(&to.join(", "))
+            ),
+            None,
+        ),
+        AiChange::TrustSender { address, messages } => (
+            format!("TRUST {} with pictures: they load without a tap, which tells the sender", line(address)),
+            Some(messages),
+        ),
+        AiChange::UntrustSender { address } => {
+            (format!("stop trusting {} with pictures: they wait for a tap again", line(address)), None)
+        }
     };
     let (title, messages) = match &proposal.change {
         AiChange::AnswerInvitation { event_id, title: event, answer, organiser, start, .. } => (
@@ -1008,6 +1029,8 @@ pub fn proposal_text(n: usize, proposal: &AiProposal) -> String {
             | AiChange::Unsubscribe { .. }
             | AiChange::MoveToTrash { .. }
             | AiChange::DeleteContact { .. }
+            | AiChange::CancelScheduled { .. }
+            | AiChange::TrustSender { .. }
     ) {
         out.push_str("\n  Careful: only done when you say yes to this one suggestion.");
     } else if matches!(proposal.change, AiChange::DeleteEvent { .. }) {

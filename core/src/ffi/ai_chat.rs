@@ -289,6 +289,18 @@ impl Reader for CoreReader<'_> {
         self.core.store.contact_card_put(&account_id, &entry)?;
         Ok(entry.contact)
     }
+
+    fn scheduled_sends(&self) -> Result<Vec<crate::model::ScheduledSend>> {
+        let account_id = self.check()?;
+        let store = &self.core.store;
+        self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move {
+            crate::compose::later::scheduled_list(&conn, store, account_id).await
+        })
+    }
+
+    fn trusted_senders(&self) -> Result<Vec<String>> {
+        self.core.store.remote_allowed_senders(self.check()?)
+    }
 }
 
 /// What an approved suggestion is done with. Made by `ai_apply` and `ai_undo` only. It cannot
@@ -798,6 +810,29 @@ impl Writer for CoreWriter<'_> {
             let _ = self.core.store.contact_card_forget(account_id, id);
         }
         Ok(())
+    }
+
+    fn cancel_scheduled(&self, id: &str) -> Result<()> {
+        let account_id = self.check()?;
+        let store = &self.core.store;
+        // The app's own cancel, under the send lock: only a cancel the server confirmed makes it a
+        // draft again, and a cancel whose answer was lost leaves a note for the next pass. Unlike
+        // `Core::cancel_scheduled` it is not opened in Compose: it waits in Drafts.
+        let result = self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move {
+            let _sending = store.send_lock().lock().await;
+            crate::compose::later::cancel_scheduled(&conn, store, account_id, id).await
+        });
+        self.core.poke();
+        result.map(|_| ())
+    }
+
+    fn trust_sender(&self, address: &str) -> Result<()> {
+        // The account's own list: a shared account and S/MIME content never use it (`reading::may_load`).
+        self.core.store.remote_allow_sender(self.check()?, address)
+    }
+
+    fn untrust_sender(&self, address: &str) -> Result<()> {
+        self.core.store.remote_forget_sender(self.check()?, address)
     }
 }
 
@@ -1511,11 +1546,13 @@ impl Core {
     }
 }
 
-/// A change of the user's calendar (a task or an event), a draft or a contact: one write each,
-/// whose refusal closes its card.
+/// A change of the user's calendar (a task or an event), a draft, a contact, a scheduled message
+/// taken back or a trusted sender: one write each, whose refusal closes its card.
 fn calendar_change(change: &AiChange) -> bool {
     crate::assistant::tasks::is_own(change)
         || crate::assistant::events::is_own(change)
         || crate::assistant::drafts::is_own(change)
         || crate::assistant::people::is_own(change)
+        || crate::assistant::scheduled::is_own(change)
+        || crate::assistant::pictures::is_own(change)
 }

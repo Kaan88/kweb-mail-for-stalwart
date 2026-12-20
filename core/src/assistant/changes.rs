@@ -15,7 +15,7 @@ use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime};
 use serde_json::Value;
 
 use super::{
-    abilities, drafts, events, mail_acts, people, prompts, tasks,
+    abilities, drafts, events, mail_acts, people, pictures, prompts, scheduled, tasks,
     tools::{
         bool_arg, check_id, id_arg, int_arg, optional_id, text_arg, zone_of, Env, Look, Reader, ACTIONS_OFF,
         MESSAGES_PER_CHANGE, NO_FOLDER, NO_MESSAGE,
@@ -171,6 +171,19 @@ pub trait Writer {
     fn remove_new_contact(&self, _id: &str, _fields: &AiContactFields) -> Result<()> {
         Err(Error::invalid("contacts cannot be changed here"))
     }
+    /// Takes a scheduled message back through the app's own cancel: not sent, a draft in Drafts
+    /// again. Never sends anything.
+    fn cancel_scheduled(&self, _id: &str) -> Result<()> {
+        Err(Error::invalid("scheduled messages cannot be changed here"))
+    }
+    /// Lets remote pictures in mail from `address` load without a tap (the user's own account).
+    fn trust_sender(&self, _address: &str) -> Result<()> {
+        Err(Error::invalid("the trusted senders cannot be changed here"))
+    }
+    /// Takes `address` off the trusted senders.
+    fn untrust_sender(&self, _address: &str) -> Result<()> {
+        Err(Error::invalid("the trusted senders cannot be changed here"))
+    }
 }
 
 /// The scripts as the server has them: the one it runs and the filters' own.
@@ -293,6 +306,14 @@ pub enum Undo {
     RecreateContact {
         raw: String,
     },
+    /// A sender trusted with pictures again.
+    Trust {
+        address: String,
+    },
+    /// A sender the chat trusted taken off the list again.
+    Untrust {
+        address: String,
+    },
 }
 
 /// More messages than this in one change and its card warns ([`AiRisk::Confirm`]).
@@ -388,6 +409,10 @@ pub fn propose(reader: &dyn Reader, env: &Env<'_>, kind: AiToolKind, args: &serd
         AiToolKind::SaveDraft => return drafts::propose(&look, env, args),
         AiToolKind::AddContact | AiToolKind::ChangeContact | AiToolKind::DeleteContact => {
             return people::propose(&look, kind, args)
+        }
+        AiToolKind::CancelScheduled => return scheduled::propose(&look, args),
+        AiToolKind::TrustSender | AiToolKind::UntrustSender => {
+            return pictures::propose(&look, kind == AiToolKind::UntrustSender, args)
         }
         _ => return refuse(NOT_A_CHANGE),
     }
@@ -796,6 +821,12 @@ pub fn risk(change: &AiChange) -> AiRisk {
     if people::is_own(change) {
         return people::risk(change);
     }
+    if scheduled::is_own(change) {
+        return scheduled::risk(change);
+    }
+    if pictures::is_own(change) {
+        return pictures::risk(change);
+    }
     if messages_of(change).len() > CONFIRM_ABOVE {
         AiRisk::Confirm
     } else {
@@ -820,6 +851,8 @@ pub fn risk(change: &AiChange) -> AiRisk {
 /// A filter rule, the away message, a new label and a new folder (`abilities`) are never named
 /// (owner, 2026-12-06): they change what happens to mail still to come, or what others receive.
 /// Neither is a draft nor any change of a contact (`drafts`, `people`; owner, 2026-12-06).
+/// Nor taking a scheduled message back or a change of the trusted senders (`scheduled`,
+/// `pictures`; M14): the first is a Confirm card, and pictures tell a sender the mail was opened.
 pub fn automatic(change: &AiChange, risk: AiRisk) -> bool {
     risk == AiRisk::Change
         && match change {
@@ -913,6 +946,12 @@ pub fn apply(reader: &dyn Reader, writer: &dyn Writer, change: &AiChange) -> App
     }
     if people::is_own(change) {
         return people::apply(&Look(reader), writer, change);
+    }
+    if scheduled::is_own(change) {
+        return scheduled::apply(&Look(reader), writer, change);
+    }
+    if pictures::is_own(change) {
+        return pictures::apply(&Look(reader), writer, change);
     }
     // The inverse is complete before anything is done.
     match plan(&Look(reader), change) {
@@ -1044,6 +1083,8 @@ pub fn undo(writer: &dyn Writer, undo: &Undo) -> Result<()> {
         Undo::NewContact { id, fields } => writer.remove_new_contact(id, fields),
         Undo::ContactRestore { id, props, after } => writer.restore_contact(id, props, after),
         Undo::RecreateContact { raw } => writer.recreate_contact(raw).map(|_| ()),
+        Undo::Trust { address } => writer.trust_sender(address),
+        Undo::Untrust { address } => writer.untrust_sender(address),
         Undo::Unblock { before, after, previous_active, filters_id, away_was_on } => {
             mail_acts::unblock_rules(writer, before, after)?;
             match filters_id {
@@ -1086,6 +1127,8 @@ pub fn may_retry(undo: &Undo) -> bool {
             | Undo::NewContact { .. }
             | Undo::ContactRestore { .. }
             | Undo::RecreateContact { .. }
+            | Undo::Trust { .. }
+            | Undo::Untrust { .. }
     )
 }
 
