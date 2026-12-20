@@ -766,7 +766,7 @@ Progress (updated as it goes):
 - [x] Part 2 core tools and cards (four groups, merged; 63 tools)
 - [x] Part 2 Android cards
 - [x] Independent review of both parts, fixes (2026-12-20): token only to OpenAI in the model list, registration dropped when OpenAI no longer knows it, unusable grant removed, removal waits for a refresh, old grant revoked on a new sign-in, wait service stopped only after it reached the foreground and Android 14's timeout handled; switching a masked address off is a Confirm card; server words of a refused folder, label, scheduled or picture change become fixed sentences
-- [ ] CI green on the branch
+- [x] CI green on the branch (core, Android build, tests and lint, F-Droid build; 2026-12-20)
 
 Decided without asking (M14):
 - The way back from OpenAI is the loopback the open-source flow documents, kept alive by a short foreground service; an App Link redirect is only for registered (commercial) clients. If the phone still freezes the app after the service's three minutes, the browser's request waits in the socket and the sign-in finishes once kweb is opened again.
