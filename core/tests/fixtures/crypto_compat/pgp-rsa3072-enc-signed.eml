@@ -1,0 +1,53 @@
+From: Compat RSA3072 <rsa3072@example.test>
+To: Compat RSA3072 <rsa3072@example.test>
+Subject: Compat pgp-rsa3072
+Date: Fri, 02 Jan 2026 03:04:05 +0000
+Message-ID: <compat-pgp-rsa3072@example.test>
+MIME-Version: 1.0
+Content-Type: multipart/encrypted; protocol="application/pgp-encrypted"; boundary="kweb-9372f5fed9139c1001de8909"
+
+--kweb-9372f5fed9139c1001de8909
+Content-Type: application/pgp-encrypted
+Content-Description: PGP/MIME version identification
+
+Version: 1
+
+--kweb-9372f5fed9139c1001de8909
+Content-Type: application/octet-stream; name="encrypted.asc"
+Content-Description: OpenPGP encrypted message
+Content-Disposition: inline; filename="encrypted.asc"
+
+-----BEGIN PGP MESSAGE-----
+
+wcDMA6TcjxMQ3D1YAQwAuHf5acZ6EhQgV7atyoXJoVNfZSPA1rHgrDTLgtdSXNqr
+VwtfkGaK1PFU8KotWHTsaWNdeVgUZ3ltZGS0PzmGqKZlWs2m9tlyQhtSEaQBLNDq
+wvc0WDzU09WoEXK2TSizaE3nQG0+1JV9k0weES4RU+kDprRTqvqaoCQ7C4cxSVVV
+NlrcaWjfaDsxPmtg24XNcCD6i4CpHFl2YbtZ8yQ9kbR3grnBKaJo2QeL8sNhbic+
+r5NGNmCaPBhHaOfMob/ww3qkrbQ0YNQfTSGEvC9vXK+TQ35Fkh8cZjKPyP0wIjJk
+H8tI9Yvrn8udRT+vrNYLmQoftZdMYlFheYFboTF1dj5ZCFU+YQS4MrCA50EISrdj
+JnnHb9h+yjurbILjNodsA86CfRuQ/7KIFxMRFSNdoi01ZMBP2yqNr8MN8gzgG48i
+S6MIbjJBy/aoAVndSde29I7zmq9SakRw6Dayt7buOjG3attoze+9581nB8tZ/dTS
+7Y+hP+YBCfp1GC8/YV8s0sMAAU1iWTvpAZpfLY/XUohbisQvrc53WuNxjH/4RMUy
+Rc0Hb7x3RqVIokbMdy31amsC7jbNnenT+T1EK+YopEgA+1K0JF68x7t7a90rhUPN
+kZ/M2A3TzHrJfLoU/UcqTezBRfhYl8zxfIrYVjxzawtgS5QbN1wzRo48vB5/Tgfj
+hU/t79F7m1AblCA7mc7g8X2GlgeWQmrPhxfg5UoE3kTsBAGVh2aKzurrgfp4OmjG
+ALDOHYt4TSufhHYjbB6t4UuubhkJUwIsm04idYiAX9zJU3Wfn7OnWGnPVo03qQTu
+Y2yhsVR1dSIIqRMM6x08gTXWtKOBJhAJ90cVbEpmw4vEKrP7nHIxZoG/bke8ymhi
+QJ8cnrpjtg5lonrdHmiWjaBXZ6S1/9VctgElAyTS80WobD/32Gl/XWNvvFhjtrUm
+nwGxLgkeWhOy8BaK7MjYXp2a/ce/+VfK/9VvEOYYkjetrxnmnHc4/RYR60bsbAUJ
+FsUcCPYzFBszyVa6psDjsCfNN0prfwJcgTGd2npy0NpM+KxuYRdSWhHZjw3+EWfv
+jqAwY6XP5/1GKw127krn+YMXqCybbcbJOvmPq8tYyeTFuAjC54JZCTpcGku+Sn6U
+RlrBrFbcl3Iki8PyBCuGHUKqphrvN6h8Rb06eL436DjyhXtIgtudZc+Sd5Gr/9Sv
+RV7VswM4wku6XxxqWDatxisIkvc9YcHDh/NEYoG6xOKatYwZGYumXcuu8safiXLV
++joCv1jeXkxggLwSOwa3pOPuWsTOc92Gsjcge5WFtFF2oKQqHsxSbm8OmM/YYwEm
+SJ3/izqtzVohEULRvqPOcpIi3GKZdNnVtsnJGoQq5leUZI/OJApnQhQzHASzu2M3
+MqRT6Ee3eM0aHzzIxpOwa6HQgHVCbJtfOlrZkXURmNOoQ8fZDh0QmSItdYb8qkP2
+4nn9Ph09tpx0hyDczSuPwKNuY3RsXxwQtWO8vm9vUDBPlEk8qUSYbYmKTbaxrKB1
+HPje9QQCYrlbRLjOBZu6jHvraY7lBuxkXFXiCPSdwcfBbBToUPWFpXht5NkDcooe
+baspKfhqDhpah20AYCKGtzLIzn3HTx4bk1NDwGx+RCXyrC8D5XSMuwzoQLTsEeIZ
+DANgfUjVcDpN+kuBNKQbphVgL7nchr6fMfTJIhFKt+SVm0SamPj8XXgrcslLZPth
+oSaERGgDIGeVLMH/wVSZ6Qlj7tbKQkDbEzfesCe/ellD72hMKR7/eg1KfpifeHSZ
+z66CTY4N5vn+VAS73GFVc/Lx
+=wQgR
+-----END PGP MESSAGE-----
+--kweb-9372f5fed9139c1001de8909--

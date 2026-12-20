@@ -9,7 +9,7 @@ use pgp::{
     crypto::{hash::HashAlgorithm, public_key::PublicKeyAlgorithm, sym::SymmetricKeyAlgorithm},
     packet::{PublicKey, PublicKeyEncryptedSessionKey, PublicSubkey},
     types::{
-        EcdhPublicParams, Fingerprint, KeyDetails, KeyId, KeyVersion, Mpi, Password, PkeskBytes, PkeskVersion,
+        EcdhPublicParamsCurve, Fingerprint, KeyDetails, KeyId, KeyVersion, Mpi, Password, PkeskBytes, PkeskVersion,
         PublicParams, SignatureBytes, SigningKey, Timestamp,
     },
 };
@@ -115,16 +115,16 @@ pub fn decipher_input(comp: &Component, values: &PkeskBytes) -> Result<Zeroizing
         }
         (PublicParams::ECDH(params), PkeskBytes::Ecdh { public_point, .. }) => {
             let point = public_point.as_ref();
-            let point = match params {
+            let point = match &params.curve_params {
                 // The card takes the bare 32 bytes; OpenPGP prefixes them with 0x40.
-                EcdhPublicParams::Curve25519Legacy { .. } => point.strip_prefix(&[0x40]).ok_or(CardFail::Bad)?,
+                EcdhPublicParamsCurve::Curve25519Legacy { .. } => point.strip_prefix(&[0x40]).ok_or(CardFail::Bad)?,
                 // An uncompressed point of the curve's size: 04 || X || Y.
-                EcdhPublicParams::P256 { .. } if point.len() == 65 && point[0] == 0x04 => point,
-                EcdhPublicParams::P384 { .. } if point.len() == 97 && point[0] == 0x04 => point,
-                EcdhPublicParams::P521 { .. } if point.len() == 133 && point[0] == 0x04 => point,
-                EcdhPublicParams::P256 { .. } | EcdhPublicParams::P384 { .. } | EcdhPublicParams::P521 { .. } => {
-                    return Err(CardFail::Bad)
-                }
+                EcdhPublicParamsCurve::P256 { .. } if point.len() == 65 && point[0] == 0x04 => point,
+                EcdhPublicParamsCurve::P384 { .. } if point.len() == 97 && point[0] == 0x04 => point,
+                EcdhPublicParamsCurve::P521 { .. } if point.len() == 133 && point[0] == 0x04 => point,
+                EcdhPublicParamsCurve::P256 { .. }
+                | EcdhPublicParamsCurve::P384 { .. }
+                | EcdhPublicParamsCurve::P521 { .. } => return Err(CardFail::Bad),
                 _ => return Err(CardFail::Unsupported("this curve".into())),
             };
             Ok(Zeroizing::new(tlv(&[0xA6], &tlv(&[0x7F, 0x49], &tlv(&[0x86], point)))))
@@ -150,19 +150,23 @@ pub fn decrypt_pkesk(
     match (comp.public_params(), values) {
         (PublicParams::RSA(_), _) => session_key(&answer, v6),
         (PublicParams::ECDH(params), PkeskBytes::Ecdh { encrypted_session_key, .. }) => {
-            let (hash, alg_sym) = match params {
-                EcdhPublicParams::Curve25519Legacy { hash, alg_sym, .. }
-                | EcdhPublicParams::P256 { hash, alg_sym, .. }
-                | EcdhPublicParams::P384 { hash, alg_sym, .. }
-                | EcdhPublicParams::P521 { hash, alg_sym, .. } => (*hash, *alg_sym),
+            match &params.curve_params {
+                EcdhPublicParamsCurve::Curve25519Legacy { .. }
+                | EcdhPublicParamsCurve::P256 { .. }
+                | EcdhPublicParamsCurve::P384 { .. }
+                | EcdhPublicParamsCurve::P521 { .. } => {}
                 _ => return Err(CardFail::Unsupported("this curve".into())),
-            };
+            }
             // Some cards answer X25519 with the 0x40 prefix.
-            let shared: &[u8] = match params {
+            let shared: &[u8] = match &params.curve_params {
                 // Some cards answer X25519 with the 0x40 prefix.
-                EcdhPublicParams::Curve25519Legacy { .. } if answer.len() == 33 && answer[0] == 0x40 => &answer[1..],
+                EcdhPublicParamsCurve::Curve25519Legacy { .. } if answer.len() == 33 && answer[0] == 0x40 => {
+                    &answer[1..]
+                }
                 // A NIST card may answer with the whole point 04 || X || Y: the shared secret is X.
-                EcdhPublicParams::P256 { .. } | EcdhPublicParams::P384 { .. } | EcdhPublicParams::P521 { .. }
+                EcdhPublicParamsCurve::P256 { .. }
+                | EcdhPublicParamsCurve::P384 { .. }
+                | EcdhPublicParamsCurve::P521 { .. }
                     if answer.len() % 2 == 1 && answer.first() == Some(&0x04) =>
                 {
                     &answer[1..1 + answer.len() / 2]
@@ -173,9 +177,9 @@ pub fn decrypt_pkesk(
                 shared,
                 encrypted_session_key,
                 encrypted_session_key.len(),
-                params.curve(),
-                hash,
-                alg_sym,
+                params.curve_params.curve(),
+                params.hash,
+                params.alg_sym,
                 comp.fingerprint().as_bytes(),
             )
             .map_err(|_| CardFail::Bad)?;
@@ -375,7 +379,7 @@ pub fn signing_component(key: &SignedPublicKey, fpr: &[u8; 20], now: i64) -> Opt
             return None;
         }
         let created = i64::from(sub.key.created_at().as_secs());
-        if binding.key_expiration_time().is_some_and(|d| created + i64::from(d.as_secs()) < now) {
+        if binding.key_expiration_time().and_then(|d| d.as_secs()).is_some_and(|d| created + i64::from(d) < now) {
             return None;
         }
         return Some(Component::Sub(sub.key.clone()));

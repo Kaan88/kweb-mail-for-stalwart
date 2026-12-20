@@ -208,13 +208,17 @@ pub fn verify_signature(
     };
     let is_rsa_alg = matches!(*alg, OID_SHA256_RSA | OID_SHA384_RSA | OID_SHA512_RSA);
     if spki.algorithm.oid == OID_RSA && is_rsa_alg {
-        use rsa::{pkcs8::DecodePublicKey, Pkcs1v15Sign, RsaPublicKey};
+        use rsa::{
+            pkcs8::DecodePublicKey,
+            sha2::{Sha256 as RsaSha256, Sha384 as RsaSha384, Sha512 as RsaSha512},
+            Pkcs1v15Sign, PublicKey,
+        };
         let der = spki.to_der().map_err(|_| ())?;
-        let key = RsaPublicKey::from_public_key_der(&der).map_err(|_| ())?;
+        let key = PublicKey::from_public_key_der(&der).map_err(|_| ())?;
         let scheme = match *alg {
-            OID_SHA256_RSA => Pkcs1v15Sign::new::<Sha256>(),
-            OID_SHA384_RSA => Pkcs1v15Sign::new::<Sha384>(),
-            _ => Pkcs1v15Sign::new::<Sha512>(),
+            OID_SHA256_RSA => Pkcs1v15Sign::new::<RsaSha256>(),
+            OID_SHA384_RSA => Pkcs1v15Sign::new::<RsaSha384>(),
+            _ => Pkcs1v15Sign::new::<RsaSha512>(),
         };
         return Ok(key.verify(scheme, &hash, signature).is_ok());
     }

@@ -16,36 +16,38 @@ use pgp::{
     crypto::{hash::HashAlgorithm, sym::SymmetricKeyAlgorithm},
     types::{KeyDetails, Password, SigningKey},
 };
-use rsa::rand_core::{CryptoRng, Error as RngError, RngCore};
+use rsa::rand_core::{Rng, TryCryptoRng, TryRng};
 use sha2::{Digest, Sha256};
 
 use super::openpgp;
 
 // ---- randomness ---------------------------------------------------------------------------------
 
-/// The system's random numbers, for the pure-Rust crypto crates (they want `rand_core` 0.6).
+/// The system's random numbers, for the pure-Rust crypto crates (`rand_core` 0.10).
 pub struct SysRng;
 
-impl RngCore for SysRng {
-    fn next_u32(&mut self) -> u32 {
+impl TryRng for SysRng {
+    type Error = std::convert::Infallible;
+
+    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
         let mut b = [0u8; 4];
-        self.fill_bytes(&mut b);
-        u32::from_le_bytes(b)
+        self.try_fill_bytes(&mut b)?;
+        Ok(u32::from_le_bytes(b))
     }
-    fn next_u64(&mut self) -> u64 {
+
+    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
         let mut b = [0u8; 8];
-        self.fill_bytes(&mut b);
-        u64::from_le_bytes(b)
+        self.try_fill_bytes(&mut b)?;
+        Ok(u64::from_le_bytes(b))
     }
-    fn fill_bytes(&mut self, dest: &mut [u8]) {
+
+    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), Self::Error> {
         getrandom::fill(dest).expect("the system has no random numbers");
-    }
-    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), RngError> {
-        getrandom::fill(dest).map_err(|_| RngError::from(std::num::NonZeroU32::new(RngError::CUSTOM_START).unwrap()))
+        Ok(())
     }
 }
 
-impl CryptoRng for SysRng {}
+impl TryCryptoRng for SysRng {}
 
 fn random_hex(bytes: usize) -> String {
     let mut buf = vec![0u8; bytes];
@@ -392,17 +394,17 @@ fn pgp_sign_detached(sign: PgpSign<'_>, data: &[u8]) -> Result<String, BuildErro
             let password = pgp_password(key, passphrase)?;
             match pgp_signing(key).ok_or(BuildError::NoSigningKey)? {
                 PgpSigning::Primary(k) => {
-                    DetachedSignature::sign_binary_data(SysRng, k, &password, HashAlgorithm::Sha256, data)
+                    DetachedSignature::sign_binary_data(&mut SysRng, k, &password, HashAlgorithm::Sha256, data)
                         .map_err(failed)?
                 }
                 PgpSigning::Sub(k) => {
-                    DetachedSignature::sign_binary_data(SysRng, k, &password, HashAlgorithm::Sha256, data)
+                    DetachedSignature::sign_binary_data(&mut SysRng, k, &password, HashAlgorithm::Sha256, data)
                         .map_err(failed)?
                 }
             }
         }
         PgpSign::External(k) => {
-            DetachedSignature::sign_binary_data(SysRng, &Box::new(k), &Password::empty(), k.hash_alg(), data)
+            DetachedSignature::sign_binary_data(&mut SysRng, &Box::new(k), &Password::empty(), k.hash_alg(), data)
                 .map_err(failed)?
         }
     };
@@ -434,7 +436,7 @@ fn pgp_encryption_target(key: &SignedPublicKey, now: i64) -> Option<PgpEncryptTo
             continue;
         }
         let created = i64::from(sub.key.created_at().as_secs());
-        if binding.key_expiration_time().is_some_and(|d| created + i64::from(d.as_secs()) < now) {
+        if binding.key_expiration_time().and_then(|d| d.as_secs()).is_some_and(|d| created + i64::from(d) < now) {
             continue;
         }
         subs.push((sub, created));
@@ -535,7 +537,9 @@ mod cmsbuild {
         asn1::{ObjectIdentifier, OctetString, SetOfVec, UtcTime},
         Any, Decode, Encode,
     };
-    use rsa::{pkcs8::DecodePrivateKey, Pkcs1v15Encrypt, Pkcs1v15Sign, RsaPrivateKey, RsaPublicKey};
+    use rsa::{
+        pkcs8::DecodePrivateKey, sha2::Sha256 as RsaSha256, Pkcs1v15Encrypt, Pkcs1v15Sign, PrivateKey, PublicKey,
+    };
     use sha2::{Digest, Sha256};
     use x509_cert::{attr::Attribute, spki::AlgorithmIdentifierOwned, Certificate};
 
@@ -570,7 +574,7 @@ mod cmsbuild {
     /// certificate inside.
     pub fn sign_detached(cert_der: &[u8], pkcs8: &[u8], content: &[u8], now: i64) -> Result<Vec<u8>, BuildError> {
         let cert = Certificate::from_der(cert_der).map_err(failed)?;
-        let key = RsaPrivateKey::from_pkcs8_der(pkcs8)
+        let key = PrivateKey::from_pkcs8_der(pkcs8)
             .map_err(|_| BuildError::Unsupported("Only an RSA key can sign S/MIME mail here.".into()))?;
         let digest = Sha256::digest(content);
         let attribute = |oid: ObjectIdentifier, value: Any| -> Result<Attribute, BuildError> {
@@ -588,7 +592,7 @@ mod cmsbuild {
         .map_err(failed)?;
         let to_sign = attrs.to_der().map_err(failed)?;
         let signature = key
-            .sign(Pkcs1v15Sign::new::<Sha256>(), &Sha256::digest(&to_sign))
+            .sign_with_rng(&mut SysRng, Pkcs1v15Sign::new::<RsaSha256>(), &Sha256::digest(&to_sign))
             .map_err(|_| BuildError::Failed("The signature could not be made.".into()))?;
         let digest_alg = AlgorithmIdentifierOwned { oid: OID_SHA256, parameters: None };
         let signer = SignerInfo {
@@ -616,7 +620,7 @@ mod cmsbuild {
     /// wrapped for each recipient with RSA PKCS#1 v1.5, the content AES-256-CBC.
     pub fn envelope(content: &[u8], certs: &[&[u8]]) -> Result<Vec<u8>, BuildError> {
         use cbc::cipher::{block_padding::Pkcs7, BlockEncryptMut, KeyIvInit};
-        use rsa::rand_core::RngCore;
+        use rsa::rand_core::Rng;
         let mut cek = zeroize::Zeroizing::new([0u8; 32]);
         let mut iv = [0u8; 16];
         SysRng.fill_bytes(cek.as_mut());
@@ -628,7 +632,7 @@ mod cmsbuild {
         for der in certs {
             let cert = Certificate::from_der(der).map_err(failed)?;
             let spki = cert.tbs_certificate.subject_public_key_info.to_der().map_err(failed)?;
-            let public = <RsaPublicKey as rsa::pkcs8::DecodePublicKey>::from_public_key_der(&spki)
+            let public = <PublicKey as rsa::pkcs8::DecodePublicKey>::from_public_key_der(&spki)
                 .map_err(|_| BuildError::Unsupported("Only RSA certificates can be encrypted to here.".into()))?;
             let wrapped = public
                 .encrypt(&mut SysRng, Pkcs1v15Encrypt, cek.as_ref())

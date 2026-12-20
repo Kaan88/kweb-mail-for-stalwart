@@ -1,15 +1,9 @@
 # Advisories accepted for now, with the reason. Remove an entry as soon as the fix can be taken.
-# Both come from the OpenPGP and S/MIME stack (M9, off by default): rPGP 0.21.1, the newest release,
-# still depends on rsa 0.9 and crypto-bigint 0.5, and the app's own S/MIME code uses rsa 0.9 beside it.
-# Both are timing side channels on private-key operations; the app does them only on the user's tap,
-# on the phone, so an attacker cannot measure many of them. Move to rsa 0.10 together with rPGP.
+# Comes through p256 0.13 and p384 0.13 (Web Push ECDH and S/MIME ECDSA signature verification);
+# rPGP 0.23 and rsa 0.10 already moved to crypto-bigint 0.7. Timing variability on private-key
+# operations; Web Push ECDH runs locally on push receipt and S/MIME ECDSA here only verifies.
+# Goes when p256 and p384 move to 0.14.
 [advisories]
 ignore = [
-    "RUSTSEC-2023-0071", # rsa 0.9: Marvin attack (timing), fixed in rsa 0.10
-    "RUSTSEC-2026-0387", # crypto-bigint 0.5: timing variability, fixed in 0.7.6
-    # curve25519-dalek 4.1.3 (through rPGP's ed25519-dalek and x25519-dalek): a wrong result in the
-    # AVX-512 backend, fixed in 5.1.0. That backend is compiled only by a nightly compiler
-    # (`cfg(nightly)` in its build.rs); every build here uses the pinned stable toolchain, so the
-    # code is not in the app. Goes with the move to rPGP 0.23.
-    "RUSTSEC-2026-0620",
+    "RUSTSEC-2026-0387", # crypto-bigint 0.5 (via p256/p384 0.13): timing variability, fixed in 0.7.6
 ]

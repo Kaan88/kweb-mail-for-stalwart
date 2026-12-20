@@ -9,7 +9,7 @@ use kweb_core::crypto::{
     openpgp,
     types::KeyKind,
 };
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::sec1::ToSec1Point;
 use pgp::{
     composed::{ArmorOptions, Deserializable, DetachedSignature, SignedPublicKey, SignedSecretKey},
     types::{KeyDetails, KeyVersion, Password, PlainSecretParams, PublicParams},
@@ -134,7 +134,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             let data = read(arg(1)?)?;
             let boxed: Box<&dyn pgp::types::SigningKey> = Box::new(&signer);
             let sig = DetachedSignature::sign_binary_data(
-                kweb_core::crypto::build::SysRng,
+                &mut kweb_core::crypto::build::SysRng,
                 &boxed,
                 &Password::empty(),
                 pgp::types::SigningKey::hash_alg(&signer),
@@ -199,28 +199,30 @@ fn put_key(
     let (attrs, template, values) = match public {
         PublicParams::RSA(p) => {
             // Import format 03 (CRT with modulus), the one SmartPGP and most cards take.
-            use rsa::{traits::PrivateKeyParts, traits::PublicKeyParts, BigUint, RsaPrivateKey};
-            let big = |v: &[u8]| BigUint::from_bytes_be(v);
-            let mut key = RsaPrivateKey::from_components(
-                p.key.n().clone(),
+            use rsa::{traits::PrivateKeyParts, traits::PublicKeyParts, BoxedUint, PrivateKey};
+            let big = |v: &[u8]| -> Result<BoxedUint, String> {
+                let bits = u32::try_from(v.len() * 8).map_err(|e| e.to_string())?;
+                BoxedUint::from_be_slice(v, bits).map_err(|e| e.to_string())
+            };
+            let key = PrivateKey::from_components(
+                p.key.n().clone().get(),
                 p.key.e().clone(),
-                big(&parts[0]),
-                vec![big(&parts[1]), big(&parts[2])],
+                big(&parts[0])?,
+                vec![big(&parts[1])?, big(&parts[2])?],
             )
             .map_err(|e| e.to_string())?;
-            key.precompute().map_err(|e| e.to_string())?;
             let size = p.key.size();
             let half = size / 2;
             let primes = key.primes();
-            let qinv = key.crt_coefficient().ok_or("no CRT coefficient")?;
+            let qinv = key.qinv().ok_or("no CRT coefficient")?.retrieve();
             let fields: Vec<(u8, Vec<u8>)> = vec![
-                (0x91, pad(&p.key.e().to_bytes_be(), 3)),
-                (0x92, pad(&primes[0].to_bytes_be(), half)),
-                (0x93, pad(&primes[1].to_bytes_be(), half)),
-                (0x94, pad(&qinv.to_bytes_be(), half)),
-                (0x95, pad(&key.dp().ok_or("no dp")?.to_bytes_be(), half)),
-                (0x96, pad(&key.dq().ok_or("no dq")?.to_bytes_be(), half)),
-                (0x97, pad(&p.key.n().to_bytes_be(), size)),
+                (0x91, pad(&p.key.e_bytes(), 3)),
+                (0x92, pad(&primes[0].to_be_bytes_trimmed_vartime(), half)),
+                (0x93, pad(&primes[1].to_be_bytes_trimmed_vartime(), half)),
+                (0x94, pad(&qinv.to_be_bytes_trimmed_vartime(), half)),
+                (0x95, pad(&key.dp().ok_or("no dp")?.to_be_bytes_trimmed_vartime(), half)),
+                (0x96, pad(&key.dq().ok_or("no dq")?.to_be_bytes_trimmed_vartime(), half)),
+                (0x97, pad(&p.key.n_bytes(), size)),
             ];
             let mut t = Vec::new();
             let mut v = Vec::new();
@@ -237,11 +239,12 @@ fn put_key(
             let d = pad(&parts[0], 32);
             let point: Vec<u8> = match public {
                 PublicParams::ECDSA(pgp::types::EcdsaPublicParams::P256 { key }) => {
-                    key.to_encoded_point(false).as_bytes().to_vec()
+                    key.to_sec1_point(false).as_bytes().to_vec()
                 }
-                PublicParams::ECDH(pgp::types::EcdhPublicParams::P256 { p, .. }) => {
-                    p.to_encoded_point(false).as_bytes().to_vec()
-                }
+                PublicParams::ECDH(pgp::types::EcdhPublicParams {
+                    curve_params: pgp::types::EcdhPublicParamsCurve::P256 { p },
+                    ..
+                }) => p.to_sec1_point(false).as_bytes().to_vec(),
                 _ => return Err("only P-256 among the curves".into()),
             };
             let t = vec![0x92, d.len() as u8, 0x99, point.len() as u8];

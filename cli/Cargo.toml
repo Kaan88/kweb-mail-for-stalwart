@@ -16,7 +16,7 @@ serde_json = "1"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 chrono-tz = "0.10"
 # `kweb card`: the same rPGP and helpers the core uses (no new crates).
-pgp = { version = "0.21.1", default-features = false }
-rsa = "0.9.10"
+pgp = { version = "0.23.0", default-features = false }
+rsa = { version = "0.10.0", features = ["pkcs1v15"] }
 zeroize = "1"
-p256 = { version = "0.13", default-features = false, features = ["ecdsa"] }
+p256 = { version = "0.14", default-features = false, features = ["ecdsa"] }

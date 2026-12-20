@@ -332,13 +332,17 @@ fn check_signature(cert: &Certificate, signer: &SignerInfo, data: &[u8], signatu
     }
     let prehash = digest(&signer.digest_alg.oid, data)?;
     if spki.algorithm.oid == OID_RSA {
-        use rsa::{pkcs8::DecodePublicKey, Pkcs1v15Sign, RsaPublicKey};
+        use rsa::{
+            pkcs8::DecodePublicKey,
+            sha2::{Sha256 as RsaSha256, Sha384 as RsaSha384, Sha512 as RsaSha512},
+            Pkcs1v15Sign, PublicKey,
+        };
         let der = spki.to_der().map_err(|_| Cannot::Unreadable)?;
-        let key = RsaPublicKey::from_public_key_der(&der).map_err(|_| Cannot::Unreadable)?;
+        let key = PublicKey::from_public_key_der(&der).map_err(|_| Cannot::Unreadable)?;
         let scheme = match signer.digest_alg.oid {
-            OID_SHA256 => Pkcs1v15Sign::new::<Sha256>(),
-            OID_SHA384 => Pkcs1v15Sign::new::<Sha384>(),
-            _ => Pkcs1v15Sign::new::<Sha512>(),
+            OID_SHA256 => Pkcs1v15Sign::new::<RsaSha256>(),
+            OID_SHA384 => Pkcs1v15Sign::new::<RsaSha384>(),
+            _ => Pkcs1v15Sign::new::<RsaSha512>(),
         };
         return Ok(key.verify(scheme, &prehash, signature).is_ok());
     }
@@ -413,7 +417,7 @@ pub struct Private<'a> {
 /// reported as unsupported. The result is NOT protected against change (CBC has no integrity check), so the
 /// caller must treat it as untrusted: shown alone, with remote content off.
 pub fn decrypt(der: &[u8], keys: &[Private<'_>]) -> Result<zeroize::Zeroizing<Vec<u8>>, DecryptFail> {
-    use rsa::{pkcs8::DecodePrivateKey, Pkcs1v15Encrypt, RsaPrivateKey};
+    use rsa::{pkcs8::DecodePrivateKey, Pkcs1v15Encrypt, PrivateKey};
     let info = ContentInfo::from_der(der).map_err(|_| DecryptFail::Failed)?;
     if info.content_type != OID_ENVELOPED_DATA {
         return Err(DecryptFail::Unsupported("this kind of S/MIME data".into()));
@@ -441,8 +445,10 @@ pub fn decrypt(der: &[u8], keys: &[Private<'_>]) -> Result<zeroize::Zeroizing<Ve
                     if k.key_enc_alg.oid != OID_RSA {
                         return Err(DecryptFail::Unsupported("RSA-OAEP key encryption".into()));
                     }
-                    let Ok(private) = RsaPrivateKey::from_pkcs8_der(key.pkcs8) else { continue };
-                    if let Ok(cek) = private.decrypt(Pkcs1v15Encrypt, k.enc_key.as_bytes()) {
+                    let Ok(private) = PrivateKey::from_pkcs8_der(key.pkcs8) else { continue };
+                    if let Ok(cek) =
+                        private.decrypt_blinded(&mut super::build::SysRng, Pkcs1v15Encrypt, k.enc_key.as_bytes())
+                    {
                         content_key = Some(zeroize::Zeroizing::new(cek));
                         break 'recipients;
                     }
@@ -498,7 +504,7 @@ pub fn import_pkcs12(data: &[u8], passphrase: &str) -> Result<(Vec<u8>, zeroize:
         KeyStore::from_pkcs12(data, passphrase, Pkcs12ImportPolicy::Relaxed).map_err(|_| P12Error::WrongPassphrase)?;
     let (_, chain) = store.private_key_chain().ok_or(P12Error::NoKey)?;
     let pkcs8 = zeroize::Zeroizing::new(chain.key().as_der().to_vec());
-    if rsa::RsaPrivateKey::from_pkcs8_der(&pkcs8).is_err() {
+    if rsa::PrivateKey::from_pkcs8_der(&pkcs8).is_err() {
         return Err(P12Error::NotRsa);
     }
     let leaf = chain.certs().first().ok_or(P12Error::NoKey)?;
