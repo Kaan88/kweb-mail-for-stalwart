@@ -25,7 +25,7 @@ class ConsentRulesTest {
     private fun settings(consented: Boolean) = AiSettings(
         enabled = true, serviceId = "s1", serviceName = "OpenAI", baseUrl = "https://api.openai.com/v1", model = "gpt-x", effort = AiEffort.DEFAULT, contextSize = AiContextSize.NORMAL, hasKey = false, consented = consented,
         allowSummaries = true, allowDrafts = true, allowRewrites = true, allowIdeas = false, allowExtract = false, allowExplain = false, allowChat = false, chatConsented = false,
-        actions = AiActionMode.ASK_FIRST, toolsUnsupported = false, instructions = "", services = emptyList(),
+        actions = AiActionMode.ASK_FIRST, toolsUnsupported = false, instructions = "", services = emptyList(), chatgpt = false, chatgptAccount = "",
     )
 
     @Test fun theFirstTaskAsksAndLaterOnesDoNot() {

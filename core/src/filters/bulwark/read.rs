@@ -12,10 +12,11 @@
 
 use super::{
     generate::{
-        escape_string, generate, js_trim, mentions_include, Options, EXTERNAL_HEADER, SERVER_RULES_BEGIN,
-        SERVER_RULES_END,
+        escape_string, generate, generate_before_1_24, js_trim, mentions_include, Options, EXTERNAL_HEADER,
+        SERVER_RULES_BEGIN, SERVER_RULES_END,
     },
     model::{Metadata, METADATA_BEGIN, METADATA_END},
+    scan::{line_at, marker_line},
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -92,23 +93,10 @@ fn line_end(text: &str, at: usize) -> usize {
     text[at..].find('\n').map_or(text.len(), |n| at + n + 1)
 }
 
-/// The start of a line that is exactly `marker` (blank space around it allowed), at or after
-/// `from`.
-fn marker_line(text: &str, marker: &str, from: usize) -> Option<usize> {
-    let mut i = from;
-    loop {
-        let at = text[i..].find(marker)? + i;
-        let start = text[..at].rfind('\n').map_or(0, |n| n + 1);
-        let stop = line_end(text, at);
-        if text[start..stop].trim() == marker {
-            return Some(start);
-        }
-        i = at + marker.len();
-    }
-}
-
 /// The first server rules region in `text` (Bulwark's `extractServerRules`): the text without it,
 /// and what sits between the markers, trimmed. `None` when there is none or its end is missing.
+/// Both markers count only as comment lines at the top level (Bulwark 1.24): the same lines inside
+/// a rule's value are data.
 pub fn server_rules_region(text: &str) -> Option<(String, String)> {
     let begin = marker_line(text, SERVER_RULES_BEGIN, 0)?;
     let inside = line_end(text, begin);
@@ -188,6 +176,20 @@ fn exact_match<'a>(
     extensions: &[String],
 ) -> Option<&'a str> {
     let expected = generate(meta, "", &options(how, meta, tokens, extensions));
+    let expected = expected.strip_suffix('\n').unwrap_or(&expected);
+    text.strip_prefix(expected).filter(|rest| rest.is_empty() || rest.starts_with('\n'))
+}
+
+/// [`exact_match`] for the rule part as Bulwark 1.22 and 1.23 wrote it, with the line breaks of a
+/// value that names one line kept.
+fn match_before_1_24<'a>(
+    text: &'a str,
+    meta: &Metadata,
+    how: &How,
+    tokens: &[String],
+    extensions: &[String],
+) -> Option<&'a str> {
+    let expected = generate_before_1_24(meta, "", &options(how, meta, tokens, extensions));
     let expected = expected.strip_suffix('\n').unwrap_or(&expected);
     text.strip_prefix(expected).filter(|rest| rest.is_empty() || rest.starts_with('\n'))
 }
@@ -312,12 +314,13 @@ pub fn read(raw: &str, extensions: &[String]) -> Reading {
     let (name, idle) = vacation_include(&cleaned[body_from..], &meta);
     let how = How { name, idle, server_rules: region.as_ref().map(|(_, r)| r.clone()).unwrap_or_default() };
 
-    // Ours as written here; then as written for other extensions; then, for a region that stood
-    // elsewhere, ours without it.
+    // Ours as written here; then as written for other extensions, or with the line breaks Bulwark
+    // 1.22 and 1.23 kept in values; then, for a region that stood elsewhere, ours without it.
     let exact = exact_match(&text, &meta, &how, &tokens, extensions);
     let variant = match exact {
         Some(_) => None,
-        None => variant_match(&text, &meta, &how, &tokens, extensions),
+        None => variant_match(&text, &meta, &how, &tokens, extensions)
+            .or_else(|| match_before_1_24(&text, &meta, &how, &tokens, extensions)),
     };
     let moved = match (exact.or(variant), &region) {
         (None, Some(_)) => {
@@ -334,18 +337,18 @@ pub fn read(raw: &str, extensions: &[String]) -> Reading {
         }
         (None, Some(rest)) => {
             // Written by this generator when the server offered other extensions (it gained or
-            // lost the spam test or mailbox ids since), or with the server rules elsewhere: ours
-            // all the same, written anew on save.
+            // lost the spam test or mailbox ids since), by Bulwark 1.22 or 1.23 with a line break
+            // in a value, or with the server rules elsewhere: ours all the same, written anew on
+            // save.
             let rest = js_trim(rest);
             (js_trim(rest.strip_prefix(EXTERNAL_HEADER).unwrap_or(rest)).to_string(), true)
         }
         _ => {
             // Another version wrote the rule part. The header, on a line of its own, marks
-            // where the external part begins.
-            let from = cleaned[body_from..].match_indices(EXTERNAL_HEADER).map(|(i, _)| i + body_from).find(|&i| {
-                let line_start = cleaned[..i].rfind('\n').map_or(0, |n| n + 1);
-                cleaned[line_start..i].trim().is_empty()
-                    && cleaned[i + EXTERNAL_HEADER.len()..].split('\n').next().is_some_and(|l| l.trim().is_empty())
+            // where the external part begins: only at the top level, never inside a rule's value.
+            let from = marker_line(&cleaned[body_from..], EXTERNAL_HEADER, 0).map(|start| {
+                let at = body_from + start;
+                at + line_at(&cleaned, at).find(EXTERNAL_HEADER).unwrap_or(0)
             });
             match from {
                 Some(i) => (js_trim(&cleaned[i + EXTERNAL_HEADER.len()..]).to_string(), true),

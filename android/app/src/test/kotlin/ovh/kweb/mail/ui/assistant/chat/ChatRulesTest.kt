@@ -91,6 +91,9 @@ class ChatRulesTest {
 
         override fun repeats() = "Yes"
 
+        override fun repeatRule(rule: uniffi.kweb_core.RepeatRule, locale: Locale) =
+            "every ${rule.interval} ${rule.frequency}" + rule.byDay.joinToString("") { " $it" } + (rule.until?.let { " until $it" } ?: "") + (rule.count?.let { " $it times" } ?: "")
+
         override fun filterWords() = FilterWords(
             field = { f, header -> if (header.isNotBlank()) "$f($header)" else f },
             comparator = { it },
@@ -138,15 +141,31 @@ class ChatRulesTest {
         override fun trashWarning(count: Int) = "trash $count"
         override fun deleteContactWarning() = "delete contact"
         override fun unknownAddress(address: String) = "$address (unknown)"
+        override fun rulePosition(at: Int, of: Int) = "$at of $of"
+        override fun deleteFolderWarning() = "delete folder"
+        override fun deleteLabelWarning() = "delete label"
+        override fun removeFilterWarning() = "remove rule"
         override fun unknownWarning() = "unknown"
         override fun filtersStart(rules: Int) = "filters on, $rules rules"
+        override fun folderUnread(count: Int) = "$count unread"
+        override fun markFolderWarning() = "whole folder"
+        override fun notSpamWarning(count: Int) = "not spam $count"
+        override fun deleteForeverWarning(count: Int) = "for good $count"
+        override fun trustAction() = "pictures load"
+        override fun untrustAction() = "pictures wait"
+        override fun trustWarning(address: String) = "trust $address"
+        override fun cancelScheduledWarning() = "back to Drafts"
+        override fun signatureWarning() = "new signature"
+        override fun newMaskedWarning() = "no undo"
+        override fun deleteMaskedWarning() = "delete masked"
+        override fun maskedOffWarning() = "masked off"
     }
 
     private fun settings(enabled: Boolean = true, consented: Boolean = true, allowChat: Boolean = true, chatConsented: Boolean = true) = AiSettings(
         enabled = enabled, serviceId = "s1", serviceName = "OpenAI", baseUrl = "https://api.openai.com/v1", model = "gpt-x", effort = AiEffort.DEFAULT, contextSize = AiContextSize.NORMAL, hasKey = false, consented = consented,
         allowSummaries = true, allowDrafts = true, allowRewrites = true,
         allowIdeas = false, allowExtract = false, allowExplain = false, allowChat = allowChat, chatConsented = chatConsented, actions = AiActionMode.ASK_FIRST, toolsUnsupported = false, instructions = "",
-        services = emptyList(),
+        services = emptyList(), chatgpt = false, chatgptAccount = "",
     )
 
     private fun ref(id: String) = AiMessageRef(id, "t-$id", "Subject $id", "Ada <ada@example.org>", "Inbox")
@@ -518,6 +537,30 @@ class ChatRulesTest {
         assertEquals("filters on, 3 rules", ChatRules.detailLines(block, Words, Locale.UK, zone).last().value)
     }
 
+    @Test fun aWholeFolderNotSpamAndDeletingForGoodSayWhatTheyDo() {
+        val zone = java.time.ZoneId.of("UTC")
+        val folder = AiChange.MarkFolderRead("in", "Inbox", 7u)
+        assertEquals(ChangeKind.MARK_FOLDER_READ, ChatRules.kind(folder))
+        assertTrue(ChatRules.isSetting(folder))
+        assertTrue(ChatRules.messages(folder).isEmpty())
+        assertEquals("MARK_FOLDER_READ Inbox?", ChatRules.title(folder, Words))
+        assertEquals(listOf(DetailLine(DetailField.IN, "Inbox"), DetailLine(DetailField.STATE, "7 unread")),
+            ChatRules.detailLines(folder, Words, Locale.UK, zone))
+        assertEquals("whole folder", ChatRules.warning(AiProposal("p", AiRisk.CONFIRM, folder), Words))
+        val back = AiChange.NotSpam(listOf(ref("m1")))
+        assertEquals(ChangeKind.NOT_SPAM, ChatRules.kind(back))
+        assertFalse(ChatRules.isSetting(back))
+        assertEquals(1, ChatRules.messages(back).size)
+        assertEquals("not spam 1", ChatRules.warning(AiProposal("p", AiRisk.CONFIRM, back), Words))
+        val gone = AiChange.DeleteForever(listOf(ref("m1"), ref("m2")))
+        assertEquals(ChangeKind.DELETE_FOREVER, ChatRules.kind(gone))
+        assertEquals(2, ChatRules.messages(gone).size)
+        assertEquals("for good 2", ChatRules.warning(AiProposal("p", AiRisk.CONFIRM, gone), Words))
+        for (tool in listOf(AiToolKind.MARK_FOLDER_READ, AiToolKind.NOT_SPAM, AiToolKind.DELETE_FOREVER)) {
+            assertEquals(StepKind.SUGGEST, ChatRules.stepKind(tool))
+        }
+    }
+
     @Test fun draftAndContactCardsShowEveryFieldAndFlagUnknownAddresses() {
         val zone = java.time.ZoneId.of("UTC")
         val draft = AiChange.SaveDraft(
@@ -545,6 +588,72 @@ class ChatRulesTest {
         val failed = ChatRules.applyFailed(delete, CoreException.Temporary("offline"))
         assertTrue(failed is CardState.Failed && failed.canUndo)
         assertEquals(StepKind.CONTACTS, ChatRules.stepKind(AiToolKind.FIND_CONTACTS))
+    }
+
+    @Test fun scheduledAndPictureCardsShowWhatTheyDoAndTheTwoThatMatterWarn() {
+        val zone = java.time.ZoneId.of("UTC")
+        val cancel = AiChange.CancelScheduled("s1", "Plan", listOf("ann@example.test", "bo@example.test"), 1_794_100_000L)
+        assertEquals(ChangeKind.CANCEL_SCHEDULED, ChatRules.kind(cancel))
+        assertTrue(ChatRules.isSetting(cancel))
+        val lines = ChatRules.detailLines(cancel, Words, Locale.UK, zone)
+        assertEquals(listOf(DetailField.SUBJECT, DetailField.TO, DetailField.TO, DetailField.WHEN), lines.map { it.field })
+        assertTrue(lines.last().value.contains("2026"))
+        assertEquals("back to Drafts", ChatRules.warning(AiProposal("p", AiRisk.CONFIRM, cancel), Words))
+        // A send taken back that could not be done is one write: tried again, nothing to undo.
+        val failed = ChatRules.applyFailed(cancel, CoreException.Temporary("offline"))
+        assertTrue(failed is CardState.Failed && failed.canRetry && !failed.canUndo)
+
+        val trust = AiChange.TrustSender("ann@example.test", listOf(ref("m1")))
+        assertEquals(ChangeKind.TRUST_SENDER, ChatRules.kind(trust))
+        assertEquals(listOf("ann@example.test", "pictures load"), ChatRules.detailLines(trust, Words, Locale.UK, zone).map { it.value })
+        assertEquals("trust ann@example.test", ChatRules.warning(AiProposal("p", AiRisk.CONFIRM, trust), Words))
+        assertEquals("TRUST_SENDER ann@example.test?", ChatRules.title(trust, Words))
+        val untrust = AiChange.UntrustSender("ann@example.test")
+        assertEquals(ChangeKind.UNTRUST_SENDER, ChatRules.kind(untrust))
+        assertEquals(listOf("ann@example.test", "pictures wait"), ChatRules.detailLines(untrust, Words, Locale.UK, zone).map { it.value })
+        assertNull(ChatRules.warning(AiProposal("p", AiRisk.CHANGE, untrust), Words))
+
+        assertEquals(StepKind.SCHEDULED, ChatRules.stepKind(AiToolKind.LIST_SCHEDULED))
+        assertEquals(StepKind.PICTURES, ChatRules.stepKind(AiToolKind.LIST_TRUSTED_SENDERS))
+        for (tool in listOf(AiToolKind.CANCEL_SCHEDULED, AiToolKind.TRUST_SENDER, AiToolKind.UNTRUST_SENDER)) {
+            assertEquals(StepKind.SUGGEST, ChatRules.stepKind(tool))
+        }
+    }
+
+    @Test fun sendingAndMaskedAddressCardsShowEveryFieldAndWarn() {
+        val zone = java.time.ZoneId.of("UTC")
+        val old = uniffi.kweb_core.AiIdentityFields("Me", "", "-- Me")
+        val sender = AiChange.ChangeSendingAddress("i1", "me@example.test", old, old.copy(signature = "Best, Me"))
+        assertEquals(ChangeKind.CHANGE_SENDER, ChatRules.kind(sender))
+        assertTrue(ChatRules.isSetting(sender))
+        assertEquals("new signature", ChatRules.warning(AiProposal("p", AiRisk.CONFIRM, sender), Words))
+        assertEquals(
+            listOf(
+                DetailLine(DetailField.MAIL, "me@example.test"),
+                DetailLine(DetailField.NAME, "Me"),
+                DetailLine(DetailField.ANSWERS, "(none)"),
+                DetailLine(DetailField.SIGNATURE, "Best, Me"),
+                DetailLine(DetailField.BEFORE, "-- Me"),
+            ),
+            ChatRules.detailLines(sender, Words, Locale.UK, zone),
+        )
+        val renamed = sender.copy(after = old.copy(name = "Me Too"))
+        assertNull(ChatRules.warning(AiProposal("p", AiRisk.CHANGE, renamed), Words))
+        val made = AiChange.CreateMaskedAddress("News", "news.test")
+        assertEquals("no undo", ChatRules.warning(AiProposal("p", AiRisk.CONFIRM, made), Words))
+        assertEquals(listOf(DetailField.NOTES, DetailField.SITE), ChatRules.detailLines(made, Words, Locale.UK, zone).map { it.field })
+        // A new address whose answer was lost is not tried again: a second one would be made.
+        val lost = ChatRules.applyFailed(made, CoreException.Temporary("offline"))
+        assertTrue(lost is CardState.Failed && !lost.canRetry && !lost.canUndo)
+        val on = uniffi.kweb_core.AiMaskedFields("Shop", true)
+        val off = AiChange.ChangeMaskedAddress("mk1", "x@mask.test", on, on.copy(enabled = false))
+        assertEquals(DetailLine(DetailField.BEFORE, "On"), ChatRules.detailLines(off, Words, Locale.UK, zone).last())
+        assertEquals("masked off", ChatRules.warning(AiProposal("p", AiRisk.CONFIRM, off), Words))
+        val delete = AiChange.DeleteMaskedAddress("mk1", "x@mask.test", "shop.test", on)
+        assertEquals(ChangeKind.DELETE_MASKED, ChatRules.kind(delete))
+        assertEquals("delete masked", ChatRules.warning(AiProposal("p", AiRisk.CONFIRM, delete), Words))
+        assertEquals(StepKind.ADDRESSES, ChatRules.stepKind(AiToolKind.LIST_MASKED_ADDRESSES))
+        assertEquals(StepKind.SUGGEST, ChatRules.stepKind(AiToolKind.CHANGE_SENDING_ADDRESS))
     }
 
     private val ann = uniffi.kweb_core.AiRecipient("Ann", "ann@example.test", true)
@@ -718,6 +827,11 @@ class ChatRulesTest {
         // The card is the record: reminders, if the record has any, are shown.
         val alerts = ChatRules.eventLines(event().copy(alertMinutes = listOf(15u, 60u)), "Private", locale, "Europe/Berlin", Words)
         assertEquals(ChatRules.EventLine(EventField.REMINDERS, "15 minutes before, 60 minutes before"), alerts.last())
+        // How it repeats is said whole, after the reminders.
+        val rule = uniffi.kweb_core.RepeatRule(uniffi.kweb_core.Frequency.WEEKLY, 2u, listOf("mo", "fr"), "2027-03-01", null)
+        val repeating = ChatRules.eventLines(event().copy(alertMinutes = listOf(15u), repeat = rule), "Private", locale, "Europe/Berlin", Words)
+        assertEquals(listOf(EventField.REMINDERS, EventField.REPEATS), repeating.takeLast(2).map { it.field })
+        assertEquals("every 2 WEEKLY mo fr until 2027-03-01", repeating.last().value)
     }
 
     // ---- steps ----
@@ -888,5 +1002,43 @@ class ChatRulesTest {
         assertEquals(false, (refused as CardState.Failed).canRetry)
         assertEquals(StepKind.SUGGEST, ChatRules.stepKind(AiToolKind.ADD_FILTER))
         assertEquals(StepKind.FILTERS, ChatRules.stepKind(AiToolKind.LIST_FILTERS))
+    }
+
+    @Test
+    fun folder_label_and_rule_order_cards_show_what_changes_and_deleting_warns() {
+        val utc = java.time.ZoneId.of("UTC")
+        val rename = AiChange.RenameFolder("w", "Work", "Jobs", "")
+        assertEquals(ChangeKind.RENAME_FOLDER, ChatRules.kind(rename))
+        assertTrue(ChatRules.isSetting(rename))
+        assertEquals(
+            listOf(DetailLine(DetailField.NAME, "Jobs"), DetailLine(DetailField.BEFORE, "Work"), DetailLine(DetailField.IN, "Top level")),
+            ChatRules.detailLines(rename, Words, Locale.UK, utc),
+        )
+        val move = AiChange.MoveFolder("t", "Taxes", "w", "Work", null, "")
+        assertEquals(
+            listOf(DetailLine(DetailField.NAME, "Taxes"), DetailLine(DetailField.IN, "Top level"), DetailLine(DetailField.BEFORE, "Work")),
+            ChatRules.detailLines(move, Words, Locale.UK, utc),
+        )
+        val delete = AiChange.DeleteFolder("o", "Old", "w", "Work")
+        assertEquals("delete folder", ChatRules.warning(proposal("1", delete, AiRisk.CONFIRM), Words))
+        val label = AiChange.DeleteLabel("todo", "To do")
+        assertEquals("delete label", ChatRules.warning(proposal("2", label, AiRisk.CONFIRM), Words))
+        assertEquals(listOf(DetailLine(DetailField.NAME, "To do")), ChatRules.detailLines(label, Words, Locale.UK, utc))
+        val bell = AiChange.FolderNotify("w", "Work", false)
+        assertEquals(ChangeKind.FOLDER_NOTIFY_OFF, ChatRules.kind(bell))
+        assertEquals(DetailLine(DetailField.STATE, "Off"), ChatRules.detailLines(bell, Words, Locale.UK, utc)[1])
+
+        val moved = AiChange.MoveFilter("r1", rule, listOf("r1", "r2", "r3"), 1u, 3u)
+        assertEquals(ChangeKind.MOVE_FILTER, ChatRules.kind(moved))
+        val lines = ChatRules.detailLines(moved, Words, Locale.UK, utc)
+        assertEquals(DetailLine(DetailField.NAME, "News"), lines.first())
+        assertEquals(listOf(DetailLine(DetailField.POSITION, "3 of 3"), DetailLine(DetailField.BEFORE, "1 of 3")), lines.takeLast(2))
+        val removed = AiChange.RemoveFilter("r1", rule)
+        assertEquals("remove rule", ChatRules.warning(proposal("3", removed, AiRisk.CONFIRM), Words))
+        assertTrue(ChatRules.canApprove(removed))
+        assertFalse(ChatRules.canApprove(AiChange.RemoveFilter("r1", "not json")))
+        assertFalse(ChatRules.canApprove(AiChange.MoveFilter("r1", "not json", listOf("r1"), 1u, 1u)))
+        assertEquals(StepKind.SUGGEST, ChatRules.stepKind(AiToolKind.DELETE_FOLDER))
+        assertEquals(StepKind.SUGGEST, ChatRules.stepKind(AiToolKind.MOVE_FILTER))
     }
 }

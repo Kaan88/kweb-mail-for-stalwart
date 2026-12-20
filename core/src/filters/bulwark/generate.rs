@@ -4,14 +4,15 @@
 //! would see another script than the one it wrote.
 //!
 //! Nothing a user types can add a statement: every string is escaped as Bulwark escapes it
-//! (`"` and `\`), a rule name is one line, numbers and header names are checked, and the JSON
-//! in the metadata comment cannot contain `*/`.
+//! (`"` and `\`), a value that names one line is written on one line, a rule name is one line,
+//! numbers and header names are checked, and the JSON in the metadata comment cannot contain
+//! `*/`.
 
 use std::collections::BTreeSet;
 
 use super::{
     json::J,
-    model::{s, uses_regex, values_of, Audience, Forward, Metadata, Rule, METADATA_BEGIN, METADATA_END},
+    model::{s, single_line, uses_regex, values_of, Audience, Forward, Metadata, Rule, METADATA_BEGIN, METADATA_END},
     period::{period_tests, supports_periods, PERIOD_REQUIRES},
 };
 
@@ -88,6 +89,40 @@ fn quoted(value: &str) -> String {
     format!("\"{}\"", escape_string(value))
 }
 
+thread_local! {
+    /// Set only inside [`generate_before_1_24`].
+    static KEEP_LINE_BREAKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A value that names one line, as it is written: on one line ([`single_line`]), or as it was
+/// when [`generate_before_1_24`] is writing.
+fn one_line(value: &str) -> String {
+    match KEEP_LINE_BREAKS.with(std::cell::Cell::get) {
+        true => value.to_string(),
+        false => single_line(value),
+    }
+}
+
+/// [`quoted`] after [`one_line`].
+fn quoted_line(value: &str) -> String {
+    quoted(&one_line(value))
+}
+
+/// The script as Bulwark 1.22 and 1.23 (and this app before) wrote it: a value that names one
+/// line kept its line breaks. Only for recognising such a script when it is read; a save writes
+/// with [`generate`].
+pub fn generate_before_1_24(meta: &Metadata, external: &str, opts: &Options) -> String {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            KEEP_LINE_BREAKS.with(|k| k.set(false));
+        }
+    }
+    KEEP_LINE_BREAKS.with(|k| k.set(true));
+    let _reset = Reset;
+    generate(meta, external, opts)
+}
+
 /// JavaScript's `\s`.
 fn js_space(c: char) -> bool {
     matches!(
@@ -153,8 +188,8 @@ pub fn condition_header_name(c: &J) -> Option<String> {
 
 fn string_arg(values: &[String], transform: impl Fn(&str) -> String) -> String {
     match values {
-        [one] => quoted(&transform(one)),
-        _ => format!("[{}]", values.iter().map(|v| quoted(&transform(v))).collect::<Vec<_>>().join(", ")),
+        [one] => quoted_line(&transform(one)),
+        _ => format!("[{}]", values.iter().map(|v| quoted_line(&transform(v))).collect::<Vec<_>>().join(", ")),
     }
 }
 
@@ -249,9 +284,9 @@ fn is_flag_action(a: &J) -> bool {
 }
 
 fn fileinto_target(a: &J, use_mailbox_id: bool) -> String {
-    let path = quoted(s(a, "value").unwrap_or(""));
+    let path = quoted_line(s(a, "value").unwrap_or(""));
     match s(a, "mailboxId").filter(|id| !id.is_empty()) {
-        Some(id) if use_mailbox_id => format!(":mailboxid {} {path}", quoted(id)),
+        Some(id) if use_mailbox_id => format!(":mailboxid {} {path}", quoted_line(id)),
         _ => path,
     }
 }
@@ -273,11 +308,11 @@ fn action_lines(actions: &[J], use_mailbox_id: bool) -> Vec<String> {
                 "copy" => format!("fileinto :copy {};", fileinto_target(a, use_mailbox_id)),
                 "forward" => {
                     let copy = if a.get("keepCopy").is_some_and(J::truthy) { ":copy " } else { "" };
-                    format!("redirect {copy}{};", quoted(s(a, "value").unwrap_or("")))
+                    format!("redirect {copy}{};", quoted_line(s(a, "value").unwrap_or("")))
                 }
                 "mark_read" => "addflag \"\\\\Seen\";".to_string(),
                 "star" => "addflag \"\\\\Flagged\";".to_string(),
-                "add_label" => format!("addflag \"$label:{}\";", escape_string(s(a, "value").unwrap_or(""))),
+                "add_label" => format!("addflag \"$label:{}\";", escape_string(&one_line(s(a, "value").unwrap_or("")))),
                 "discard" => "discard;".to_string(),
                 "reject" => format!("reject {};", quoted(s(a, "value").unwrap_or(""))),
                 "keep" => "fileinto \"INBOX\";".to_string(),
@@ -470,10 +505,10 @@ pub fn generate(meta: &Metadata, external: &str, opts: &Options) -> String {
         lines.push(String::new());
         lines.push("# Vacation auto-reply".into());
         // Stalwart 1.2 counts "managed" as included only through a literal name without :global.
-        let include = format!("include :personal :optional {};", quoted(opts.script_name()));
+        let include = format!("include :personal :optional {};", quoted_line(opts.script_name()));
         match narrowed {
             Some((a, period)) => {
-                let domains = a.domains.iter().map(|d| quoted(d)).collect::<Vec<_>>().join(", ");
+                let domains = a.domains.iter().map(|d| quoted_line(d)).collect::<Vec<_>>().join(", ");
                 let not = if a.only == "external" { "not " } else { "" };
                 let senders = format!("{not}envelope :domain :is \"from\" [{domains}]");
                 match period.len() {
@@ -493,7 +528,7 @@ pub fn generate(meta: &Metadata, external: &str, opts: &Options) -> String {
         lines.push("# Vacation auto-reply".into());
         let mut parts = Vec::new();
         if let Some(subject) = v.get("subject").and_then(J::as_str).filter(|x| !x.is_empty()) {
-            parts.push(format!(":subject {}", quoted(subject)));
+            parts.push(format!(":subject {}", quoted_line(subject)));
         }
         parts.push(quoted(v.get("textBody").and_then(J::as_str).unwrap_or("")));
         lines.push(format!("vacation {};", parts.join(" ")));
@@ -514,7 +549,7 @@ pub fn generate(meta: &Metadata, external: &str, opts: &Options) -> String {
         lines.push(VACATION_FORWARD_MARKER.into());
         lines.push(format!("if {test} {{"));
         let copy = if f.keep_copy { ":copy " } else { "" };
-        lines.push(format!("    redirect {copy}{};", quoted(&f.to)));
+        lines.push(format!("    redirect {copy}{};", quoted_line(&f.to)));
         if !f.keep_copy {
             lines.push("    stop;".into());
         }

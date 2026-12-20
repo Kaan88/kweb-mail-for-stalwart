@@ -443,11 +443,15 @@ fn drive(
             if let Some(step) = toolbox.describe(call) {
                 on_step(step);
             }
-            // What a tool returns about mail or calendar entries is text a sender may have written.
+            // What a tool returns about mail or calendar entries is text a sender may have written: so is the
+            // subject of a scheduled reply, a trusted sender's address, and a masked address's site.
             if matches!(
                 tools::kind_of(&call.name),
                 Some(
                     AiToolKind::SearchMail
+                        | AiToolKind::ListScheduled
+                        | AiToolKind::ListTrustedSenders
+                        | AiToolKind::ListMaskedAddresses
                         | AiToolKind::ListMessages
                         | AiToolKind::ReadMessage
                         | AiToolKind::ReadThread
@@ -1040,6 +1044,16 @@ mod tests {
     }
 
     #[test]
+    fn lists_of_scheduled_mail_trusted_senders_and_masked_addresses_count_as_reading_mail() {
+        for tool in ["list_scheduled", "list_trusted_senders", "list_masked_addresses"] {
+            let mut chat = Chat::new("c1", "a");
+            let mut model = Scripted::new(vec![asks(vec![call("1", tool, json!({}))]), says("ok")]);
+            let _ = go(&mut chat, "what is there", &mut model, &Fake::default()).0;
+            assert!(chat.mail_seen, "{tool}: subjects and addresses are written by senders");
+        }
+    }
+
+    #[test]
     fn five_suggestions_per_message_and_each_waits_for_a_tap() {
         let mut chat = Chat::new("c1", "a");
         let calls = (0..7).map(|n| call(&format!("c{n}"), "change", json!({ "n": n }))).collect();
@@ -1182,7 +1196,7 @@ mod tests {
         fn list(&self, _: &str, _: u32) -> Result<Vec<MessageHeader>> {
             Ok(Vec::new())
         }
-        fn search(&self, _: &str, _: Option<&str>, _: u32) -> Result<SearchResult> {
+        fn search(&self, _: &str, _: &crate::model::SearchFilter, _: u32) -> Result<SearchResult> {
             Ok(SearchResult { messages: Vec::new(), from_cache: false })
         }
         fn header(&self, _: &str) -> Result<Option<MessageHeader>> {

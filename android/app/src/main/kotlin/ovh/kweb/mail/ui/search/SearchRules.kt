@@ -52,6 +52,7 @@ object SearchRules {
         hasAttachment = filters.hasAttachment,
         afterSecs = filters.date.days?.let { nowSecs - it * DAY_SECONDS },
         unreadOnly = filters.unreadOnly,
+        beforeSecs = null,
     )
 
     /** "This folder" counts only while the search has a folder to be in. */

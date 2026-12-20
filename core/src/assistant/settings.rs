@@ -68,6 +68,9 @@ pub struct Profile {
     /// The effort levels the service listed, from the last list of models it gave. `effort` is
     /// sent only when these say the model at this address takes it.
     pub levels: Levels,
+    /// A ChatGPT sign-in: the address is [`super::chatgpt::API`], the key is the grant, and requests
+    /// use the Responses API. Made only by the sign-in, never by a save.
+    pub chatgpt: bool,
 }
 
 /// The most models whose levels are kept.
@@ -204,8 +207,11 @@ impl Stored {
                     has_key: false,
                     consented: s.consented,
                     active: s.id == self.active,
+                    chatgpt: s.chatgpt,
                 })
                 .collect(),
+            chatgpt: p.chatgpt,
+            chatgpt_account: String::new(),
         }
     }
 }
@@ -427,6 +433,7 @@ pub fn normalise(mut s: AiSettings) -> Result<AiSettings> {
     s.has_key = false;
     s.tools_unsupported = false;
     s.services.clear();
+    s.chatgpt_account.clear();
     s.instructions = clean_instructions(&s.instructions)?;
     if s.base_url.is_empty() {
         if s.enabled {
@@ -785,6 +792,7 @@ mod tests {
                     base_url: "https://a.example/v1".into(),
                     models: [("m".to_string(), vec![AiEffort::Low, AiEffort::Max])].into(),
                 },
+                chatgpt: false,
             }],
             ..Stored::default()
         };

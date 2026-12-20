@@ -36,13 +36,16 @@ use crate::{
     model::{
         Action, Agenda, AiAbout, AiActionMode, AiApplied, AiAutoResult, AiChange, AiChatEnd, AiChatMessage,
         AiChatOpened, AiChatSummary, AiChatTurn, AiDraftEdit, AiFinding, AiSettings, AiStep, AwayMessage, Calendar,
-        EventDetail, EventInput, Label, Mailbox, MessageBody, MessageHeader, SearchResult,
+        EventDetail, EventInput, Label, Mailbox, MessageBody, MessageHeader, SearchFilter, SearchResult,
     },
     sync, Error, Result,
 };
 
 /// The longest one tool, an apply or an undo waits for the mail server.
 const TOOL_BUDGET: Duration = Duration::from_secs(30);
+
+const FOLDER_GONE: &str = "that folder is no longer there";
+const FOLDER_CHANGED: &str = "the folder changed since; change it in the folder settings";
 
 /// What the id of a card of a sparkle run starts with (`sparkle~<run id>:<number>`). A chat is never
 /// given an id that starts with it, so the two lists of cards never hold the same id.
@@ -94,27 +97,28 @@ impl Reader for CoreReader<'_> {
         self.core.store.list_messages(self.check()?, mailbox_id, limit, 0)
     }
 
-    fn search(&self, query: &str, mailbox_id: Option<&str>, limit: u32) -> Result<SearchResult> {
+    fn search(&self, query: &str, narrow: &SearchFilter, limit: u32) -> Result<SearchResult> {
         let account_id = self.check()?;
         let query = query.trim();
-        if query.is_empty() {
+        // No words and nothing that narrows: nothing is asked for, as in `Core::search_with`.
+        if query.is_empty() && !narrow.narrows() {
             return Ok(SearchResult { messages: Vec::new(), from_cache: false });
         }
         let store = &self.core.store;
         // A folder that is not there is refused in words, as in `Core::search_with`.
-        if let Some(id) = mailbox_id {
+        for id in &narrow.mailbox_ids {
             if store.get_mailbox(account_id, id)?.is_none() {
                 return Err(Error::invalid("that folder no longer exists"));
             }
         }
         let found = self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move {
-            sync::search(&conn, store, account_id, query, mailbox_id, limit as usize).await
+            sync::search_with(&conn, store, account_id, query, narrow, limit as usize).await
         });
         match found {
             Ok(messages) => Ok(SearchResult { messages, from_cache: false }),
             Err(e @ (Error::SignInNeeded { .. } | Error::Invalid { .. })) => Err(e),
             Err(_) => {
-                let messages = store.search_messages(self.check()?, query, mailbox_id, limit)?;
+                let messages = store.search_messages_with(self.check()?, query, narrow, limit)?;
                 Ok(SearchResult { messages, from_cache: true })
             }
         }
@@ -289,11 +293,34 @@ impl Reader for CoreReader<'_> {
         self.core.store.contact_card_put(&account_id, &entry)?;
         Ok(entry.contact)
     }
+
+    fn scheduled_sends(&self) -> Result<Vec<crate::model::ScheduledSend>> {
+        let account_id = self.check()?;
+        let store = &self.core.store;
+        self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move {
+            crate::compose::later::scheduled_list(&conn, store, account_id).await
+        })
+    }
+
+    fn trusted_senders(&self) -> Result<Vec<String>> {
+        self.core.store.remote_allowed_senders(self.check()?)
+    }
+
+    fn identities(&self) -> Result<Vec<crate::model::IdentityDetail>> {
+        self.check()?;
+        self.core.identity_details()
+    }
+
+    fn masked_addresses(&self) -> Result<crate::model::MaskedAddresses> {
+        self.check()?;
+        self.core.masked_addresses()
+    }
 }
 
-/// What an approved suggestion is done with. Made by `ai_apply` and `ai_undo` only. It cannot
-/// delete mail; of events it can add one and take that one back, and of the user's own tasks it
-/// can mark, move the due time or delete one (each only through `assistant::tasks`).
+/// What an approved suggestion is done with. Made by `ai_apply` and `ai_undo` only. It deletes
+/// mail only through `destroy_messages` (a few messages already in the Trash or Junk, from its own
+/// card); of events it can add one and take that one back, and of the user's own tasks it can
+/// mark, move the due time or delete one (each only through `assistant::tasks`).
 struct CoreWriter<'a> {
     core: &'a Core,
     account_id: String,
@@ -610,6 +637,38 @@ impl Writer for CoreWriter<'_> {
         result
     }
 
+    fn mark_folder_read(&self, mailbox_id: &str) -> Result<Vec<String>> {
+        let account_id = self.check()?;
+        if self.core.store.get_mailbox(account_id, mailbox_id)?.is_none() {
+            return Err(Error::invalid("that folder no longer exists"));
+        }
+        self.core.mark_all_read(vec![mailbox_id.to_string()])
+    }
+
+    fn destroy_messages(&self, ids: &[String]) -> Result<()> {
+        let account_id = self.check()?;
+        // Guarded here too, not only by the card: a few messages, each in the Trash or Junk alone.
+        if ids.is_empty() || ids.len() > crate::assistant::mail_acts::DESTROY_MOST {
+            return Err(Error::invalid("at most 20 messages are deleted for good at once"));
+        }
+        let folders = self.core.store.list_mailboxes(account_id)?;
+        let mut destroy = Vec::with_capacity(ids.len());
+        for id in ids {
+            let message = self
+                .core
+                .store
+                .get_message(account_id, id)?
+                .ok_or_else(|| Error::invalid("one of these messages is no longer there"))?;
+            if !crate::assistant::mail_acts::binned(&message, &folders) {
+                return Err(Error::invalid("only mail in the Trash or Junk is deleted for good"));
+            }
+            destroy.push(Action::Destroy { message_id: id.clone() });
+        }
+        let result = actions::submit_all(&self.core.store, account_id, &destroy);
+        self.core.poke();
+        result
+    }
+
     fn respond_to_event(&self, id: &str, answer: &str, expect: Option<&str>) -> Result<()> {
         self.check()?;
         if let Some(expect) = expect {
@@ -644,6 +703,67 @@ impl Writer for CoreWriter<'_> {
         self.check()?;
         // Without its mail: a folder that holds mail or folders now is refused by the server's check.
         self.core.delete_mailbox(id.to_string(), false)
+    }
+
+    fn rename_folder(&self, id: &str, from: &str, to: &str) -> Result<()> {
+        let account_id = self.check()?;
+        let folder = self.core.store.get_mailbox(account_id, id)?.ok_or_else(|| Error::invalid(FOLDER_GONE))?;
+        if folder.name == to {
+            return Ok(());
+        }
+        if folder.name != from {
+            return Err(Error::invalid(FOLDER_CHANGED));
+        }
+        // The app's own path: a folder with a role is refused there too.
+        self.core.rename_mailbox(id.to_string(), to.to_string())
+    }
+
+    fn move_folder(&self, id: &str, from: Option<&str>, to: Option<&str>) -> Result<()> {
+        let account_id = self.check()?;
+        let folder = self.core.store.get_mailbox(account_id, id)?.ok_or_else(|| Error::invalid(FOLDER_GONE))?;
+        if folder.parent_id.as_deref() == to {
+            return Ok(());
+        }
+        if folder.parent_id.as_deref() != from {
+            return Err(Error::invalid(FOLDER_CHANGED));
+        }
+        self.core.move_mailbox(id.to_string(), to.map(str::to_string))
+    }
+
+    fn delete_folder(&self, id: &str) -> Result<()> {
+        self.check()?;
+        // Never with its mail: the core asks the server and refuses a folder that holds mail or
+        // folders now, and one with a role.
+        self.core.delete_mailbox(id.to_string(), false)
+    }
+
+    fn set_folder_notify(&self, id: &str, on: bool) -> Result<()> {
+        self.check()?;
+        // The folder bell's own path, so the notification rules hold as for the user's switch.
+        self.core.set_mailbox_notify(id.to_string(), on)
+    }
+
+    fn delete_label(&self, id: &str) -> Result<()> {
+        self.check()?;
+        self.core.delete_label(id.to_string())
+    }
+
+    fn restore_label(&self, label: &Label) -> Result<()> {
+        let account_id = self.check()?;
+        let lower = label.name.to_lowercase();
+        if self.core.label_list(account_id)?.iter().any(|l| l.id == label.id || l.name.to_lowercase() == lower) {
+            return Err(Error::invalid("there is a label with that name again, so it is left as it is"));
+        }
+        let mut kept = self.core.kept_labels(account_id)?;
+        if !kept.iter().any(|l| l.id == label.id) {
+            kept.push(label.clone());
+            self.core.write_json(account_id, crate::labels::LABELS_KEY, &kept)?;
+        }
+        let mut hidden = self.core.hidden_labels(account_id)?;
+        if hidden.remove(&label.id) {
+            self.core.write_json(account_id, crate::labels::HIDDEN_KEY, &hidden)?;
+        }
+        Ok(())
     }
 
     fn save_chat_draft(&self, spec: &crate::assistant::drafts::DraftSpec) -> Result<crate::model::Draft> {
@@ -799,6 +919,69 @@ impl Writer for CoreWriter<'_> {
         }
         Ok(())
     }
+
+    fn cancel_scheduled(&self, id: &str) -> Result<()> {
+        let account_id = self.check()?;
+        let store = &self.core.store;
+        // The app's own cancel, under the send lock: only a cancel the server confirmed makes it a
+        // draft again, and a cancel whose answer was lost leaves a note for the next pass. Unlike
+        // `Core::cancel_scheduled` it is not opened in Compose: it waits in Drafts.
+        let result = self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move {
+            let _sending = store.send_lock().lock().await;
+            crate::compose::later::cancel_scheduled(&conn, store, account_id, id).await
+        });
+        self.core.poke();
+        result.map(|_| ())
+    }
+
+    fn trust_sender(&self, address: &str) -> Result<()> {
+        // The account's own list: a shared account and S/MIME content never use it (`reading::may_load`).
+        self.core.store.remote_allow_sender(self.check()?, address)
+    }
+
+    fn untrust_sender(&self, address: &str) -> Result<()> {
+        self.core.store.remote_forget_sender(self.check()?, address)
+    }
+
+    fn identities_now(&self) -> Result<Vec<crate::model::IdentityDetail>> {
+        self.check()?;
+        self.core.identity_details()
+    }
+
+    fn save_identity(&self, id: &str, fields: &crate::model::AiIdentityFields) -> Result<()> {
+        self.check()?;
+        // Only an existing address is changed: its address is never written (`email` counts only
+        // when one is made).
+        self.core
+            .save_identity(
+                Some(id.to_string()),
+                fields.name.clone(),
+                String::new(),
+                fields.reply_to.clone(),
+                fields.signature.clone(),
+            )
+            .map(drop)
+    }
+
+    fn masked_now(&self) -> Result<crate::model::MaskedAddresses> {
+        self.check()?;
+        self.core.masked_addresses()
+    }
+
+    fn create_masked_address(&self, description: &str, for_domain: &str) -> Result<String> {
+        self.check()?;
+        Ok(self.core.create_masked_address(description.to_string(), for_domain.to_string(), String::new())?.email)
+    }
+
+    fn update_masked_address(&self, id: &str, enabled: bool, description: Option<&str>) -> Result<()> {
+        self.check()?;
+        self.core.update_masked_address(id.to_string(), enabled, description.map(str::to_string))
+    }
+
+    fn delete_masked_address(&self, id: &str) -> Result<()> {
+        self.check()?;
+        self.core.delete_masked_address(id.to_string())
+    }
 }
 
 /// The service as the loop sees it: one request per turn, always to the one endpoint of this
@@ -953,7 +1136,7 @@ impl Core {
         chat::check_text(&text)?;
         let zone = jmap::check_span(0, 1, &time_zone)?;
         // The one endpoint of this send: every turn, and a retry without tools, goes there.
-        let endpoint = assistant::endpoint(&settings, &*self.secrets)?;
+        let endpoint = self.ai_endpoint(&settings)?;
         let origin = origin_of(&settings);
         // The run works on a copy. How many tap outcomes the copy holds (they are told to the
         // model and cleared) is noted, so that the commit keeps the ones that come meanwhile.
@@ -1448,6 +1631,11 @@ impl Core {
             (Ok(_), _) => (State::Applied(applied.undo), Some(done)),
             // Nothing was saved: the suggestion stays open and can be tried again.
             (Err(_), AiChange::AddEvent { .. }) => (State::Pending, None),
+            // A new masked address whose answer did not come may have been made: never tried again
+            // from this card, so that a second one is not made.
+            (Err(Error::Temporary { .. }), AiChange::CreateMaskedAddress { .. }) => {
+                (State::Failed(None), Some("may have been done"))
+            }
             // One write that did not go through: nothing changed, so it can be tried again.
             // A task: a refusal closes the card, as the app shows it; a delete whose outcome is not
             // known keeps its copy to make it again; anything else can be tried again.
@@ -1516,11 +1704,15 @@ impl Core {
     }
 }
 
-/// A change of the user's calendar (a task or an event), a draft or a contact: one write each,
-/// whose refusal closes its card.
+/// A change of the user's calendar (a task or an event), a draft, a contact, a scheduled message
+/// taken back, a trusted sender, a sending address or a masked address: one write each, whose
+/// refusal closes its card.
 fn calendar_change(change: &AiChange) -> bool {
     crate::assistant::tasks::is_own(change)
         || crate::assistant::events::is_own(change)
         || crate::assistant::drafts::is_own(change)
         || crate::assistant::people::is_own(change)
+        || crate::assistant::scheduled::is_own(change)
+        || crate::assistant::pictures::is_own(change)
+        || crate::assistant::senders::is_own(change)
 }

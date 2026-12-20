@@ -435,12 +435,15 @@ object ChatRules {
         val refused = error is CoreException.Invalid
         // An event, a filter, the away message, a label or a folder is one write: when it failed nothing was done.
         val single = change is AiChange.AddEvent || isSetting(change)
+        // A new masked address whose answer was lost may have been made: the core closes its card, so no second try.
+        val once = change is AiChange.CreateMaskedAddress
         // A delete whose answer was lost may have happened: the core keeps the task's copy, so Undo stays offered.
         val maybeDone = (change is AiChange.DeleteTask || change is AiChange.DeleteEvent || change is AiChange.DeleteContact || change is AiChange.ChangeContact) && !refused
         return CardState.Failed(
             message(error, R.string.chat_apply_failed),
-            canUndo = !refused && (!single || maybeDone),
-            canRetry = !refused && single,
+            // Mail deleted for good has no Undo; mail marked not spam keeps none after a failure either.
+            canUndo = !refused && (!single || maybeDone) && change !is AiChange.DeleteForever && change !is AiChange.NotSpam,
+            canRetry = !refused && single && !once,
         )
     }
 
@@ -487,6 +490,11 @@ object ChatRules {
         TASK_DONE, TASK_UNDONE, TASK_DUE, DELETE_TASK, CHANGE_EVENT, DELETE_EVENT,
         ANSWER_INVITATION, REPORT_SPAM, BLOCK_SENDER, UNSUBSCRIBE, MOVE_TO_TRASH,
         SAVE_DRAFT, ADD_CONTACT, CHANGE_CONTACT, DELETE_CONTACT,
+        MARK_FOLDER_READ, NOT_SPAM, DELETE_FOREVER,
+        RENAME_FOLDER, MOVE_FOLDER, DELETE_FOLDER, FOLDER_NOTIFY_ON, FOLDER_NOTIFY_OFF, DELETE_LABEL,
+        MOVE_FILTER, REMOVE_FILTER,
+        CANCEL_SCHEDULED, TRUST_SENDER, UNTRUST_SENDER,
+        CHANGE_SENDER, NEW_MASKED, CHANGE_MASKED, DELETE_MASKED,
     }
 
     fun kind(change: AiChange): ChangeKind = when (change) {
@@ -517,6 +525,23 @@ object ChatRules {
         is AiChange.AddContact -> ChangeKind.ADD_CONTACT
         is AiChange.ChangeContact -> ChangeKind.CHANGE_CONTACT
         is AiChange.DeleteContact -> ChangeKind.DELETE_CONTACT
+        is AiChange.MarkFolderRead -> ChangeKind.MARK_FOLDER_READ
+        is AiChange.NotSpam -> ChangeKind.NOT_SPAM
+        is AiChange.DeleteForever -> ChangeKind.DELETE_FOREVER
+        is AiChange.RenameFolder -> ChangeKind.RENAME_FOLDER
+        is AiChange.MoveFolder -> ChangeKind.MOVE_FOLDER
+        is AiChange.DeleteFolder -> ChangeKind.DELETE_FOLDER
+        is AiChange.FolderNotify -> if (change.on) ChangeKind.FOLDER_NOTIFY_ON else ChangeKind.FOLDER_NOTIFY_OFF
+        is AiChange.DeleteLabel -> ChangeKind.DELETE_LABEL
+        is AiChange.MoveFilter -> ChangeKind.MOVE_FILTER
+        is AiChange.RemoveFilter -> ChangeKind.REMOVE_FILTER
+        is AiChange.CancelScheduled -> ChangeKind.CANCEL_SCHEDULED
+        is AiChange.TrustSender -> ChangeKind.TRUST_SENDER
+        is AiChange.UntrustSender -> ChangeKind.UNTRUST_SENDER
+        is AiChange.ChangeSendingAddress -> ChangeKind.CHANGE_SENDER
+        is AiChange.CreateMaskedAddress -> ChangeKind.NEW_MASKED
+        is AiChange.ChangeMaskedAddress -> ChangeKind.CHANGE_MASKED
+        is AiChange.DeleteMaskedAddress -> ChangeKind.DELETE_MASKED
     }
 
     /** A change of the filters, the away message, or a new label or folder: shown as fields, never automatic. */
@@ -525,7 +550,12 @@ object ChatRules {
         is AiChange.CreateLabel, is AiChange.CreateFolder, is AiChange.TaskDone, is AiChange.TaskDue,
         is AiChange.DeleteTask, is AiChange.ChangeEvent, is AiChange.DeleteEvent, is AiChange.AnswerInvitation,
         is AiChange.BlockSender, is AiChange.Unsubscribe, is AiChange.SaveDraft, is AiChange.AddContact,
-        is AiChange.ChangeContact, is AiChange.DeleteContact -> true
+        is AiChange.ChangeContact, is AiChange.DeleteContact, is AiChange.MarkFolderRead, is AiChange.RenameFolder, is AiChange.MoveFolder,
+        is AiChange.DeleteFolder, is AiChange.FolderNotify, is AiChange.DeleteLabel, is AiChange.MoveFilter,
+        is AiChange.RemoveFilter, is AiChange.CancelScheduled, is AiChange.TrustSender,
+        is AiChange.UntrustSender,
+        is AiChange.ChangeSendingAddress, is AiChange.CreateMaskedAddress, is AiChange.ChangeMaskedAddress,
+        is AiChange.DeleteMaskedAddress -> true
         else -> false
     }
 
@@ -540,6 +570,9 @@ object ChatRules {
         is AiChange.MoveToTrash -> change.messages
         is AiChange.BlockSender -> change.messages
         is AiChange.Unsubscribe -> change.messages
+        is AiChange.NotSpam -> change.messages
+        is AiChange.DeleteForever -> change.messages
+        is AiChange.TrustSender -> change.messages
         else -> emptyList()
     }
 
@@ -563,6 +596,21 @@ object ChatRules {
         is AiChange.AddContact -> change.fields.name.ifBlank { change.fields.email }
         is AiChange.ChangeContact -> change.before.name.ifBlank { change.before.email }
         is AiChange.DeleteContact -> change.fields.name.ifBlank { change.fields.email }
+        is AiChange.MarkFolderRead -> change.mailboxName
+        is AiChange.RenameFolder -> change.before
+        is AiChange.MoveFolder -> change.name
+        is AiChange.DeleteFolder -> change.name
+        is AiChange.FolderNotify -> change.name
+        is AiChange.DeleteLabel -> change.name
+        is AiChange.MoveFilter -> rule(change.ruleJson)?.name.orEmpty()
+        is AiChange.RemoveFilter -> rule(change.ruleJson)?.name.orEmpty()
+        is AiChange.CancelScheduled -> change.subject
+        is AiChange.TrustSender -> change.address
+        is AiChange.UntrustSender -> change.address
+        is AiChange.ChangeSendingAddress -> change.email
+        is AiChange.CreateMaskedAddress -> change.description.ifBlank { change.forDomain }
+        is AiChange.ChangeMaskedAddress -> change.email
+        is AiChange.DeleteMaskedAddress -> change.email
         else -> ""
     }
 
@@ -575,7 +623,7 @@ object ChatRules {
 
     // ---- the fields of a filter, away or new label or folder card ----
 
-    enum class DetailField { NAME, STATE, MATCH, CONDITION, ACTION, STOP, SPAM, PERIOD, BEFORE, SUBJECT, TEXT, FROM, UNTIL, IN, DUE, WHICH, WHEN, PLACE, NOTES, SENT_TO, ANSWER, SENDER, ANSWERS, TO, CC, MAIL, PHONE }
+    enum class DetailField { NAME, STATE, MATCH, CONDITION, ACTION, STOP, SPAM, PERIOD, BEFORE, SUBJECT, TEXT, FROM, UNTIL, IN, DUE, WHICH, WHEN, PLACE, NOTES, SENT_TO, ANSWER, SENDER, ANSWERS, TO, CC, MAIL, PHONE, POSITION, SIGNATURE, SITE }
 
     data class DetailLine(val field: DetailField, val value: String)
 
@@ -695,6 +743,82 @@ object ChatRules {
                 addAll(contactLines(change.fields))
                 add(DetailLine(DetailField.IN, change.bookName))
             }
+            is AiChange.MarkFolderRead -> {
+                add(DetailLine(DetailField.IN, change.mailboxName))
+                add(DetailLine(DetailField.STATE, words.folderUnread(change.unread.toInt())))
+            }
+            is AiChange.RenameFolder -> {
+                add(DetailLine(DetailField.NAME, change.name))
+                add(DetailLine(DetailField.BEFORE, change.before))
+                add(DetailLine(DetailField.IN, change.parentName.ifBlank { words.topLevel() }))
+            }
+            is AiChange.MoveFolder -> {
+                add(DetailLine(DetailField.NAME, change.name))
+                add(DetailLine(DetailField.IN, change.parentName.ifBlank { words.topLevel() }))
+                add(DetailLine(DetailField.BEFORE, change.fromParentName.ifBlank { words.topLevel() }))
+            }
+            is AiChange.DeleteFolder -> {
+                add(DetailLine(DetailField.NAME, change.name))
+                add(DetailLine(DetailField.IN, change.parentName.ifBlank { words.topLevel() }))
+            }
+            is AiChange.FolderNotify -> {
+                add(DetailLine(DetailField.NAME, change.name))
+                add(DetailLine(DetailField.STATE, words.ruleState(change.on)))
+            }
+            is AiChange.DeleteLabel -> add(DetailLine(DetailField.NAME, change.name))
+            is AiChange.MoveFilter -> {
+                rule(change.ruleJson)?.let { addAll(ruleLines(it, words, withState = true)) }
+                add(DetailLine(DetailField.POSITION, words.rulePosition(change.position.toInt(), change.order.size)))
+                add(DetailLine(DetailField.BEFORE, words.rulePosition(change.from.toInt(), change.order.size)))
+            }
+            is AiChange.RemoveFilter -> rule(change.ruleJson)?.let { addAll(ruleLines(it, words, withState = true)) }
+            is AiChange.CancelScheduled -> {
+                add(DetailLine(DetailField.SUBJECT, change.subject.ifBlank { words.none() }))
+                change.to.forEach { add(DetailLine(DetailField.TO, it)) }
+                add(DetailLine(DetailField.WHEN, moment(change.sendAt, locale, zone)))
+            }
+            is AiChange.TrustSender -> {
+                add(DetailLine(DetailField.SENDER, change.address))
+                add(DetailLine(DetailField.ACTION, words.trustAction()))
+            }
+            is AiChange.UntrustSender -> {
+                add(DetailLine(DetailField.SENDER, change.address))
+                add(DetailLine(DetailField.ACTION, words.untrustAction()))
+            }
+            is AiChange.ChangeSendingAddress -> {
+                val (old, new) = change.before to change.after
+                add(DetailLine(DetailField.MAIL, change.email))
+                add(DetailLine(DetailField.NAME, new.name.ifBlank { words.none() }))
+                add(DetailLine(DetailField.ANSWERS, new.replyTo.ifBlank { words.none() }))
+                add(DetailLine(DetailField.SIGNATURE, new.signature.ifBlank { words.none() }))
+                val was = buildList {
+                    if (old.name != new.name) add(old.name.ifBlank { words.none() })
+                    if (old.replyTo != new.replyTo) add(old.replyTo.ifBlank { words.none() })
+                    if (old.signature != new.signature) add(old.signature.ifBlank { words.none() })
+                }
+                if (was.isNotEmpty()) add(DetailLine(DetailField.BEFORE, was.joinToString(" · ")))
+            }
+            is AiChange.CreateMaskedAddress -> {
+                if (change.description.isNotBlank()) add(DetailLine(DetailField.NOTES, change.description))
+                if (change.forDomain.isNotBlank()) add(DetailLine(DetailField.SITE, change.forDomain))
+            }
+            is AiChange.ChangeMaskedAddress -> {
+                val (old, new) = change.before to change.after
+                add(DetailLine(DetailField.MAIL, change.email))
+                add(DetailLine(DetailField.NOTES, new.description.ifBlank { words.none() }))
+                add(DetailLine(DetailField.STATE, words.ruleState(new.enabled)))
+                val was = buildList {
+                    if (old.description != new.description) add(old.description.ifBlank { words.none() })
+                    if (old.enabled != new.enabled) add(words.ruleState(old.enabled))
+                }
+                if (was.isNotEmpty()) add(DetailLine(DetailField.BEFORE, was.joinToString(" · ")))
+            }
+            is AiChange.DeleteMaskedAddress -> {
+                add(DetailLine(DetailField.MAIL, change.email))
+                if (change.fields.description.isNotBlank()) add(DetailLine(DetailField.NOTES, change.fields.description))
+                if (change.forDomain.isNotBlank()) add(DetailLine(DetailField.SITE, change.forDomain))
+                add(DetailLine(DetailField.STATE, words.ruleState(change.fields.enabled)))
+            }
             else -> {}
         }
     }
@@ -792,14 +916,27 @@ object ChatRules {
         proposal.risk != AiRisk.CONFIRM -> null
         proposal.change is AiChange.DeleteTask -> words.deleteTaskWarning()
         proposal.change is AiChange.DeleteContact -> words.deleteContactWarning()
+        proposal.change is AiChange.ChangeSendingAddress -> words.signatureWarning()
+        proposal.change is AiChange.CreateMaskedAddress -> words.newMaskedWarning()
+        proposal.change is AiChange.DeleteMaskedAddress -> words.deleteMaskedWarning()
+        // Switching an address off is the one change of a masked address that asks first.
+        proposal.change is AiChange.ChangeMaskedAddress -> words.maskedOffWarning()
         proposal.change is AiChange.AnswerInvitation -> words.replyWarning((proposal.change as AiChange.AnswerInvitation).organiser)
         proposal.change is AiChange.ReportSpam -> words.spamWarning(messages(proposal.change).size)
         proposal.change is AiChange.BlockSender -> words.blockWarning((proposal.change as AiChange.BlockSender).address)
         proposal.change is AiChange.Unsubscribe -> words.unsubscribeWarning()
         proposal.change is AiChange.MoveToTrash -> words.trashWarning(messages(proposal.change).size)
+        proposal.change is AiChange.NotSpam -> words.notSpamWarning(messages(proposal.change).size)
+        proposal.change is AiChange.DeleteForever -> words.deleteForeverWarning(messages(proposal.change).size)
+        proposal.change is AiChange.MarkFolderRead -> words.markFolderWarning()
         proposal.change is AiChange.DeleteEvent -> words.deleteEventWarning((proposal.change as AiChange.DeleteEvent).role)
         proposal.change is AiChange.ChangeEvent -> words.guestsUpdateWarning()
         proposal.change is AiChange.SetAway -> words.awayWarning()
+        proposal.change is AiChange.DeleteFolder -> words.deleteFolderWarning()
+        proposal.change is AiChange.DeleteLabel -> words.deleteLabelWarning()
+        proposal.change is AiChange.RemoveFilter -> words.removeFilterWarning()
+        proposal.change is AiChange.CancelScheduled -> words.cancelScheduledWarning()
+        proposal.change is AiChange.TrustSender -> words.trustWarning((proposal.change as AiChange.TrustSender).address)
         isSetting(proposal.change) -> words.ruleWarning()
         else -> words.warning(messages(proposal.change).size)
     }
@@ -809,6 +946,8 @@ object ChatRules {
         is AiChange.AddFilter -> rule(change.ruleJson) != null
         is AiChange.ChangeFilter -> rule(change.ruleJson) != null && rule(change.beforeJson) != null
         is AiChange.ToggleFilter -> rule(change.ruleJson) != null
+        is AiChange.MoveFilter -> rule(change.ruleJson) != null
+        is AiChange.RemoveFilter -> rule(change.ruleJson) != null
         else -> true
     }
 
@@ -822,8 +961,8 @@ object ChatRules {
     data class EventLine(val field: EventField, val value: String)
 
     /**
-     * Every field of the entry a card would add, in the order it is read; a field that is empty has no line. The core
-     * adds neither reminders nor a repeat rule, but if the record carries one it is shown: the card is the record.
+     * Every field of the entry a card would add, in the order it is read; a field that is empty has no line. Its
+     * reminders and how it repeats ("Every 2 weeks on Mon, Fri, until …") are shown whole: the card is the record.
      */
     fun eventLines(input: EventInput, calendarName: String, locale: Locale, phoneZone: String, words: ChatWords): List<EventLine> = buildList {
         add(EventLine(EventField.TITLE, input.title))
@@ -832,7 +971,7 @@ object ChatRules {
         if (input.location.isNotBlank()) add(EventLine(EventField.PLACE, input.location))
         if (input.description.isNotBlank()) add(EventLine(EventField.DESCRIPTION, input.description))
         if (input.alertMinutes.isNotEmpty()) add(EventLine(EventField.REMINDERS, input.alertMinutes.joinToString { words.reminder(it.toInt()) }))
-        if (input.repeat != null) add(EventLine(EventField.REPEATS, words.repeats()))
+        input.repeat?.let { add(EventLine(EventField.REPEATS, words.repeatRule(it, locale))) }
     }
 
     /**
@@ -869,7 +1008,7 @@ object ChatRules {
 
     // ---- steps ----
 
-    enum class StepKind { SEARCH, LIST, READ_MESSAGE, READ_THREAD, FOLDERS, LABELS, EVENTS, EVENT, OPEN, DRAFT, SUGGEST, FILTERS, AWAY, CONTACTS, OTHER }
+    enum class StepKind { SEARCH, LIST, READ_MESSAGE, READ_THREAD, FOLDERS, LABELS, EVENTS, EVENT, OPEN, DRAFT, SUGGEST, FILTERS, AWAY, CONTACTS, SCHEDULED, PICTURES, ADDRESSES, OTHER }
 
     /** What kind of line a tool gets. A tool this screen has no words for (one the core gains later) is "Working". */
     @Suppress("REDUNDANT_ELSE_IN_WHEN")
@@ -889,8 +1028,17 @@ object ChatRules {
         AiToolKind.CREATE_LABEL, AiToolKind.CREATE_FOLDER, AiToolKind.MARK_TASK, AiToolKind.CHANGE_TASK_DUE,
         AiToolKind.DELETE_TASK, AiToolKind.CHANGE_EVENT, AiToolKind.DELETE_EVENT, AiToolKind.ANSWER_INVITATION,
         AiToolKind.REPORT_SPAM, AiToolKind.BLOCK_SENDER, AiToolKind.UNSUBSCRIBE, AiToolKind.MOVE_TO_TRASH,
-        AiToolKind.SAVE_DRAFT, AiToolKind.ADD_CONTACT, AiToolKind.CHANGE_CONTACT, AiToolKind.DELETE_CONTACT -> StepKind.SUGGEST
+        AiToolKind.SAVE_DRAFT, AiToolKind.ADD_CONTACT, AiToolKind.CHANGE_CONTACT, AiToolKind.DELETE_CONTACT,
+        AiToolKind.MARK_FOLDER_READ, AiToolKind.NOT_SPAM, AiToolKind.DELETE_FOREVER -> StepKind.SUGGEST
+        AiToolKind.RENAME_FOLDER, AiToolKind.MOVE_FOLDER, AiToolKind.DELETE_FOLDER, AiToolKind.FOLDER_NOTIFICATIONS,
+        AiToolKind.DELETE_LABEL, AiToolKind.MOVE_FILTER, AiToolKind.REMOVE_FILTER -> StepKind.SUGGEST
+        AiToolKind.CANCEL_SCHEDULED, AiToolKind.TRUST_SENDER, AiToolKind.UNTRUST_SENDER -> StepKind.SUGGEST
+        AiToolKind.CHANGE_SENDING_ADDRESS, AiToolKind.CREATE_MASKED_ADDRESS, AiToolKind.CHANGE_MASKED_ADDRESS,
+        AiToolKind.DELETE_MASKED_ADDRESS -> StepKind.SUGGEST
+        AiToolKind.LIST_SENDING_ADDRESSES, AiToolKind.LIST_MASKED_ADDRESSES -> StepKind.ADDRESSES
         AiToolKind.FIND_CONTACTS -> StepKind.CONTACTS
+        AiToolKind.LIST_SCHEDULED -> StepKind.SCHEDULED
+        AiToolKind.LIST_TRUSTED_SENDERS -> StepKind.PICTURES
         AiToolKind.LIST_FILTERS -> StepKind.FILTERS
         AiToolKind.READ_AWAY -> StepKind.AWAY
         else -> StepKind.OTHER

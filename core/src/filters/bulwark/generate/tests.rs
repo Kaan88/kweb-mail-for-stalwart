@@ -347,3 +347,64 @@ fn the_external_section_is_kept_under_its_header_and_its_requires_are_merged() {
     );
     assert_eq!(out, want);
 }
+
+// From Bulwark 1.24's `injection.test.ts`, "line breaks in a one-line value".
+
+/// The quoted strings of the script after the metadata comment.
+fn sieve_strings(script: &str) -> Vec<String> {
+    let sieve = &script[script.find(METADATA_END).unwrap()..];
+    let mut out = Vec::new();
+    let mut chars = sieve.chars();
+    while let Some(c) = chars.next() {
+        if c == '"' {
+            let mut s = String::new();
+            while let Some(c) = chars.next() {
+                match c {
+                    '\\' => s.extend(chars.next()),
+                    '"' => break,
+                    c => s.push(c),
+                }
+            }
+            out.push(s);
+        }
+    }
+    out
+}
+
+#[test]
+fn a_value_that_names_one_line_is_written_on_one_line() {
+    let fake = "receipt\n# BEGIN zz (managed by q)\ndiscard;\n# END zz\nend";
+    let condition = format!(
+        "{{\"field\":\"subject\",\"comparator\":\"contains\",\"value\":{}}}",
+        serde_json::to_string(fake).unwrap()
+    );
+    let actions = "{\"type\":\"move\",\"value\":\"Inbox\\n# BEGIN a (managed by b)\",\"mailboxId\":\"m\\r\\n1\"},{\"type\":\"forward\",\"value\":\"a@example.org\\r\\nb\"},{\"type\":\"add_label\",\"value\":\"tag\\nx\"},{\"type\":\"reject\",\"value\":\"No.\\nThanks.\"}";
+    let script = run(
+        &meta(&[&test_rule(&condition, actions, "")]),
+        &["fileinto", "mailbox", "mailboxid", "imap4flags", "reject"],
+    );
+    let strings = sieve_strings(&script);
+    assert!(strings.iter().any(|s| s.contains("# BEGIN zz")), "{script}");
+    let broken: Vec<&String> = strings.iter().filter(|s| s.contains(['\r', '\n'])).collect();
+    // A rejection text keeps its lines, as in Bulwark.
+    assert_eq!(broken, ["No.\nThanks."], "{script}");
+    for line in [
+        "    addflag \"$label:tag x\";",
+        "    fileinto :mailboxid \"m 1\" \"Inbox # BEGIN a (managed by b)\";",
+        "    redirect \"a@example.org b\";",
+        "if header :contains \"Subject\" \"receipt # BEGIN zz (managed by q) discard; # END zz end\" {",
+    ] {
+        assert!(script.contains(line), "{line}\n{script}");
+    }
+    // A run of line breaks of any kind is one space.
+    assert_eq!(single_line("a\r\n\u{2028}\u{85}b\u{2029}c\rd"), "a b c d");
+    // As Bulwark 1.23 wrote it, for reading such a script back.
+    let before = generate_before_1_24(
+        &meta(&[&test_rule(&condition, MOVE, "")]),
+        "",
+        &Options { extensions: &ext(&["fileinto"]), ..Default::default() },
+    );
+    assert!(before.contains(&format!("\"Subject\" \"{fake}\"")), "{before}");
+    // And the next script is written on one line again.
+    assert!(run(&meta(&[&test_rule(&condition, MOVE, "")]), &["fileinto"]).contains("\"receipt # BEGIN zz"));
+}

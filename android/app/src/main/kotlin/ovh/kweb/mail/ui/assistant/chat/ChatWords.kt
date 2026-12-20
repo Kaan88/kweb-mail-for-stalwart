@@ -1,8 +1,12 @@
 package ovh.kweb.mail.ui.assistant.chat
 
 import android.content.res.Resources
+import java.util.Locale
 import ovh.kweb.mail.R
+import ovh.kweb.mail.ui.calendar.EventWording
+import ovh.kweb.mail.ui.calendar.ResourceWords
 import uniffi.kweb_core.DeleteRole
+import uniffi.kweb_core.RepeatRule
 import ovh.kweb.mail.ui.assistant.chat.ChatRules.ChangeKind
 import ovh.kweb.mail.ui.assistant.chat.ChatRules.StepKind
 import ovh.kweb.mail.ui.filters.FilterLabels
@@ -36,6 +40,9 @@ interface ChatWords {
 
     /** What the "Repeats" line says (also "Stop" of a rule: yes). */
     fun repeats(): String
+
+    /** How a new entry repeats, as the calendar says it: "Every 2 weeks on Mon, Fri, until 1 Mar 2027". */
+    fun repeatRule(rule: RepeatRule, locale: Locale): String
 
     /** The filter editor's words for fields, comparators and actions. */
     fun filterWords(): FilterWords
@@ -124,7 +131,54 @@ interface ChatWords {
 
     fun unknownWarning(): String
 
+    /** A rule's place in the order: "2 of 5". */
+    fun rulePosition(at: Int, of: Int): String
+
+    /** The warning of a card that deletes an empty folder. */
+    fun deleteFolderWarning(): String
+
+    /** The warning of a card that takes a label off the list. */
+    fun deleteLabelWarning(): String
+
+    /** The warning of a card that removes a filter rule. */
+    fun removeFilterWarning(): String
+
     fun filtersStart(rules: Int): String
+
+    /** "3 messages are unread now", on a card that marks a folder read. */
+    fun folderUnread(count: Int): String
+
+    /** The warning of a card that marks a whole folder read: older mail on the server too, Undo for what the phone keeps. */
+    fun markFolderWarning(): String
+
+    fun notSpamWarning(count: Int): String
+
+    /** The warning of a card that deletes mail for good: it cannot be undone. */
+    fun deleteForeverWarning(count: Int): String
+
+    /** What trusting a sender with pictures does. */
+    fun trustAction(): String
+
+    /** What taking a sender off the trusted senders does. */
+    fun untrustAction(): String
+
+    /** The warning of a card that trusts a sender with pictures: loading them tells the sender. */
+    fun trustWarning(address: String): String
+
+    /** The warning of a card that takes a scheduled message back to Drafts. */
+    fun cancelScheduledWarning(): String
+
+    /** The warning of a card that changes the signature of a sending address: it goes under every new mail. */
+    fun signatureWarning(): String
+
+    /** The warning of a card that makes a masked address: Undo cannot take it back. */
+    fun newMaskedWarning(): String
+
+    /** The warning of a card that deletes a masked address: mail to it is turned away for good. */
+    fun deleteMaskedWarning(): String
+
+    /** The warning of a card that switches a masked address off: mail to it is turned away while it is off. */
+    fun maskedOffWarning(): String
 }
 
 /** The chat's wording from the string resources. */
@@ -145,6 +199,9 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
             StepKind.FILTERS -> R.string.chat_step_filters
             StepKind.AWAY -> R.string.chat_step_away
             StepKind.CONTACTS -> R.string.chat_step_contacts
+            StepKind.SCHEDULED -> R.string.chat_step_scheduled
+            StepKind.PICTURES -> R.string.chat_step_pictures
+            StepKind.ADDRESSES -> R.string.chat_step_addresses
             StepKind.OTHER -> R.string.chat_step_other
         },
     )
@@ -185,6 +242,24 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
         ChangeKind.ADD_CONTACT -> resources.getString(R.string.chat_add_contact_q, target)
         ChangeKind.CHANGE_CONTACT -> resources.getString(R.string.chat_change_contact_q, target)
         ChangeKind.DELETE_CONTACT -> resources.getString(R.string.chat_delete_contact_q, target)
+        ChangeKind.MARK_FOLDER_READ -> resources.getString(R.string.chat_mark_folder_read_q, target)
+        ChangeKind.NOT_SPAM -> resources.getQuantityString(R.plurals.chat_not_spam_q, count, count)
+        ChangeKind.DELETE_FOREVER -> resources.getQuantityString(R.plurals.chat_delete_forever_q, count, count)
+        ChangeKind.RENAME_FOLDER -> resources.getString(R.string.chat_rename_folder_q, target)
+        ChangeKind.MOVE_FOLDER -> resources.getString(R.string.chat_move_folder_q, target)
+        ChangeKind.DELETE_FOLDER -> resources.getString(R.string.chat_delete_folder_q, target)
+        ChangeKind.FOLDER_NOTIFY_ON -> resources.getString(R.string.chat_folder_notify_on_q, target)
+        ChangeKind.FOLDER_NOTIFY_OFF -> resources.getString(R.string.chat_folder_notify_off_q, target)
+        ChangeKind.DELETE_LABEL -> resources.getString(R.string.chat_delete_label_q, target)
+        ChangeKind.MOVE_FILTER -> resources.getString(R.string.chat_move_filter_q, target)
+        ChangeKind.REMOVE_FILTER -> resources.getString(R.string.chat_remove_filter_q, target)
+        ChangeKind.CANCEL_SCHEDULED -> resources.getString(R.string.chat_cancel_scheduled_q)
+        ChangeKind.TRUST_SENDER -> resources.getString(R.string.chat_trust_q, target)
+        ChangeKind.UNTRUST_SENDER -> resources.getString(R.string.chat_untrust_q, target)
+        ChangeKind.CHANGE_SENDER -> resources.getString(R.string.chat_change_sender_q, target)
+        ChangeKind.NEW_MASKED -> resources.getString(R.string.chat_new_masked_q)
+        ChangeKind.CHANGE_MASKED -> resources.getString(R.string.chat_change_masked_q, target)
+        ChangeKind.DELETE_MASKED -> resources.getString(R.string.chat_delete_masked_q, target)
     }
 
     override fun done(kind: ChangeKind, count: Int, target: String): String = when (kind) {
@@ -221,6 +296,24 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
         ChangeKind.ADD_CONTACT -> resources.getString(R.string.chat_contact_added, target)
         ChangeKind.CHANGE_CONTACT -> resources.getString(R.string.chat_contact_changed, target)
         ChangeKind.DELETE_CONTACT -> resources.getString(R.string.chat_contact_deleted, target)
+        ChangeKind.MARK_FOLDER_READ -> resources.getString(R.string.chat_folder_marked_read, target)
+        ChangeKind.NOT_SPAM -> resources.getQuantityString(R.plurals.chat_not_spam_done, count, count)
+        ChangeKind.DELETE_FOREVER -> resources.getQuantityString(R.plurals.chat_delete_forever_done, count, count)
+        ChangeKind.RENAME_FOLDER -> resources.getString(R.string.chat_folder_renamed, target)
+        ChangeKind.MOVE_FOLDER -> resources.getString(R.string.chat_folder_moved, target)
+        ChangeKind.DELETE_FOLDER -> resources.getString(R.string.chat_folder_deleted, target)
+        ChangeKind.FOLDER_NOTIFY_ON -> resources.getString(R.string.chat_folder_notify_on_done, target)
+        ChangeKind.FOLDER_NOTIFY_OFF -> resources.getString(R.string.chat_folder_notify_off_done, target)
+        ChangeKind.DELETE_LABEL -> resources.getString(R.string.chat_label_deleted, target)
+        ChangeKind.MOVE_FILTER -> resources.getString(R.string.chat_filter_moved, target)
+        ChangeKind.REMOVE_FILTER -> resources.getString(R.string.chat_filter_removed, target)
+        ChangeKind.CANCEL_SCHEDULED -> resources.getString(R.string.chat_scheduled_cancelled)
+        ChangeKind.TRUST_SENDER -> resources.getString(R.string.chat_trusted, target)
+        ChangeKind.UNTRUST_SENDER -> resources.getString(R.string.chat_untrusted, target)
+        ChangeKind.CHANGE_SENDER -> resources.getString(R.string.chat_sender_changed, target)
+        ChangeKind.NEW_MASKED -> resources.getString(R.string.chat_masked_created)
+        ChangeKind.CHANGE_MASKED -> resources.getString(R.string.chat_masked_changed, target)
+        ChangeKind.DELETE_MASKED -> resources.getString(R.string.chat_masked_deleted, target)
     }
 
     override fun warning(count: Int): String = resources.getQuantityString(R.plurals.chat_warning, count, count)
@@ -232,6 +325,8 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
     override fun reminder(minutes: Int): String = resources.getQuantityString(R.plurals.chat_event_reminder, minutes, minutes)
 
     override fun repeats(): String = resources.getString(R.string.chat_event_repeats_value)
+
+    override fun repeatRule(rule: RepeatRule, locale: Locale): String = EventWording.repeat(rule, locale, ResourceWords(resources))
 
     override fun filterWords(): FilterWords = FilterLabels.words(resources)
 
@@ -303,13 +398,46 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
 
     override fun unknownWarning(): String = resources.getString(R.string.chat_unknown_warning)
 
+    override fun rulePosition(at: Int, of: Int): String = resources.getString(R.string.chat_rule_position, at, of)
+
+    override fun deleteFolderWarning(): String = resources.getString(R.string.chat_delete_folder_warning)
+
+    override fun deleteLabelWarning(): String = resources.getString(R.string.chat_delete_label_warning)
+
+    override fun removeFilterWarning(): String = resources.getString(R.string.chat_remove_filter_warning)
+
     override fun filtersStart(rules: Int): String = resources.getQuantityString(R.plurals.chat_block_filters_on, rules, rules)
 
+    override fun signatureWarning(): String = resources.getString(R.string.chat_signature_warning)
+
+    override fun newMaskedWarning(): String = resources.getString(R.string.chat_new_masked_warning)
+
+    override fun deleteMaskedWarning(): String = resources.getString(R.string.chat_delete_masked_warning)
+
+    override fun maskedOffWarning(): String = resources.getString(R.string.chat_masked_off_warning)
+
     override fun trashWarning(count: Int): String = resources.getQuantityString(R.plurals.chat_trash_warning, count, count)
+
+    override fun folderUnread(count: Int): String = resources.getQuantityString(R.plurals.chat_folder_unread, count, count)
+
+    override fun markFolderWarning(): String = resources.getString(R.string.chat_mark_folder_warning)
+
+    override fun notSpamWarning(count: Int): String = resources.getQuantityString(R.plurals.chat_not_spam_warning, count, count)
+
+    override fun deleteForeverWarning(count: Int): String =
+        resources.getQuantityString(R.plurals.chat_delete_forever_warning, count, count)
 
     override fun andMore(list: String, more: Int): String =
         resources.getQuantityString(R.plurals.chat_guests_more, more, list, more)
 
     override fun lastingDays(start: String, days: Int): String =
         resources.getQuantityString(R.plurals.chat_event_lasting_days, days, start, days)
+
+    override fun trustAction(): String = resources.getString(R.string.chat_trust_action)
+
+    override fun untrustAction(): String = resources.getString(R.string.chat_untrust_action)
+
+    override fun trustWarning(address: String): String = resources.getString(R.string.chat_trust_warning, address)
+
+    override fun cancelScheduledWarning(): String = resources.getString(R.string.chat_cancel_scheduled_warning)
 }

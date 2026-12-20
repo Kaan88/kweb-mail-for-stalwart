@@ -10,13 +10,15 @@ object ThreadRules {
 
     /**
      * The messages that start expanded: the one the route names when the thread has it, else every
-     * unread message and the last one. [messages] are oldest first.
+     * unread message and the last one, [drafts] left out. [messages] are oldest first.
      */
-    fun initiallyExpanded(messages: List<MessageHeader>, focusId: String?): Set<String> {
+    fun initiallyExpanded(messages: List<MessageHeader>, focusId: String?, drafts: Set<String> = emptySet()): Set<String> {
         if (focusId != null && messages.any { it.id == focusId }) return setOf(focusId)
+        // A draft is not read but written: it opens in compose from its own line, never as a card (owner, 2026-12-20).
+        val read = messages.filter { it.id !in drafts }
         return buildSet {
-            messages.filter { it.isUnread }.forEach { add(it.id) }
-            messages.lastOrNull()?.let { add(it.id) }
+            read.filter { it.isUnread }.forEach { add(it.id) }
+            read.lastOrNull()?.let { add(it.id) }
         }
     }
 

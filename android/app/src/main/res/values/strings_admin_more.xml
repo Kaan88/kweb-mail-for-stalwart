@@ -33,7 +33,7 @@
     <string name="admin_domain_off">Off</string>
     <string name="admin_domain_takes_mail">Takes mail</string>
     <string name="admin_domain_takes_mail_on">The domain receives and sends mail.</string>
-    <string name="admin_domain_takes_mail_off">The domain is switched off.</string>
+    <string name="admin_domain_takes_mail_off">The domain is switched off: no mail, and no sign-in with its addresses.</string>
     <string name="admin_domain_other_names">Other names</string>
     <string name="admin_domain_dns">DNS records</string>
     <string name="admin_domain_dns_note">Publish these at the domain\'s DNS provider.</string>
@@ -51,7 +51,7 @@
     <string name="admin_dkim_stage_retired">retired</string>
     <string name="admin_domain_disable">Switch off</string>
     <string name="admin_domain_disable_title">Switch off %1$s?</string>
-    <string name="admin_domain_disable_text">The domain stops taking mail until it is switched on again.</string>
+    <string name="admin_domain_disable_text">Until it is switched on again, the domain takes no mail and its accounts cannot sign in with its addresses. On servers before Stalwart 1.3.1 this setting has no effect. The domain you sign in with cannot be switched off here.</string>
     <string name="admin_domain_on_done">Domain switched on.</string>
     <string name="admin_domain_off_done">Domain switched off.</string>
     <string name="admin_domain_change_failed">The domain could not be changed.</string>

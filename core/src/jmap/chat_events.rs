@@ -264,7 +264,14 @@ fn occurrence_patch(
         ));
     }
     if now.description != after.description {
-        written.push(("description", json!(after.description), after.description == series.description));
+        let series_again = after.description == series.description;
+        written.push(("description", json!(after.description), series_again));
+        // The occurrence's text in place of an HTML description says it is plain text (named,
+        // not null: an override is a whole object here, not a patch); back to the series' own
+        // description, the occurrence takes the series' type again.
+        if series_again || jscal::writes_plain_type(event, old.as_ref()) {
+            written.push(("descriptionContentType", json!("text/plain"), series_again));
+        }
     }
     if now.location != after.location {
         // The occurrence's own places, with only the first named one renamed (or taken out).
@@ -309,4 +316,41 @@ fn occurrence_patch(
     } else {
         json!({ "recurrenceOverrides": overrides })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn html_series() -> Value {
+        json!({"@type": "Event", "id": "d", "calendarIds": {"b": true}, "title": "Daily",
+            "start": "2026-11-16T08:00:00", "timeZone": "Europe/Istanbul", "duration": "PT30M",
+            "description": "<p>Room <b>4</b></p>", "descriptionContentType": "text/html",
+            "recurrenceRule": {"@type": "RecurrenceRule", "count": 5, "frequency": "daily"}})
+    }
+
+    #[test]
+    fn an_occurrence_given_text_over_an_html_series_says_it_is_plain() {
+        let event = html_series();
+        let rid = "2026-11-17T08:00:00";
+        let series = fields_of(&event, &[], None).unwrap();
+        let now = fields_of(&event, &[], Some(rid)).unwrap();
+        assert_eq!(now.description, "Room 4");
+        let after = AiEventFields { description: "Room 5".into(), ..now.clone() };
+        let written = occurrence_patch(&event, rid, &now, &after, &series).unwrap();
+        assert_eq!(
+            written,
+            json!({"recurrenceOverrides": {rid: {"description": "Room 5", "descriptionContentType": "text/plain"}}})
+        );
+        // Back to the series' own text: the occurrence keeps nothing of its own.
+        let mut changed = event.clone();
+        changed["recurrenceOverrides"] = written["recurrenceOverrides"].clone();
+        let now = fields_of(&changed, &[], Some(rid)).unwrap();
+        assert_eq!(now.description, "Room 5");
+        let back = AiEventFields { description: series.description.clone(), ..now.clone() };
+        assert_eq!(
+            occurrence_patch(&changed, rid, &now, &back, &series).unwrap(),
+            json!({"recurrenceOverrides": null})
+        );
+    }
 }

@@ -176,6 +176,9 @@ pub struct SearchFilter {
     pub after_secs: Option<i64>,
     /// Only mail not read yet.
     pub unread_only: bool,
+    /// Only mail received before this time (seconds); the app's own search leaves it out, the
+    /// assistant's `search_mail` sets it.
+    pub before_secs: Option<i64>,
 }
 
 impl SearchFilter {
@@ -196,10 +199,14 @@ impl SearchFilter {
         words(wanted).iter().all(|w| have.contains(w))
     }
 
-    /// Whether a condition besides the folder narrows the search (a sender, attachments, a date, unread). Such a
+    /// Whether a condition besides the folder narrows the search (a sender, attachments, dates, unread). Such a
     /// search needs no words: the chips alone ask for "unread mail with attachments from last week".
     pub fn narrows(&self) -> bool {
-        self.sender().is_some() || self.has_attachment || self.after_secs.is_some() || self.unread_only
+        self.sender().is_some()
+            || self.has_attachment
+            || self.after_secs.is_some()
+            || self.before_secs.is_some()
+            || self.unread_only
     }
 
     /// The sender part, trimmed; None when blank or when it has no word in it (only punctuation,
@@ -653,6 +660,9 @@ pub struct AiService {
     pub consented: bool,
     /// This is the service in use.
     pub active: bool,
+    /// A ChatGPT sign-in (the user's ChatGPT plan through the Responses API) rather than an
+    /// address with a key.
+    pub chatgpt: bool,
 }
 
 /// How hard the model is asked to think. Sent only when the service itself listed the level for
@@ -759,6 +769,13 @@ pub struct AiSettings {
     /// Every service the user set up, in the order they were added, the one in use marked. An
     /// answer only: `set_ai_settings` ignores it.
     pub services: Vec<AiService>,
+    /// This service is a ChatGPT sign-in (`ai_chatgpt_finish` makes one): its address is OpenAI's
+    /// and cannot be changed, it has no key to type, and requests use the Responses API with the
+    /// user's ChatGPT plan. An answer only: `set_ai_settings` keeps what is stored.
+    pub chatgpt: bool,
+    /// The ChatGPT account it is signed in as (its email, from OpenAI's ID token), when known.
+    /// An answer only.
+    pub chatgpt_account: String,
 }
 
 /// The longest the assistant instructions are (in characters).
@@ -959,6 +976,48 @@ pub enum AiToolKind {
     ChangeContact,
     /// Suggests deleting a contact; done only on the user's tap.
     DeleteContact,
+    /// Suggests marking every unread message of one folder read; done only on the user's tap.
+    MarkFolderRead,
+    /// Suggests marking messages in Junk as not spam (back to the Inbox); done only on the user's tap.
+    NotSpam,
+    /// Suggests deleting messages in the Trash or Junk for good; done only on the user's tap.
+    DeleteForever,
+    /// Suggests renaming a folder the user made.
+    RenameFolder,
+    /// Suggests moving a folder the user made into another folder or to the top level.
+    MoveFolder,
+    /// Suggests deleting an empty folder the user made; done only on the user's tap.
+    DeleteFolder,
+    /// Suggests switching new-mail notifications for a folder on or off (on this device).
+    FolderNotifications,
+    /// Suggests taking a label off the user's list; done only on the user's tap.
+    DeleteLabel,
+    /// Suggests moving one filter rule to another place in the order.
+    MoveFilter,
+    /// Suggests removing one filter rule; done only on the user's tap.
+    RemoveFilter,
+    /// The messages the server holds back until their time (scheduled sends), read only.
+    ListScheduled,
+    /// Suggests taking one scheduled message back to Drafts; done only on the user's tap.
+    CancelScheduled,
+    /// The senders whose remote pictures load without a tap, read only.
+    ListTrustedSenders,
+    /// Suggests letting a sender's remote pictures load without a tap; done only on the user's tap.
+    TrustSender,
+    /// Suggests asking again before a sender's remote pictures load.
+    UntrustSender,
+    /// The addresses the user sends as (name, reply-to, signature), read only.
+    ListSendingAddresses,
+    /// Suggests changing the name, reply-to or signature of one sending address; always asks.
+    ChangeSendingAddress,
+    /// The user's masked addresses, read only.
+    ListMaskedAddresses,
+    /// Suggests a new masked address; always asks.
+    CreateMaskedAddress,
+    /// Suggests changing a masked address's note or switching it on or off; always asks.
+    ChangeMaskedAddress,
+    /// Suggests deleting a masked address; done only on the user's tap.
+    DeleteMaskedAddress,
 }
 
 /// A tool the model is using now. `detail` is plain text of at most 80 characters (the query, a subject,
@@ -1006,7 +1065,9 @@ pub enum AiChange {
         label_name: String,
         on: bool,
     },
-    /// A new event or task; `input.repeat` is always None and nobody is invited.
+    /// A new event or task; nobody is invited. `input.repeat` is a rule the chat can make (every n
+    /// days, weeks on chosen days, months or years; until a date or a count) and `input.alert_minutes`
+    /// at most three reminders. One that repeats is never automatic: it waits for the user's tap.
     AddEvent {
         input: EventInput,
         calendar_name: String,
@@ -1204,6 +1265,159 @@ pub enum AiChange {
         book_name: String,
         fields: AiContactFields,
     },
+    /// Every unread message of the folder `mailbox_id` marked read, as the folder's own "Mark all
+    /// read" does: the mail the phone keeps (its Undo marks exactly those unread again) and older
+    /// unread mail on the server (not undone). `unread` is how many were unread when it was
+    /// suggested; refused at the tap when more arrived since. Done only by its own tap.
+    MarkFolderRead {
+        mailbox_id: String,
+        mailbox_name: String,
+        unread: u32,
+    },
+    /// Messages in Junk marked not spam: back to the Inbox, and the server learns from it. Done
+    /// only by its own tap; its Undo reports them as spam again.
+    NotSpam {
+        messages: Vec<AiMessageRef>,
+    },
+    /// Messages that are in the Trash or Junk (and nowhere else) deleted for good, at most 20.
+    /// Done only by its own tap: never automatic, never in a batch, and it cannot be undone.
+    DeleteForever {
+        messages: Vec<AiMessageRef>,
+    },
+    /// A folder the user made renamed from `before` to `name`; `parent_name` is the folder it is in
+    /// (empty: the top level). Never automatic; its Undo renames it back while it still has `name`.
+    RenameFolder {
+        mailbox_id: String,
+        before: String,
+        name: String,
+        parent_name: String,
+    },
+    /// A folder the user made (`name`) moved from `from_parent_id` into `parent_id` (None: the top
+    /// level; the names are empty there). Never automatic; its Undo moves it back while it is still
+    /// where the change put it.
+    MoveFolder {
+        mailbox_id: String,
+        name: String,
+        from_parent_id: Option<String>,
+        from_parent_name: String,
+        parent_id: Option<String>,
+        parent_name: String,
+    },
+    /// An empty folder the user made (no mail, no folders inside, named by no filter rule) deleted.
+    /// Done only by its own tap: never automatic, never in a batch. Its Undo makes an empty folder of
+    /// the same name in the same place again (a new folder: its notification choice is not kept).
+    DeleteFolder {
+        mailbox_id: String,
+        name: String,
+        parent_id: Option<String>,
+        /// Empty at the top level.
+        parent_name: String,
+    },
+    /// New mail in the folder notifies (`on`) or not, on this device only (as the folder's bell in
+    /// the app). Never for the Inbox (it always notifies) and never on for Drafts, Sent, Trash or
+    /// Junk. Never automatic; its Undo switches it back.
+    FolderNotify {
+        mailbox_id: String,
+        /// The folder's path from the top level.
+        name: String,
+        on: bool,
+    },
+    /// A label taken off the user's list in the app. Messages that carry it keep it on the server;
+    /// the app no longer shows it. Done only by its own tap; its Undo puts it back on the list.
+    DeleteLabel {
+        label_id: String,
+        name: String,
+    },
+    /// Rule `rule_id` (shown whole as `rule_json`) moved from place `from` to place `position`
+    /// (both counted from 1). `order` is the ids of all rules as they were when suggested: it must
+    /// still be so when applied. Never automatic; its Undo puts the filters back as they were.
+    MoveFilter {
+        rule_id: String,
+        rule_json: String,
+        order: Vec<String>,
+        from: u32,
+        position: u32,
+    },
+    /// Rule `rule_id` (shown whole as `rule_json`) removed from the filters. Done only by its own
+    /// tap; its Undo puts the filters back as they were, while they are as the removal left them.
+    RemoveFilter {
+        rule_id: String,
+        rule_json: String,
+    },
+    /// The scheduled message `id` (its submission on the server) taken back: it is not sent and
+    /// is a draft in Drafts again, by the app's own cancel (only a cancel the server confirmed makes
+    /// it a draft). `subject`, `to` (addresses) and `send_at` (Unix seconds) are as the card showed
+    /// them and must still be so at the tap. Done only by its own tap: never automatic, never in a
+    /// batch. No Undo: scheduling it again would send it, which the chat never does.
+    CancelScheduled {
+        id: String,
+        subject: String,
+        to: Vec<String>,
+        send_at: i64,
+    },
+    /// Remote pictures in mail from `address` (lower case) load without a tap from now on, in the
+    /// user's own account only: never in a shared account or S/MIME content, whatever the list
+    /// says. `messages` is the one message it was suggested from. Done only by its own tap; its
+    /// Undo takes the address off the list again.
+    TrustSender {
+        address: String,
+        messages: Vec<AiMessageRef>,
+    },
+    /// `address` taken off the trusted senders: its pictures wait for a tap again. Never
+    /// automatic; its Undo trusts it again.
+    UntrustSender {
+        address: String,
+    },
+    /// The name, reply-to and signature of the sending address `email` changed from `before` to
+    /// `after`, only while it is still `before`. Never its address; nothing is added or deleted.
+    /// A new reply-to is only one of the user's own addresses. Never automatic, never in a batch;
+    /// its Undo puts `before` back while it is still `after`.
+    ChangeSendingAddress {
+        identity_id: String,
+        email: String,
+        before: AiIdentityFields,
+        after: AiIdentityFields,
+    },
+    /// A new masked address with this note and site (either may be empty); the server makes up the
+    /// address. Never automatic, never in a batch, and no Undo: an address that may have been given
+    /// out is not deleted again by itself.
+    CreateMaskedAddress {
+        description: String,
+        for_domain: String,
+    },
+    /// The masked address `email` changed from `before` to `after` (its note, switched on or off),
+    /// only while it is still `before`. Never automatic, never in a batch; its Undo puts `before`
+    /// back while it is still `after`.
+    ChangeMaskedAddress {
+        masked_id: String,
+        email: String,
+        before: AiMaskedFields,
+        after: AiMaskedFields,
+    },
+    /// A masked address deleted for good: mail to it is turned away from then on. Done only by its
+    /// own tap, only while it is still as shown; never automatic, never in a batch, no Undo.
+    DeleteMaskedAddress {
+        masked_id: String,
+        email: String,
+        for_domain: String,
+        fields: AiMaskedFields,
+    },
+}
+
+/// What a card of the chat shows of a sending address, and what a change of it writes: the
+/// display name, the reply-to addresses (", " between them; empty: none) and the plain signature.
+#[derive(Debug, Clone, Default, PartialEq, uniffi::Record)]
+pub struct AiIdentityFields {
+    pub name: String,
+    pub reply_to: String,
+    pub signature: String,
+}
+
+/// What a card of the chat shows of a masked address, and what a change of it writes.
+#[derive(Debug, Clone, Default, PartialEq, uniffi::Record)]
+pub struct AiMaskedFields {
+    pub description: String,
+    pub enabled: bool,
 }
 
 /// A recipient on a draft card. `known`: the address is in the conversation, the user's
@@ -1674,6 +1888,30 @@ pub struct ScheduledSend {
     pub to: Vec<String>,
     /// When the server sends it, Unix seconds.
     pub send_at: i64,
+    /// The message on the server (in Sent, held back): what a conversation shows it as.
+    #[uniffi(default = "")]
+    pub message_id: String,
+}
+
+/// What a message of a conversation is on its way out, as the cache knows it (see
+/// `Core::outgoing_marks`). A message the server holds for a later time is not known here: the
+/// server's list of scheduled messages says that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum OutgoingKind {
+    /// A draft: opened with `DraftKind::Existing`, it is the same draft, written on.
+    Draft,
+    /// A draft the user threw away; its server copy goes with the next pass. Not to be opened.
+    Discarded,
+    /// Sent from this phone and not settled: in its undo window, or being handed over or
+    /// scheduled. Not to be opened: the user takes it back first.
+    Sending,
+}
+
+/// One message of [`OutgoingKind`].
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct OutgoingMark {
+    pub message_id: String,
+    pub kind: OutgoingKind,
 }
 
 /// How far a share goes.

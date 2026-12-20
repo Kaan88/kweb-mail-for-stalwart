@@ -98,8 +98,14 @@ async fn run(conn: &Connection, store: &Store, account_id: &str, now: i64, chang
                 }
             }
             match conn.destroy_email(server_id).await {
+                // Removed: the copy leaves the cache at once, so a conversation does not show a
+                // thrown-away draft until the next sync.
+                Ok(()) => {
+                    misses = 0;
+                    store.delete_messages(account_id, std::slice::from_ref(server_id))?;
+                }
                 // Gone, or not ours to remove: the row goes either way.
-                Ok(()) | Err(Error::Invalid { .. }) => misses = 0,
+                Err(Error::Invalid { .. }) => misses = 0,
                 Err(e) => {
                     missed(e, &mut misses)?;
                     continue;
@@ -182,6 +188,11 @@ pub(super) async fn make_copy(
         store.draft_set_quote(account_id, &row.draft.id, copy.quote.as_ref())?;
     }
     store.draft_saved(account_id, &row.draft.id, &copy.id, row.rev)?;
+    // The old copy is gone from the server: gone from the cache too, at once, so that a conversation does not go on
+    // showing a draft whose copy no longer exists (a tap on it would find nothing to open) until the next sync.
+    if let (true, Some(old)) = (copy.replaced, replaces) {
+        store.delete_messages(account_id, &[old.to_string()])?;
+    }
     Ok(copy.id)
 }
 

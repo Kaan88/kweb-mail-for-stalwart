@@ -14,7 +14,9 @@ use std::{
 use crate::support::{MockServer, Refusal, ACCOUNT_ID, USERNAME};
 use kweb_core::{
     ffi::{Core, Shade},
-    model::{Address, ConnectionStatus, Draft, DraftKind, FormatKind, Reminder, TextFormat},
+    model::{
+        Address, ConnectionStatus, Draft, DraftKind, FormatKind, OutgoingKind, OutgoingMark, Reminder, TextFormat,
+    },
     notify::Plan,
     push::Listener,
     secrets::MemorySecrets,
@@ -676,6 +678,77 @@ fn a_draft_on_the_server_opens_as_a_local_draft_once() {
         rig.core.new_draft(DraftKind::Existing { message_id: "nope".into() }, "UTC".into()),
         Err(Error::Invalid { .. })
     ));
+}
+
+#[test]
+fn a_conversation_tells_drafts_and_sends_apart_and_opens_only_a_draft() {
+    let rig = Rig::new();
+    // A draft written on another device: in Drafts, no draft of it here.
+    let elsewhere = rig.server.deliver("Alice Test", USERNAME, "From the laptop", "Dear Bo");
+    rig.server.move_to(&elsewhere, "drafts");
+    rig.sync();
+    // One written here and saved, one thrown away, one being sent.
+    let kept = rig.core.save_draft(rig.note("Kept")).unwrap();
+    let thrown = rig.core.save_draft(rig.note("Thrown")).unwrap();
+    let going = rig.core.save_draft(rig.note("Going")).unwrap();
+    rig.sync();
+    // A second pass brings the copies into the cache, as the conversation sees them.
+    rig.sync();
+    let copy = |d: &Draft| rig.core.draft(d.id.clone()).unwrap().unwrap().server_id.unwrap();
+    let (kept_copy, thrown_copy) = (copy(&kept), copy(&thrown));
+    rig.core.discard_draft(thrown.id.clone()).unwrap();
+    // Handed over and held by the server for its undo window: its copy is in Sent now.
+    rig.core.send(rig.core.draft(going.id.clone()).unwrap().unwrap(), 3600).unwrap();
+    let going_copy = copy(&going);
+    assert_eq!(rig.server.view(&going_copy).roles, ["sent"]);
+
+    let ids = vec![E1.to_string(), elsewhere.clone(), kept_copy.clone(), thrown_copy.clone(), going_copy.clone()];
+    let mark = |id: &str, kind| OutgoingMark { message_id: id.into(), kind };
+    assert_eq!(
+        rig.core.outgoing_marks(ids).unwrap(),
+        vec![
+            mark(&elsewhere, OutgoingKind::Draft),
+            mark(&kept_copy, OutgoingKind::Draft),
+            mark(&thrown_copy, OutgoingKind::Discarded),
+            mark(&going_copy, OutgoingKind::Sending),
+        ],
+        "a received message has no mark"
+    );
+
+    // Opening a draft's copy opens that draft, not a second one.
+    let open = |id: &str| rig.core.new_draft(DraftKind::Existing { message_id: id.into() }, "UTC".into());
+    assert_eq!(open(&kept_copy).unwrap().id, kept.id);
+    // Edited, its copy is replaced: the old one leaves the cache with the pass that destroyed it, so the
+    // conversation never offers a copy that is gone; the new one is the same draft.
+    let mut edited = rig.core.draft(kept.id.clone()).unwrap().unwrap();
+    edited.body = "Hello again".into();
+    rig.core.save_draft(edited).unwrap();
+    rig.sync();
+    let new_copy = copy(&kept);
+    assert_ne!(new_copy, kept_copy);
+    assert!(rig.core.outgoing_marks(vec![kept_copy.clone()]).unwrap().is_empty(), "the old copy is not in the cache");
+    assert_eq!(open(&new_copy).unwrap().id, kept.id);
+    let before = rig.core.drafts().unwrap().len();
+    // A thrown-away draft is not made again from its copy; one being sent is not opened for writing.
+    assert!(matches!(open(&thrown_copy), Err(Error::Invalid { .. })));
+    assert!(matches!(open(&going_copy), Err(Error::Invalid { .. })));
+    assert_eq!(rig.core.drafts().unwrap().len(), before, "no draft was made");
+    assert!(rig.core.pending_sends().unwrap().iter().any(|p| p.draft_id == going.id), "the send stands");
+}
+
+#[test]
+fn a_copy_the_cache_still_has_in_drafts_is_not_opened_once_the_server_moved_it() {
+    let rig = Rig::new();
+    let copy = rig.server.deliver("Alice Test", USERNAME, "Sent from here", "Dear Bo");
+    rig.server.move_to(&copy, "drafts");
+    rig.sync();
+    // Sent (or scheduled) meanwhile: the server has it in Sent, the cache still in Drafts until the next sync.
+    rig.server.move_to(&copy, "sent");
+    assert_eq!(rig.core.outgoing_marks(vec![copy.clone()]).unwrap().len(), 1, "the cache still shows it");
+    let before = rig.core.drafts().unwrap().len();
+    let opened = rig.core.new_draft(DraftKind::Existing { message_id: copy.clone() }, "UTC".into());
+    assert!(matches!(opened, Err(Error::Invalid { .. })), "{opened:?}");
+    assert_eq!(rig.core.drafts().unwrap().len(), before, "no draft was made of a sent message");
 }
 
 #[test]

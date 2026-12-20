@@ -2,6 +2,7 @@ package ovh.kweb.mail.ui.thread
 
 import android.util.Log
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -58,6 +59,7 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.io.FileInputStream
@@ -125,6 +127,10 @@ class CardActions(
     val onSenderChip: () -> Unit = {},
     /** A tap on the sender's picture or on an address in the details: the address sheet. Null where it does not apply (shared mail). */
     val onAddress: ((Address) -> Unit)? = null,
+    /** A tap on a draft's line: opens it for writing. Null where a draft is drawn as any message (it cannot be opened from here). */
+    val onEditDraft: (() -> Unit)? = null,
+    /** A tap on "Scheduled for …": the list of scheduled messages, where one is cancelled. */
+    val onOpenScheduled: (() -> Unit)? = null,
 )
 
 /**
@@ -161,7 +167,15 @@ fun MessageCard(
     senderCheck: uniffi.kweb_core.SenderCheck? = null,
     /** How many messages the thread has: in a long conversation the quoted text of a message is folded (QuoteFolding). */
     messageCount: Int = 1,
+    /** What the message is on its way out (a draft, a send not settled, a scheduled one); null for any other message. */
+    outgoing: Outgoing? = null,
 ) {
+    // A draft is written, not read: one line that opens it in compose, never a card that opens (owner, 2026-12-20).
+    val editDraft = actions.onEditDraft
+    if (outgoing == Outgoing.Draft && editDraft != null) {
+        DraftLine(header, shape, editDraft)
+        return
+    }
     val sender = Sender.label(header.fromName, header.fromEmail) ?: stringResource(R.string.list_unknown_sender)
     val initial = Sender.initial(header.fromName, header.fromEmail)
     val flatNow = flat && expanded
@@ -187,8 +201,18 @@ fun MessageCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    val status = outgoingStatus(outgoing)
+                    val primary = MaterialTheme.colorScheme.primary
                     Text(
-                        Preview.snippet(header.preview),
+                        if (status == null) {
+                            AnnotatedString(Preview.snippet(header.preview))
+                        } else {
+                            buildAnnotatedString {
+                                withStyle(SpanStyle(color = primary, fontWeight = FontWeight.Medium)) { append(status) }
+                                append(" · ")
+                                append(Preview.snippet(header.preview))
+                            }
+                        },
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
@@ -203,7 +227,7 @@ fun MessageCard(
                 )
             }
         } else {
-            ExpandedHeader(header, sender, initial, body, ownAddresses, actions, labelNames, unsubscribe, crypto, refused, senderCheck)
+            ExpandedHeader(header, sender, initial, body, ownAddresses, actions, labelNames, unsubscribe, crypto, refused, senderCheck, outgoing)
             Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
                 // Mail the core opened (decrypted, or taken out of opaque signed data) is shown from the core's copy alone;
                 // remote content stays off for it when the core says so, whatever the user allowed.
@@ -231,6 +255,7 @@ private fun ExpandedHeader(
     crypto: CryptoUi?,
     refused: List<uniffi.kweb_core.RefusedRecipient>,
     senderCheck: uniffi.kweb_core.SenderCheck?,
+    outgoing: Outgoing?,
 ) {
     var showDetails by rememberSaveable(header.id) { mutableStateOf(false) }
     val loaded = (body as? BodyState.Loaded)?.body
@@ -279,6 +304,20 @@ private fun ExpandedHeader(
             }
             Text(time, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
             if (actions.showMenu) MessageMenu(actions) else Spacer(Modifier.width(12.dp))
+        }
+        // A send that is not settled, or that the server holds for later, says so under the sender line; the scheduled one
+        // leads to the list where it is cancelled.
+        outgoingStatus(outgoing)?.let { status ->
+            val open = actions.onOpenScheduled.takeIf { outgoing is Outgoing.Scheduled }
+            val label = stringResource(R.string.thread_scheduled_open)
+            Text(
+                status,
+                color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.labelLarge,
+                modifier = Modifier
+                    .padding(start = 48.dp, top = 4.dp, end = 8.dp)
+                    .then(if (open != null) Modifier.clickable(onClickLabel = label, onClick = open) else Modifier),
+            )
         }
         // Under the sender line, level with its text (past the avatar): the sender check, the signature status, the labels and
         // Unsubscribe share one compact row, which wraps only when the window is too narrow for it.
@@ -758,5 +797,83 @@ private fun linked(text: String, color: Color, open: (String) -> Unit): Annotate
             last = range.last + 1
         }
         append(text, last, text.length)
+    }
+}
+
+/** The words of a send on its way out: "Sending", "Scheduled for tomorrow at 08:00"; null for a draft or any other message. */
+@Composable
+private fun outgoingStatus(outgoing: Outgoing?): String? {
+    val resources = LocalResources.current
+    return when (outgoing) {
+        Outgoing.Sending -> stringResource(R.string.thread_sending)
+        is Outgoing.Scheduled -> remember(outgoing.sendAt, resources) {
+            ovh.kweb.mail.ui.sending.SendLaterWords.confirmation(
+                resources,
+                outgoing.sendAt,
+                System.currentTimeMillis() / 1000,
+                ZoneId.systemDefault(),
+                Locale.getDefault(),
+            )
+        }
+        else -> null
+    }
+}
+
+/**
+ * A draft of the conversation: a pencil where the sender's picture would be, "Draft" in the error colour as Gmail has it,
+ * who it is to and its text, framed apart from the messages. A tap opens it in compose, the same draft.
+ */
+@Composable
+private fun DraftLine(header: MessageHeader, shape: Shape, onEdit: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val to = ovh.kweb.mail.ui.list.SenderLine.recipients(header.to)
+    val preview = Preview.snippet(header.preview)
+    Column(
+        Modifier.fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 1.5.dp)
+            .border(1.dp, colors.outlineVariant, shape)
+            .clip(shape)
+            .background(colors.surfaceContainerLow),
+    ) {
+        Row(
+            Modifier.fillMaxWidth()
+                .clickable(onClickLabel = stringResource(R.string.thread_draft_edit), role = androidx.compose.ui.semantics.Role.Button, onClick = onEdit)
+                .padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Box(Modifier.size(36.dp).clip(androidx.compose.foundation.shape.CircleShape).background(colors.errorContainer), contentAlignment = Alignment.Center) {
+                Icon(painterResource(R.drawable.ic_drafts), contentDescription = null, tint = colors.onErrorContainer, modifier = Modifier.size(20.dp))
+            }
+            Column(Modifier.weight(1f)) {
+                val draftWord = stringResource(R.string.thread_draft)
+                val toLine = to?.let { stringResource(R.string.thread_draft_to, it) }
+                Text(
+                    buildAnnotatedString {
+                        withStyle(SpanStyle(color = colors.error, fontWeight = FontWeight.Bold)) { append(draftWord) }
+                        if (toLine != null) {
+                            append(" · ")
+                            append(toLine)
+                        }
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    preview.ifBlank { stringResource(R.string.thread_draft_empty) },
+                    color = colors.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodyMedium,
+                )
+            }
+            Text(
+                rowTimeText(header.receivedAt),
+                color = colors.onSurfaceVariant,
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+            )
+            Icon(painterResource(R.drawable.ic_edit_pencil), contentDescription = null, tint = colors.primary, modifier = Modifier.size(20.dp))
+        }
     }
 }

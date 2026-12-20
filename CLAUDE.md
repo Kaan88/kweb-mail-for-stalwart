@@ -14,7 +14,8 @@ Decided, not to be reopened: JMAP only, Stalwart only, the assistant speaks only
 
 ## Current state (2026-12-20)
 
-- M0 to M13 are built. Released: 0.3.7 (2026-12-10, version code 20). The owner uses the app daily.
+- M0 to M14 are built. Released: 0.3.7 (2026-12-10, version code 20). The owner uses the app daily.
+- 0.3.8 (version code 21: M14, drafts in a conversation, the Fable release-review fixes) is merged on `main` (2026-12-20) and approved by the owner, but not tagged or released: a cloud session can neither download CI's APK nor create a release. On this PC: CI's `kweb-mail-release-apk` from `main`, check its certificate equals 0.3.7's (`apksigner verify --print-certs`; CI's signing was never checked before), tag `v0.3.8`, release it, then the F-Droid steps the same day.
 - Next: the owner tries the current release on the phone (nothing of M9, encryption, has been seen there) and deletes the test API key on the real server.
 - Paused: the Android 17 move (`feat/android-17`). Never merge or release `exp/fancy-ui` unless the owner says so.
 - Everything open, set aside, or not yet seen on a screen: PLAN.md, "Owner's open list".
@@ -59,6 +60,7 @@ The PLAN.md sections in brackets have the details.
 - Automatic changes: off by default, per chat, switched on only by the user (`ai_chat_auto`), tied to that service and model, cleared by a change of them, a new or reopened chat, a reset or sign-out. Only the allow-list `changes::automatic` (mark read or unread, star, label, archive, move, a new entry in the user's own calendar; at most 10 messages each, with Undo, 20 per send), and once the chat has read mail only for the conversation in view (`Chat::in_view`). A new kind asks until it is named there.
 - Anything that sends or deletes is a tap-only Confirm card that says what and to whom, never automatic, never in `ai_apply_all`. Filter rules, the away message, new labels and folders always ask too (`abilities.rs`). A chat's filter rule never forwards, redirects, rejects, discards, deletes or files into Trash, Junk or Drafts, and such a rule is never changed by the chat. A forward or a share is not a chat change at all. Drafts are never sent, contacts never changed automatically.
 - Kept chats hold only what the user wrote and the final answers. The assistant reset, sign-out and "Delete earlier chats" clear them.
+- Sign in with ChatGPT (M14, `assistant/chatgpt.rs`, `responses.rs`): the grant is the service's key in the secret store and goes only to `auth.openai.com` and `api.openai.com` (pinned in the core, also for the model list). Requests to it follow OpenAI's plan-usage rules: Responses API, `store: false`, `stream: true`, `instructions`, none of the refused fields. A grant that cannot be refreshed is removed.
 - Attention rules (`core/src/attention/`) run on the cache only: no model, no network, never Spam, Trash or encrypted mail. A sparkle sends exactly what the finding names, after consent, and never changes an existing event. Look in mail and Catch me up only read.
 
 **Encryption** (M9; `core/src/crypto/`, `ffi/crypto*.rs`)

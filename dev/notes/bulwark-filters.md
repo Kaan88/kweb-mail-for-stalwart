@@ -38,3 +38,9 @@ Sources read raw: `lib/sieve/{generator,period,regex,vacation-audience,vacation-
 - Forward limit: the most forwards one message can collect (a stopping rule ends the count for rules below it; forwards after a `stop` action do not run; the vacation card's forwarding comes first and stops unless it keeps a copy).
 - The fixture `mixed-origins.sieve` has a blank line under the external header; the generator writes none.
 - Verified against the local Stalwart with the CLI (`kweb filters rules`, `rules-raw`, `rules-save`): a Bulwark-form script with an external block pasted as the active script was accepted by the server's validation, read as rules, saved from the model and read back identical; a mail from a matching sender arrived in Archive already read; with the away message on the filters were displaced, `rules-enabled on` rewrote the script with the include.
+
+## Added for Bulwark 1.24 (2026-12-20)
+
+- Markers (server rules region, plugin sections, the external header) count only as comment lines at the top level of the script: outside quoted strings, `text:` blocks, bracketed comments and every block or list (`lib/sieve/scan.ts`, `topLevelCommentLines`; GHSA-r8v3-4qf2-r9vw).
+- `singleLine` (`lib/sieve/strings.ts`): each run of CR, LF, U+0085, U+2028, U+2029 becomes one space in every value that names one line (condition values, fileinto path and mailbox id, redirect address, label, include name, audience domains, forwarding address, auto-reply subject). Rejection text and auto-reply body keep their line breaks.
+- Plugin sections: `# BEGIN <id> (managed by ...)` to `# END <id>`, written at the very end of the script with the capabilities they use added to `require`.

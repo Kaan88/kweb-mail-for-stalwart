@@ -30,7 +30,13 @@ type Turned = Result<(Reply, ToolsRefused), Error>;
 const REASONING: &str = "private reasoning";
 
 fn endpoint(rig: &Rig) -> Endpoint {
-    Endpoint { base_url: rig.ai.base_url(), model: "m".into(), effort: AiEffort::Default, key: Some(KEY.into()) }
+    Endpoint {
+        base_url: rig.ai.base_url(),
+        model: "m".into(),
+        effort: AiEffort::Default,
+        key: Some(KEY.into()),
+        responses: false,
+    }
 }
 
 fn tools() -> Vec<ToolSpec> {

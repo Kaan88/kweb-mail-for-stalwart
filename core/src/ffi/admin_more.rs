@@ -184,9 +184,15 @@ impl Core {
         self.admin_run(move |conn| async move { conn.domain_add(&name).await })
     }
 
-    /// Switches mail for a domain off or on.
+    /// Switches mail for a domain off or on. Off also stops sign-in with the domain's addresses
+    /// (Stalwart 1.3.1), so it is `Error::Invalid` for the domain of the account signed in here
+    /// or of the admin key's account.
     pub fn admin_domain_set_enabled(&self, id: String, enabled: bool) -> Result<()> {
-        self.admin_run(move |conn| async move { conn.domain_enable(&id, enabled).await })
+        let signed_in = self.signed_in_account()?;
+        self.admin_run(move |conn| async move {
+            let accounts = [signed_in, conn.account_id().to_string()];
+            conn.domain_enable(&id, enabled, &accounts).await
+        })
     }
 
     /// Deletes a domain, with its DKIM keys. A domain an account still uses (its address or an alias)

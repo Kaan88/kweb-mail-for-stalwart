@@ -521,6 +521,9 @@ fn prepared(
             }
         }
     }
+    // A line break in a one-line value (a subject Bulwark 1.22 or 1.23 made a rule from) is saved
+    // as a space, as Bulwark 1.24 saves it: the script holds none either way.
+    rules.iter_mut().for_each(Rule::one_line_values);
     let mut used: HashSet<String> = rules.iter().filter(|r| !r.id.is_empty()).map(|r| r.id.clone()).collect();
     for rule in rules.iter_mut().filter(|r| r.id.is_empty()) {
         rule.id = new_id(&used)?;

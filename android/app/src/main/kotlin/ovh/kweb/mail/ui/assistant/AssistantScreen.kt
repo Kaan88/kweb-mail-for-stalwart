@@ -62,6 +62,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
@@ -217,7 +218,7 @@ fun AssistantScreen(
         AlertDialog(
             onDismissRequest = { confirmRemove = false },
             title = { Text(stringResource(R.string.assistant_service_remove_title, label)) },
-            text = { Text(stringResource(R.string.assistant_service_remove_text)) },
+            text = { Text(stringResource(if (state.chatgpt) R.string.chatgpt_sign_out_text else R.string.assistant_service_remove_text)) },
             confirmButton = {
                 TextButton(onClick = {
                     confirmRemove = false
@@ -312,6 +313,22 @@ private fun Form(
             }
         }
 
+        // Sign in with ChatGPT: a service that uses the user's ChatGPT plan, with no address or key to type.
+        val context = LocalContext.current
+        if (AssistantRules.canAddService(state.services.size) || state.signingIn) {
+            if (state.services.isEmpty()) SectionLabel(stringResource(R.string.assistant_services))
+            GroupColumn {
+                ChatGptRow(Groups.shape(0, 1), state, enabled = !state.saving && !state.removing && !state.resetting && !state.switching) {
+                    vm.signInChatGpt(again = false) { url -> ovh.kweb.mail.ui.signin.openInBrowser(context, url) }
+                }
+            }
+            if (state.signingIn) {
+                TextButton(onClick = vm::cancelChatGpt, modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                    Text(stringResource(R.string.chatgpt_waiting_cancel))
+                }
+            }
+        }
+
         SectionLabel(stringResource(if (form.serviceId.isEmpty()) R.string.assistant_service_new else R.string.assistant_service_selected))
 
         val offeredEfforts = EffortRules.offered(form.model, state.modelList, form.effort)
@@ -319,11 +336,53 @@ private fun Form(
         // "Other address" stays chosen while the user types, even if what is typed is a named service's address.
         var pickedOther by rememberSaveable(form.serviceId) { mutableStateOf(false) }
         val service = AssistantRules.shownService(form.baseUrl, pickedOther)
-        val showAddress = service == AssistantRules.Service.OTHER
-        // Name, service, [address], model, [effort], context size, key.
-        val count = 5 + (if (showAddress) 1 else 0) + (if (showEffort) 1 else 0)
-        val ready = !state.switching && !state.removing
-        GroupColumn {
+        val showAddress = service == AssistantRules.Service.OTHER && !state.chatgpt
+        // Name, service, [address], model, [effort], context size, key; a ChatGPT sign-in: name, account, model, [effort], context size.
+        val count = if (state.chatgpt) 4 + (if (showEffort) 1 else 0) else 5 + (if (showAddress) 1 else 0) + (if (showEffort) 1 else 0)
+        val ready = !state.switching && !state.removing && !state.signingIn
+        if (state.chatgpt) GroupColumn {
+            var at = 0
+            FieldRow(
+                Groups.shape(at++, count),
+                stringResource(R.string.assistant_service_name),
+                form.serviceName,
+                { v -> vm.edit { it.copy(serviceName = v) } },
+                KeyboardType.Text,
+                ready,
+                placeholder = stringResource(R.string.assistant_service_name_hint),
+                capitalization = KeyboardCapitalization.Words,
+            )
+            RowFrame(Groups.shape(at++, count)) {
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.chatgpt_account), style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        state.chatgptAccount.ifBlank { stringResource(R.string.chatgpt_account_unknown) },
+                        color = colors.onSurfaceVariant,
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                }
+            }
+            ModelRow(Groups.shape(at++, count), form.model, ready, { v -> vm.edit { it.copy(model = v) } }, vm::chooseModel)
+            if (showEffort) EffortRow(Groups.shape(at++, count), offeredEfforts, form, ready) { e -> vm.edit { it.copy(effort = e) } }
+            ContextSizeRow(Groups.shape(at, count), form.contextSize, ready) { size -> vm.edit { it.copy(contextSize = size) } }
+        }
+        if (state.chatgpt) {
+            Text(
+                stringResource(R.string.chatgpt_note),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 32.dp, vertical = 8.dp),
+                color = colors.onSurfaceVariant,
+                style = MaterialTheme.typography.bodyMedium,
+            )
+            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                TextButton(onClick = { vm.signInChatGpt(again = true) { url -> ovh.kweb.mail.ui.signin.openInBrowser(context, url) } }, enabled = ready && !state.saving) {
+                    Text(stringResource(R.string.chatgpt_sign_in_again))
+                }
+                TextButton(onClick = { ovh.kweb.mail.ui.signin.openInBrowser(context, vm.chatGptUsagePage()) }) {
+                    Text(stringResource(R.string.chatgpt_usage))
+                }
+            }
+        }
+        if (!state.chatgpt) GroupColumn {
             var at = 0
             FieldRow(
                 Groups.shape(at++, count),
@@ -460,7 +519,7 @@ private fun Form(
                 if (state.removing) {
                     CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                 } else {
-                    Text(stringResource(R.string.assistant_service_remove), color = colors.error)
+                    Text(stringResource(if (state.chatgpt) R.string.chatgpt_sign_out else R.string.assistant_service_remove), color = colors.error)
                 }
             }
         }
@@ -557,6 +616,25 @@ private fun AddServiceRow(shape: Shape, enabled: Boolean, onClick: () -> Unit) {
     RowFrame(shape, Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick)) {
         Icon(Icons.Filled.Add, contentDescription = null, tint = colors.primary)
         Text(stringResource(R.string.assistant_service_add), style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+    }
+}
+
+/** "Sign in with ChatGPT", or while a sign-in waits for the browser, a line that says so. */
+@Composable
+private fun ChatGptRow(shape: Shape, state: AssistantSettingsState, enabled: Boolean, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    RowFrame(shape, Modifier.clickable(enabled = enabled && !state.signingIn, role = Role.Button, onClick = onClick)) {
+        if (state.signingIn) {
+            CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+        } else {
+            Icon(painterResource(R.drawable.ic_assistant), contentDescription = null, tint = colors.primary)
+        }
+        Column(Modifier.weight(1f)) {
+            Text(stringResource(if (state.signingIn) R.string.chatgpt_waiting else R.string.chatgpt_sign_in), style = MaterialTheme.typography.bodyLarge)
+            if (!state.signingIn) {
+                Text(stringResource(R.string.chatgpt_sign_in_detail), color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
     }
 }
 

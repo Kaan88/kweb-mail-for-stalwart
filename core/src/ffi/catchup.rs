@@ -102,7 +102,7 @@ impl Core {
         assistant::check_allowed(&settings, &AiTask::SummarizeThread { thread_id: String::new() })?;
         let mut prep = self.catchup_prepare(&account_id, &today, &time_zone)?;
         prep.prepared.add_preferences(&settings.instructions);
-        let endpoint = assistant::endpoint(&settings, &*self.secrets)?;
+        let endpoint = self.ai_endpoint(&settings)?;
         let host = assistant::settings::host_label(&assistant::settings::check_base_url(&settings.base_url)?);
         let mut quiet = |_: &str| {};
         let (answer, usage) = self.rt.block_on(async {

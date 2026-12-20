@@ -11,6 +11,7 @@ mod admin_more;
 mod ai_chat;
 mod attention;
 mod catchup;
+mod chatgpt;
 mod crypto;
 mod crypto_card;
 mod crypto_send;
@@ -66,10 +67,11 @@ use crate::{
         AiSettings, AiTask, Attachment, AwayMessage, Calendar, ConnectionStatus, Contact, ContactDetail, ContactList,
         ContactRow, DeletedEvents, Draft, DraftKind, EventDeletion, EventDetail, EventInput, EventRole, FileEntry,
         FileListing, FileSpace, FilterRule, Filters, Identity, IdentityDetail, Label, ListFilter, Mailbox,
-        MaskedAddress, MaskedAddresses, MessageBody, MessageHeader, MessageLabels, NewSecret, Notice, PendingSend,
-        Person, PublicLink, PublicLinkLimits, Quota, RefusedRecipient, Reminder, ScheduledSend, SearchFilter,
-        SearchResult, Share, ShareKind, ShareLevel, SharedAccount, SharedAction, SharedMailbox, SharedMessage,
-        SharedMessages, Snippet, ThreadRow, TwoStepSetup, UndoReport, Unsubscribe, UpdateGuest,
+        MaskedAddress, MaskedAddresses, MessageBody, MessageHeader, MessageLabels, NewSecret, Notice, OutgoingKind,
+        OutgoingMark, PendingSend, Person, PublicLink, PublicLinkLimits, Quota, RefusedRecipient, Reminder,
+        ScheduledSend, SearchFilter, SearchResult, Share, ShareKind, ShareLevel, SharedAccount, SharedAction,
+        SharedMailbox, SharedMessage, SharedMessages, Snippet, ThreadRow, TwoStepSetup, UndoReport, Unsubscribe,
+        UpdateGuest,
     },
     notify::{self, OnScreen, Plan},
     push::{self, Deps, Listener, Timing},
@@ -164,6 +166,8 @@ pub struct Core {
     batches: Mutex<sparkle::Batches>,
     /// What the encryption feature keeps in memory (see `ffi/crypto.rs`).
     crypto: crate::crypto::State,
+    /// A ChatGPT sign-in that waits for the browser (see `ffi/chatgpt.rs`).
+    chatgpt: Mutex<Option<chatgpt::Waiting>>,
 }
 
 #[uniffi::export]
@@ -193,6 +197,7 @@ impl Core {
             runs: Mutex::new(None),
             batches: Mutex::default(),
             crypto: crate::crypto::State::default(),
+            chatgpt: Mutex::new(None),
         }))
     }
 
@@ -281,7 +286,10 @@ impl Core {
         // The user's private keys and kept passphrases go with the account, before it is forgotten.
         if let Ok(account_id) = self.account_id() {
             self.crypto_wipe_secrets(&account_id);
+            // A ChatGPT sign-in is ended at OpenAI too (best effort, a few seconds at most).
+            self.ai_chatgpt_end(&account_id, None);
         }
+        self.ai_chatgpt_cancel();
         // The subscription for push through Google is destroyed on the server while the grant
         // still works (best effort, bounded): a dead one is never dropped by the server itself.
         let _ = self.web_push_drop_within(Some(webpush::SIGN_OUT_BUDGET));
@@ -748,7 +756,19 @@ impl Core {
                 draft
             }
             DraftKind::Existing { message_id } => {
-                return self.open_draft(&account_id, &message_id, &identities, id, at)
+                // The draft this copy is of, as the phone has it, is the one opened (it is newer than the
+                // copy while still to be saved). One that is being sent is not opened for writing: the
+                // user takes it back first. One that was thrown away is not made again from its copy,
+                // which goes with the next pass.
+                if let Some(known) = self.store.draft_row_by_copy(&account_id, &message_id)? {
+                    if known.discarded {
+                        return Err(Error::invalid("this draft was thrown away"));
+                    }
+                    if known.state != DraftState::Draft {
+                        return Err(Error::invalid("this message is being sent: undo the send to change it"));
+                    }
+                }
+                return self.open_draft(&account_id, &message_id, &identities, id, at);
             }
         };
         draft.protection = self.starting_protection(&account_id, &draft.identity_id, encrypted.0);
@@ -794,6 +814,37 @@ impl Core {
     /// The drafts in the cache that are not waiting to be sent, newest first.
     pub fn drafts(&self) -> Result<Vec<Draft>> {
         self.store.drafts_list(&self.account_id()?)
+    }
+
+    /// What each of `message_ids` is on its way out, from the cache only (never the network): a
+    /// draft (the server copy of a draft here that is not thrown away, or a message in Drafts the
+    /// phone has no draft of), a thrown-away draft whose copy is still to go, or a message sent
+    /// from here that is not settled. Messages that are none of these are left out. A message
+    /// the server holds for a later time is not known here (see [`Core::scheduled_sends`]).
+    pub fn outgoing_marks(&self, message_ids: Vec<String>) -> Result<Vec<OutgoingMark>> {
+        let account_id = self.account_id()?;
+        let drafts = self.store.mailbox_by_role(&account_id, "drafts")?.map(|m| m.id);
+        let mut marks = Vec::new();
+        for message_id in message_ids {
+            let in_drafts = || -> Result<bool> {
+                Ok(match (&drafts, self.store.get_message(&account_id, &message_id)?) {
+                    (Some(drafts), Some(header)) => header.mailbox_ids.contains(drafts),
+                    _ => false,
+                })
+            };
+            let kind = match self.store.draft_row_by_copy(&account_id, &message_id)? {
+                // Only a copy in Drafts is a thrown-away draft: one in Sent (a held message thrown away) may have left
+                // after all, and stays shown as it is until the pass knows.
+                Some(row) if row.discarded => in_drafts()?.then_some(OutgoingKind::Discarded),
+                Some(row) if row.state == DraftState::Draft => Some(OutgoingKind::Draft),
+                Some(_) => Some(OutgoingKind::Sending),
+                None => in_drafts()?.then_some(OutgoingKind::Draft),
+            };
+            if let Some(kind) = kind {
+                marks.push(OutgoingMark { message_id, kind });
+            }
+        }
+        Ok(marks)
     }
 
     /// One draft from the cache.
@@ -1145,6 +1196,14 @@ impl Core {
         let (Some(header), Some(body)) = (headers.first(), bodies.first()) else {
             return Err(Error::invalid(format!("the server has no draft '{message_id}'")));
         };
+        // Only a message the server has in Drafts is opened for writing. The cache can still show a
+        // copy in Drafts for a moment after it was sent or scheduled (the row goes at once, the
+        // cache with the next sync); opening that one and saving it would destroy the sent copy
+        // and could send it again.
+        let drafts = self.store.mailbox_by_role(account_id, "drafts")?.map(|m| m.id);
+        if !drafts.is_some_and(|drafts| header.mailbox_ids.contains(&drafts)) {
+            return Err(Error::invalid(format!("'{message_id}' is no longer a draft")));
+        }
         let draft = compose::opened((header, body), identities, id, at);
         let threading = header_ids.map(|h| Threading { in_reply_to: h.in_reply_to, references: h.references });
         self.store.draft_insert(account_id, &draft, Some(&threading.unwrap_or_default()), false)?;
@@ -1726,11 +1785,19 @@ impl Core {
     /// sent only where the service listed it. A service that cannot be asked is
     /// `Error::Temporary`.
     pub fn ai_models(&self, settings: AiSettings, key: Option<String>) -> Result<AiModelList> {
-        let base_url = settings.base_url.trim().trim_end_matches('/').to_string();
+        let mut base_url = settings.base_url.trim().trim_end_matches('/').to_string();
         // The address first: a bad one is refused before the secret store is looked at.
         assistant::settings::check_base_url(&base_url)?;
         let account_id = self.account_id()?;
-        let key = assistant::models_key(&self.store, &*self.secrets, &account_id, &settings, key)?;
+        let key = match self.ai_chatgpt_token(&account_id, settings.service_id.trim())? {
+            // A ChatGPT sign-in has no address to type: its list comes from OpenAI with its token,
+            // and the token goes to OpenAI whatever address the caller passed.
+            Some(token) if key.is_none() => {
+                base_url = assistant::chatgpt::API.to_string();
+                Some(token)
+            }
+            _ => assistant::models_key(&self.store, &*self.secrets, &account_id, &settings, key)?,
+        };
         let list = self.rt.block_on(assistant::models::list(&base_url, key.as_deref()))?;
         let service_id = settings.service_id.trim();
         assistant::remember_levels(&self.store, &*self.secrets, &account_id, service_id, &base_url, &list)?;
@@ -1767,6 +1834,9 @@ impl Core {
             .ai
             .begin("remove")
             .map_err(|_| Error::invalid("the assistant is working on something: stop it first"))?;
+        self.ai_chatgpt_end(&account_id, Some(&service_id));
+        // No refresh may store a new grant once it is removed.
+        let _quiet = self.rt.block_on(assistant::chatgpt::quiet());
         let after = assistant::remove(&self.store, &*self.secrets, &account_id, &service_id)?;
         self.ai_chat_forget_service(&service_id);
         Ok(after)
@@ -1809,7 +1879,7 @@ impl Core {
         let settings = assistant::load(&self.store, &*self.secrets, &account_id)?;
         assistant::check_allowed(&settings, &task)?;
         let prepared = self.ai_prepare(&account_id, &task, &settings)?;
-        let endpoint = assistant::endpoint(&settings, &*self.secrets)?;
+        let endpoint = self.ai_endpoint(&settings)?;
         let mut on_text = |piece: &str| listener.text(piece.to_string());
         let (answer, usage) = self.rt.block_on(async {
             tokio::select! {
@@ -1853,6 +1923,9 @@ impl Core {
             .ai
             .begin("reset")
             .map_err(|_| Error::invalid("the assistant is working on something: stop it first"))?;
+        self.ai_chatgpt_end(&account_id, None);
+        // No refresh may store a new grant once it is removed.
+        let _quiet = self.rt.block_on(assistant::chatgpt::quiet());
         let after = assistant::reset(&self.store, &*self.secrets, &account_id)?;
         self.ai_chat_forget();
         // The earlier chats go with the rest of the assistant's settings.

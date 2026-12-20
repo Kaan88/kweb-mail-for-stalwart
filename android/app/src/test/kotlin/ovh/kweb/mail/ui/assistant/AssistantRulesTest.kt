@@ -33,11 +33,11 @@ class AssistantRulesTest {
     ) = AiSettings(
         enabled = enabled, serviceId = serviceId, serviceName = serviceName, baseUrl = baseUrl, model = model, effort = AiEffort.DEFAULT, contextSize = AiContextSize.NORMAL, hasKey = false, consented = consented,
         allowSummaries = summaries, allowDrafts = drafts, allowRewrites = rewrites, allowIdeas = ideas, allowExtract = extract, allowExplain = explain, allowChat = chat,
-        chatConsented = chatConsented, actions = actions, toolsUnsupported = toolsUnsupported, instructions = "", services = emptyList(),
+        chatConsented = chatConsented, actions = actions, toolsUnsupported = toolsUnsupported, instructions = "", services = emptyList(), chatgpt = false, chatgptAccount = "",
     )
 
     private fun entry(id: String, name: String, baseUrl: String = "https://api.openai.com/v1", model: String = "gpt-x", active: Boolean = false) =
-        AiService(id = id, name = name, baseUrl = baseUrl, model = model, hasKey = true, consented = false, active = active)
+        AiService(id = id, name = name, baseUrl = baseUrl, model = model, hasKey = true, consented = false, active = active, chatgpt = false)
 
     // ---- which entries show ----
 

@@ -54,6 +54,129 @@ fn is_size(v: &str) -> bool {
     v.len() - digits.len() <= 1 && !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
+/// What in a regular expression needs backtracking, which Stalwart refuses in a user's script
+/// from 1.3.1 (`crates/sieve/src/regex.rs`, the "Linear" dialect: "look-around, back-references
+/// and atomic groups are not allowed"). The syntax is fancy-regex's, which the server parses with.
+/// This is a scan for those few constructs, not a parser: escapes and character classes are
+/// stepped over so that a literal `(?=` inside them is not taken for one. A pattern the server
+/// finds too complex, or wrong in another way, is still refused by the server's own check.
+pub(crate) fn backtracking_construct(pattern: &str) -> Option<&'static str> {
+    const LOOK_AROUND: &str = "a look-ahead or look-behind";
+    const BACKREF: &str = "a back-reference";
+    const ATOMIC: &str = "an atomic group";
+    let chars: Vec<char> = pattern.chars().collect();
+    let at = |i: usize| chars.get(i).copied();
+    let mut i = 0;
+    // The last thing read was a quantifier: a `+` right after it makes it possessive (atomic).
+    let mut after_quantifier = false;
+    while i < chars.len() {
+        let c = chars[i];
+        let quantifier = match c {
+            '\\' => {
+                match at(i + 1) {
+                    Some('1'..='9') | Some('k') | Some('g') => return Some(BACKREF),
+                    Some('K') => return Some("\\K"),
+                    Some('G') => return Some("\\G"),
+                    _ => {}
+                }
+                i += 2;
+                false
+            }
+            '[' => {
+                i = class_end(&chars, i);
+                false
+            }
+            '(' if at(i + 1) == Some('?') => {
+                match (at(i + 2), at(i + 3)) {
+                    (Some('=' | '!'), _) | (Some('<'), Some('=' | '!')) => return Some(LOOK_AROUND),
+                    (Some('>'), _) => return Some(ATOMIC),
+                    (Some('('), _) => return Some("a condition"),
+                    (Some('P'), Some('=' | '>')) => return Some(BACKREF),
+                    _ => {}
+                }
+                i += 2;
+                false
+            }
+            '+' if after_quantifier => return Some(ATOMIC),
+            '*' | '+' => {
+                i += 1;
+                true
+            }
+            '?' => {
+                i += 1;
+                // `??`, `*?`, `+?`: lazy, not a new quantifier.
+                !after_quantifier
+            }
+            '{' => match counted_repeat_end(&chars, i) {
+                Some(end) => {
+                    i = end + 1;
+                    true
+                }
+                None => {
+                    i += 1;
+                    false
+                }
+            },
+            _ => {
+                i += 1;
+                false
+            }
+        };
+        after_quantifier = quantifier;
+    }
+    None
+}
+
+/// Where a character class that opens at `start` ends (just past its `]`), with nested classes,
+/// POSIX classes (`[:alpha:]`), escapes, and a `]` first in the class taken as a character.
+fn class_end(chars: &[char], start: usize) -> usize {
+    let mut i = start + 1;
+    if chars.get(i) == Some(&'^') {
+        i += 1;
+    }
+    if chars.get(i) == Some(&']') {
+        i += 1;
+    }
+    let mut depth = 1;
+    while i < chars.len() {
+        match chars[i] {
+            '\\' => i += 2,
+            '[' if chars.get(i + 1) == Some(&':') => {
+                let close = (i + 2..chars.len().saturating_sub(1)).find(|&j| chars[j] == ':' && chars[j + 1] == ']');
+                i = close.map_or(i + 1, |j| j + 2);
+            }
+            '[' => {
+                depth += 1;
+                i += 1;
+                if chars.get(i) == Some(&'^') {
+                    i += 1;
+                }
+                if chars.get(i) == Some(&']') {
+                    i += 1;
+                }
+            }
+            ']' => {
+                depth -= 1;
+                i += 1;
+                if depth == 0 {
+                    return i;
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    i
+}
+
+/// The index of the `}` of a counted repeat (`{3}`, `{2,}`, `{2,5}`) opening at `start`.
+fn counted_repeat_end(chars: &[char], start: usize) -> Option<usize> {
+    let close = (start + 1..chars.len()).find(|&j| chars[j] == '}')?;
+    let inside: String = chars[start + 1..close].iter().collect();
+    let (low, high) = inside.split_once(',').unwrap_or((&inside, "0"));
+    let digits = |s: &str| s.trim().chars().all(|c| c.is_ascii_digit());
+    (!low.trim().is_empty() && digits(low) && digits(high)).then_some(close)
+}
+
 /// Refuses the first rule that cannot be written. `extensions` is what the server lists (empty:
 /// not known, nothing is gated on it).
 pub fn check_rules(rules: &[Rule], extensions: &[String]) -> Result<(), String> {
@@ -118,6 +241,13 @@ pub fn check_rules(rules: &[Rule], extensions: &[String]) -> Result<(), String> 
             }
             if values.iter().all(|v| js_trim(v).is_empty()) {
                 return Err(format!("{who} has a condition without a value."));
+            }
+            if comparator == "regex" {
+                if let Some(kind) = values.iter().find_map(|v| backtracking_construct(js_trim(v))) {
+                    return Err(format!(
+                        "{who} uses {kind} in a regular expression, which the server does not allow in filters."
+                    ));
+                }
             }
             if field == "size" && !values.first().is_some_and(|v| is_size(js_trim(v))) {
                 return Err(format!("{who} has a size that is not a number (with K, M or G)."));
@@ -194,6 +324,58 @@ mod tests {
         let regex = OK.replace("contains", "regex");
         assert!(check_rules(&[rule(&regex)], &["fileinto".to_string()]).unwrap_err().contains("regular expression"));
         assert!(check_rules(&[rule(OK), rule(OK)], &[]).unwrap_err().contains("own"));
+    }
+
+    #[test]
+    fn regular_expressions_that_need_backtracking_are_refused() {
+        let refused = [
+            ("foo(?=bar)", "look-ahead"),
+            ("foo(?!bar)", "look-ahead"),
+            ("(?<=a)b", "look-ahead"),
+            ("(?<!a)b", "look-ahead"),
+            ("(?>ab|a)c", "atomic group"),
+            ("a++b", "atomic group"),
+            ("a*+", "atomic group"),
+            ("a?+", "atomic group"),
+            ("a{2,3}+", "atomic group"),
+            ("(a)\\1", "back-reference"),
+            ("(?<x>a)\\k<x>", "back-reference"),
+            ("(?P<x>a)(?P=x)", "back-reference"),
+            ("(a)?(?(1)b|c)", "a condition"),
+            ("ab\\Kc", "\\K"),
+            ("\\Gab", "\\G"),
+        ];
+        for (pattern, word) in refused {
+            assert!(backtracking_construct(pattern).is_some_and(|k| k.contains(word)), "{pattern}");
+        }
+        let allowed = [
+            "^(foo|bar)+$",
+            "a+?b*?c??",
+            "[(?=]x",
+            "[]\\\\(?=]",
+            "[[:alpha:](?!]+",
+            "\\(?=x\\)",
+            "\\\\1",
+            "(?i)invoice\\s+#?\\d{3,}",
+            "(?<year>\\d{4})-(?:\\d{2})",
+            "(?P<n>a)",
+            "x{a}+",
+            "\\p{Greek}+\\x{41}",
+            "a{2}b",
+        ];
+        for pattern in allowed {
+            assert_eq!(backtracking_construct(pattern), None, "{pattern}");
+        }
+        let with = |v: &str| {
+            let value = serde_json::to_string(v).unwrap();
+            OK.replace(
+                "\"comparator\":\"contains\",\"value\":\"a\"",
+                &format!("\"comparator\":\"regex\",\"value\":{value}"),
+            )
+        };
+        let err = check_rules(&[rule(&with("invoice(?!s)"))], &[]).unwrap_err();
+        assert!(err.contains("The rule \"N\"") && err.contains("look-ahead"), "{err}");
+        assert!(check_rules(&[rule(&with("invoices?"))], &[]).is_ok());
     }
 
     #[test]
