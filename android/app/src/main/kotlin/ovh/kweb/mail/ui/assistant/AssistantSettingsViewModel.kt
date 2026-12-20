@@ -27,7 +27,7 @@ import uniffi.kweb_core.AiModel
 import uniffi.kweb_core.AiModelList
 import uniffi.kweb_core.AiService
 import uniffi.kweb_core.AiSettings
-import uniffi.kweb_core.CoreException
+import uniffi.kweb_core.Exception as CoreException
 
 enum class AssistantPhase { LOADING, READY, FAILED }
 
