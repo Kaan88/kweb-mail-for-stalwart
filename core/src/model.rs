@@ -969,6 +969,18 @@ pub enum AiToolKind {
     ChangeContact,
     /// Suggests deleting a contact; done only on the user's tap.
     DeleteContact,
+    /// The addresses the user sends as (name, reply-to, signature), read only.
+    ListSendingAddresses,
+    /// Suggests changing the name, reply-to or signature of one sending address; always asks.
+    ChangeSendingAddress,
+    /// The user's masked addresses, read only.
+    ListMaskedAddresses,
+    /// Suggests a new masked address; always asks.
+    CreateMaskedAddress,
+    /// Suggests changing a masked address's note or switching it on or off; always asks.
+    ChangeMaskedAddress,
+    /// Suggests deleting a masked address; done only on the user's tap.
+    DeleteMaskedAddress,
 }
 
 /// A tool the model is using now. `detail` is plain text of at most 80 characters (the query, a subject,
@@ -1214,6 +1226,56 @@ pub enum AiChange {
         book_name: String,
         fields: AiContactFields,
     },
+    /// The name, reply-to and signature of the sending address `email` changed from `before` to
+    /// `after`, only while it is still `before`. Never its address; nothing is added or deleted.
+    /// A new reply-to is only one of the user's own addresses. Never automatic, never in a batch;
+    /// its Undo puts `before` back while it is still `after`.
+    ChangeSendingAddress {
+        identity_id: String,
+        email: String,
+        before: AiIdentityFields,
+        after: AiIdentityFields,
+    },
+    /// A new masked address with this note and site (either may be empty); the server makes up the
+    /// address. Never automatic, never in a batch, and no Undo: an address that may have been given
+    /// out is not deleted again by itself.
+    CreateMaskedAddress {
+        description: String,
+        for_domain: String,
+    },
+    /// The masked address `email` changed from `before` to `after` (its note, switched on or off),
+    /// only while it is still `before`. Never automatic, never in a batch; its Undo puts `before`
+    /// back while it is still `after`.
+    ChangeMaskedAddress {
+        masked_id: String,
+        email: String,
+        before: AiMaskedFields,
+        after: AiMaskedFields,
+    },
+    /// A masked address deleted for good: mail to it is turned away from then on. Done only by its
+    /// own tap, only while it is still as shown; never automatic, never in a batch, no Undo.
+    DeleteMaskedAddress {
+        masked_id: String,
+        email: String,
+        for_domain: String,
+        fields: AiMaskedFields,
+    },
+}
+
+/// What a card of the chat shows of a sending address, and what a change of it writes: the
+/// display name, the reply-to addresses (", " between them; empty: none) and the plain signature.
+#[derive(Debug, Clone, Default, PartialEq, uniffi::Record)]
+pub struct AiIdentityFields {
+    pub name: String,
+    pub reply_to: String,
+    pub signature: String,
+}
+
+/// What a card of the chat shows of a masked address, and what a change of it writes.
+#[derive(Debug, Clone, Default, PartialEq, uniffi::Record)]
+pub struct AiMaskedFields {
+    pub description: String,
+    pub enabled: bool,
 }
 
 /// A recipient on a draft card. `known`: the address is in the conversation, the user's

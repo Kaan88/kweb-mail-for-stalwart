@@ -15,7 +15,7 @@ use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime};
 use serde_json::Value;
 
 use super::{
-    abilities, drafts, events, mail_acts, people, prompts, tasks,
+    abilities, drafts, events, mail_acts, people, prompts, senders, tasks,
     tools::{
         bool_arg, check_id, id_arg, int_arg, optional_id, text_arg, zone_of, Env, Look, Reader, ACTIONS_OFF,
         MESSAGES_PER_CHANGE, NO_FOLDER, NO_MESSAGE,
@@ -171,6 +171,31 @@ pub trait Writer {
     fn remove_new_contact(&self, _id: &str, _fields: &AiContactFields) -> Result<()> {
         Err(Error::invalid("contacts cannot be changed here"))
     }
+    /// The addresses the user sends as, as the server has them now (`senders` checks them).
+    fn identities_now(&self) -> Result<Vec<crate::model::IdentityDetail>> {
+        Err(Error::invalid("sending addresses cannot be changed here"))
+    }
+    /// Writes the name, reply-to and signature of the sending address `id` as given; the server
+    /// keeps what does not differ. Never its address.
+    fn save_identity(&self, _id: &str, _fields: &crate::model::AiIdentityFields) -> Result<()> {
+        Err(Error::invalid("sending addresses cannot be changed here"))
+    }
+    /// The masked addresses as the server has them now.
+    fn masked_now(&self) -> Result<crate::model::MaskedAddresses> {
+        Err(Error::invalid("masked addresses cannot be changed here"))
+    }
+    /// Has the server make a masked address with this note and site; returns the address.
+    fn create_masked_address(&self, _description: &str, _for_domain: &str) -> Result<String> {
+        Err(Error::invalid("masked addresses cannot be changed here"))
+    }
+    /// Switches a masked address on or off and, with `description`, changes its note.
+    fn update_masked_address(&self, _id: &str, _enabled: bool, _description: Option<&str>) -> Result<()> {
+        Err(Error::invalid("masked addresses cannot be changed here"))
+    }
+    /// Deletes a masked address for good.
+    fn delete_masked_address(&self, _id: &str) -> Result<()> {
+        Err(Error::invalid("masked addresses cannot be changed here"))
+    }
 }
 
 /// The scripts as the server has them: the one it runs and the filters' own.
@@ -293,6 +318,18 @@ pub enum Undo {
     RecreateContact {
         raw: String,
     },
+    /// A sending address set back to `before`, only while it still shows `after`.
+    IdentityRestore {
+        id: String,
+        before: crate::model::AiIdentityFields,
+        after: crate::model::AiIdentityFields,
+    },
+    /// A masked address set back to `before`, only while it still shows `after`.
+    MaskedRestore {
+        id: String,
+        before: crate::model::AiMaskedFields,
+        after: crate::model::AiMaskedFields,
+    },
 }
 
 /// More messages than this in one change and its card warns ([`AiRisk::Confirm`]).
@@ -371,6 +408,10 @@ pub fn propose(reader: &dyn Reader, env: &Env<'_>, kind: AiToolKind, args: &serd
         AiToolKind::AddContact | AiToolKind::ChangeContact | AiToolKind::DeleteContact => {
             return people::propose(&look, kind, args)
         }
+        AiToolKind::ChangeSendingAddress
+        | AiToolKind::CreateMaskedAddress
+        | AiToolKind::ChangeMaskedAddress
+        | AiToolKind::DeleteMaskedAddress => return senders::propose(&look, kind, args),
         _ => return refuse(NOT_A_CHANGE),
     }
     let ids = ids_arg(args)?;
@@ -637,6 +678,9 @@ pub fn risk(change: &AiChange) -> AiRisk {
     if people::is_own(change) {
         return people::risk(change);
     }
+    if senders::is_own(change) {
+        return senders::risk(change);
+    }
     if messages_of(change).len() > CONFIRM_ABOVE {
         AiRisk::Confirm
     } else {
@@ -659,7 +703,9 @@ pub fn risk(change: &AiChange) -> AiRisk {
 ///
 /// A filter rule, the away message, a new label and a new folder (`abilities`) are never named
 /// (owner, 2026-12-06): they change what happens to mail still to come, or what others receive.
-/// Neither is a draft nor any change of a contact (`drafts`, `people`; owner, 2026-12-06).
+/// Neither is a draft nor any change of a contact (`drafts`, `people`; owner, 2026-12-06), nor
+/// any change of a sending address or a masked address (`senders`; M14): what others receive
+/// from the user, and where their replies go, is never changed without a tap.
 pub fn automatic(change: &AiChange, risk: AiRisk) -> bool {
     risk == AiRisk::Change
         && matches!(
@@ -753,6 +799,9 @@ pub fn apply(reader: &dyn Reader, writer: &dyn Writer, change: &AiChange) -> App
     }
     if people::is_own(change) {
         return people::apply(&Look(reader), writer, change);
+    }
+    if senders::is_own(change) {
+        return senders::apply(writer, change);
     }
     // The inverse is complete before anything is done.
     match plan(&Look(reader), change) {
@@ -885,6 +934,8 @@ pub fn undo(writer: &dyn Writer, undo: &Undo) -> Result<()> {
         Undo::NewContact { id, fields } => writer.remove_new_contact(id, fields),
         Undo::ContactRestore { id, props, after } => writer.restore_contact(id, props, after),
         Undo::RecreateContact { raw } => writer.recreate_contact(raw).map(|_| ()),
+        Undo::IdentityRestore { id, before, after } => senders::undo_identity(writer, id, before, after),
+        Undo::MaskedRestore { id, before, after } => senders::undo_masked(writer, id, before, after),
         Undo::Unblock { before, after, previous_active, filters_id, away_was_on } => {
             mail_acts::unblock_rules(writer, before, after)?;
             match filters_id {
@@ -927,6 +978,8 @@ pub fn may_retry(undo: &Undo) -> bool {
             | Undo::NewContact { .. }
             | Undo::ContactRestore { .. }
             | Undo::RecreateContact { .. }
+            | Undo::IdentityRestore { .. }
+            | Undo::MaskedRestore { .. }
     )
 }
 

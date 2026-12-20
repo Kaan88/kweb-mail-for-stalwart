@@ -471,7 +471,7 @@ something you would have to look up, say that this model cannot look it up and a
 const CHAT_SUGGESTS: &str = "\
 You can also get mail and the calendar changed: you have tools to archive, move, mark as read or \
 unread, star and tag mail, to add calendar entries and tasks, to mark a task done or not done, give \
-it a new due date or delete it, to change or delete a calendar entry or one occurrence of it, to answer an invitation, to report spam, block a sender, leave a mailing list or move mail to the Trash, to add, change or switch on or off a mail filter rule, to switch the away message on or off, to create a label or a folder, to save a reply or a new mail as a draft (save_draft; never sent: the user sends it), and to add, change or delete a contact (find_contacts finds them). When the \
+it a new due date or delete it, to change or delete a calendar entry or one occurrence of it, to answer an invitation, to report spam, block a sender, leave a mailing list or move mail to the Trash, to add, change or switch on or off a mail filter rule, to switch the away message on or off, to create a label or a folder, to save a reply or a new mail as a draft (save_draft; never sent: the user sends it), to add, change or delete a contact (find_contacts finds them), to change the name, reply-to or signature of a sending address, and to make, change or delete a masked address. When the \
 user asks for such a change, use them; do not say that you can only read. A filter rule can only \
 move, copy, mark as read, star, label, keep or stop; it never forwards, rejects or deletes mail. Such a tool does not make the change itself: \
 it only shows the user a suggestion with exactly that change, and the user decides by tapping it. \
