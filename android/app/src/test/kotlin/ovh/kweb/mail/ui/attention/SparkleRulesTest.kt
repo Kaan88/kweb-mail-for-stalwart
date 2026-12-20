@@ -158,7 +158,7 @@ class SparkleRulesTest {
 
     @Test fun theCostNoteSaysWhatWasSentAndTheTokens() {
         val note = SparkleRules.costNote(
-            AiSparkle.AddDates(listOf("a", "b"), "d", "z"), result(usage = AiUsage(2412u, 318u)), "OpenAI", "09:41", FakeWords, Locale.ENGLISH,
+            AiSparkle.AddDates(listOf("a", "b"), "d", "z"), result(usage = AiUsage(2412u, 318u, 1200u)), "OpenAI", "09:41", FakeWords, Locale.ENGLISH,
         )
         assertEquals("Sent 2 mails to OpenAI · gpt-5 at 09:41 · 2,412 in, 318 out", note)
     }
@@ -166,7 +166,7 @@ class SparkleRulesTest {
     @Test fun theCostNoteLeavesTheTokensOutWhenTheServiceSaidNothing() {
         val note = SparkleRules.costNote(AiSparkle.PlanMyDay("d", "d", "z"), result(), "OpenAI", "09:41", FakeWords, Locale.ENGLISH)
         assertEquals("Sent the day to OpenAI · gpt-5 at 09:41", note)
-        val half = SparkleRules.costNote(AiSparkle.ReplyIdeas("m"), result(messages = 1, usage = AiUsage(null, 7u)), "X", "9:00", FakeWords, Locale.ENGLISH)
+        val half = SparkleRules.costNote(AiSparkle.ReplyIdeas("m"), result(messages = 1, usage = AiUsage(null, 7u, null)), "X", "9:00", FakeWords, Locale.ENGLISH)
         assertEquals("Sent 1 mails to X · gpt-5 at 9:00 · 7 out", half)
     }
 

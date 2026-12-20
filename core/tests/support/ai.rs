@@ -518,7 +518,7 @@ fn events(pieces: &[String], tail: &Tail, usage: bool, vendor: Vendor) -> Vec<St
         Tail::Done => {
             out.push(data(json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})));
             if usage {
-                out.push(data(json!({"choices": [], "usage": {"prompt_tokens": USAGE_IN, "completion_tokens": USAGE_OUT, "total_tokens": USAGE_IN + USAGE_OUT}})));
+                out.push(data(json!({"choices": [], "usage": {"prompt_tokens": USAGE_IN, "prompt_tokens_details":{"cached_tokens":3}, "completion_tokens": USAGE_OUT, "total_tokens": USAGE_IN + USAGE_OUT}})));
             }
             out.push("data: [DONE]\n\n".into());
         }
@@ -542,7 +542,7 @@ fn events(pieces: &[String], tail: &Tail, usage: bool, vendor: Vendor) -> Vec<St
             out.push(data(json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]})));
             if usage {
                 out.push(data(
-                    json!({"choices": [], "usage": {"prompt_tokens": USAGE_IN, "completion_tokens": USAGE_OUT}}),
+                    json!({"choices": [], "usage": {"prompt_tokens": USAGE_IN, "prompt_tokens_details":{"cached_tokens":3}, "completion_tokens": USAGE_OUT}}),
                 ));
             }
             out.push("data: [DONE]\n\n".into());

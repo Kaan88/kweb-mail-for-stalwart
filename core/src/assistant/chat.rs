@@ -174,6 +174,10 @@ impl Chat {
 
 /// The model as the loop sees it.
 pub trait Model {
+    /// Wire-only context, included in the request budget but never in history.
+    fn preferences(&self) -> &str {
+        ""
+    }
     /// One model turn.
     fn turn(
         &mut self,
@@ -362,11 +366,13 @@ fn drive(
     let mut asked: HashMap<(String, String), usize> = HashMap::new();
     let mut sent = 0usize;
     let mut requests = 0u32;
+    let prefix =
+        format!("{}{}\n\n", prompts::instruction_prefix(model.preferences()), prompts::day_line(today, env.zone));
     out.end = loop {
         let specs = if chat.tools_off { Vec::new() } else { toolbox.specs() };
         let auto = chat.automatic() && env.actions == AiActionMode::AskFirst;
-        let system = prompts::chat_system(today, env.zone, env.actions, chat.tools_off, chat.about.is_some(), auto);
-        let fixed = chars(&system) + specs_chars(&specs);
+        let system = prompts::chat_system(env.actions, chat.tools_off, chat.about.is_some(), auto);
+        let fixed = chars(&system) + chars(&prefix) + specs_chars(&specs);
         if !fit(&mut chat.turns, fixed, env.limits.request) {
             break AiChatEnd::SizeLimit;
         }
@@ -379,7 +385,18 @@ fn drive(
         }
         sent += size;
         requests += 1;
-        let (reply, refused) = model.turn(&system, &chat.turns, &specs, on_text)?;
+        // fit keeps the newest user turn. Restore it even when the provider fails.
+        let Some(index) = chat.turns.iter().rposition(|t| matches!(t, Turn::User(_))) else {
+            break AiChatEnd::SizeLimit;
+        };
+        if let Turn::User(text) = &mut chat.turns[index] {
+            text.insert_str(0, &prefix);
+        }
+        let response = model.turn(&system, &chat.turns, &specs, on_text);
+        if let Turn::User(text) = &mut chat.turns[index] {
+            text.drain(..prefix.len());
+        }
+        let (reply, refused) = response?;
         if refused == ToolsRefused::Yes {
             chat.tools_off = true;
         }
@@ -737,9 +754,9 @@ mod tests {
         assert_eq!(chat.turns[0], Turn::User("<text>\nhi &lt;b&gt;\n</text>".into()));
         assert_eq!(chat.turns[1], Turn::Assistant { text: "Hello.".into(), calls: Vec::new(), raw: None });
         assert_eq!(model.sent[0].tools, ["look"]);
-        assert_eq!(
-            model.sent[0].system,
-            prompts::chat_system("2026-11-15, Sunday", "UTC", AiActionMode::AskFirst, false, false, false)
+        assert_eq!(model.sent[0].system, prompts::chat_system(AiActionMode::AskFirst, false, false, false));
+        assert!(
+            matches!(&model.sent[0].turns[0], Turn::User(s) if s.starts_with("Today is 2026-11-15, Sunday. The user's time zone is UTC."))
         );
     }
 
@@ -1114,10 +1131,7 @@ mod tests {
         let turn = go(&mut chat, "again", &mut model, &tools).0.unwrap();
         assert!(turn.tools_off);
         assert!(model.sent[0].tools.is_empty());
-        assert_eq!(
-            model.sent[0].system,
-            prompts::chat_system("2026-11-15, Sunday", "UTC", AiActionMode::AskFirst, true, false, false)
-        );
+        assert_eq!(model.sent[0].system, prompts::chat_system(AiActionMode::AskFirst, true, false, false));
     }
 
     #[test]

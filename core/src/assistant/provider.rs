@@ -215,9 +215,18 @@ pub async fn read_capped(
 pub struct Usage {
     pub input: Option<u32>,
     pub output: Option<u32>,
+    pub cached: Option<u32>,
 }
 
 impl Usage {
+    pub(crate) fn reported(self) -> Option<crate::model::AiUsage> {
+        (self != Self::default()).then_some(crate::model::AiUsage {
+            input_tokens: self.input,
+            output_tokens: self.output,
+            cached_tokens: self.cached,
+        })
+    }
+
     /// Takes the token counts of one `data` payload: `usage` of the event (the last chunk of a
     /// stream, or the whole answer). A later count of the same request replaces an earlier one.
     fn note(&mut self, data: &str) {
@@ -229,6 +238,13 @@ impl Usage {
         let count =
             |a: &str, b: &str| usage[a].as_u64().or(usage[b].as_u64()).map(|n| n.min(u64::from(u32::MAX)) as u32);
         self.input = count("prompt_tokens", "input_tokens").or(self.input);
+        let cached = usage["prompt_tokens_details"]["cached_tokens"]
+            .as_u64()
+            .or_else(|| usage["input_tokens_details"]["cached_tokens"].as_u64());
+        if let Some(n) = cached {
+            self.cached = u32::try_from(n).ok();
+        }
+        self.cached = self.cached.filter(|&n| self.input.is_none_or(|input| n <= input));
         self.output = count("completion_tokens", "output_tokens").or(self.output);
     }
 
@@ -238,7 +254,11 @@ impl Usage {
             (None, None) => None,
             (a, b) => Some(a.unwrap_or(0).saturating_add(b.unwrap_or(0))),
         };
-        Usage { input: sum(self.input, other.input), output: sum(self.output, other.output) }
+        Usage {
+            input: sum(self.input, other.input),
+            output: sum(self.output, other.output),
+            cached: sum(self.cached, other.cached),
+        }
     }
 }
 
@@ -422,6 +442,11 @@ fn is_bad_request(status: u16) -> bool {
     matches!(status, 400 | 422)
 }
 
+fn mentions_usage_option(body: &[u8]) -> bool {
+    let lower = body.to_ascii_lowercase();
+    has(&lower, "stream_options") || has(&lower, "include_usage")
+}
+
 /// Whether the service ignored `stream` and sent the whole answer as one JSON document.
 fn is_one_piece(response: &reqwest::Response) -> bool {
     response
@@ -468,6 +493,11 @@ pub async fn complete_with_usage(
     };
     let mut response = post(&client, parts(ask_usage), &host, timeouts).await?;
     if ask_usage && is_bad_request(response.status().as_u16()) {
+        let status = response.status().as_u16();
+        let body = read_capped(response, REFUSAL_BODY, timeouts.idle).await.unwrap_or_default();
+        if !mentions_usage_option(&body) {
+            return Err(status_error(status));
+        }
         // The same endpoint, so the key goes where it went before, and only once more.
         response = post(&client, parts(false), &host, timeouts).await?;
     }
@@ -1055,11 +1085,11 @@ pub async fn converse_with_usage(
         // The only thing ever read of an error's body, and only for a few words: nothing of it
         // is kept, shown or logged.
         let body = read_capped(response, REFUSAL_BODY, timeouts.idle).await.unwrap_or_default();
-        if with_tools && says_no_tools(&body) {
+        if with_usage && mentions_usage_option(&body) {
+            with_usage = false;
+        } else if with_tools && says_no_tools(&body) {
             with_tools = false;
             refused = ToolsRefused::Yes;
-        } else if with_usage {
-            with_usage = false;
         } else if refused == ToolsRefused::Yes {
             return Err(Error::ToolsUnsupported);
         } else {
@@ -1206,15 +1236,20 @@ mod tests {
         usage.note(r#"{"choices":[{"delta":{"content":"hi"}}]}"#);
         assert_eq!(usage, Usage::default());
         usage.note(r#"{"choices":[],"usage":{"prompt_tokens":12,"completion_tokens":3,"total_tokens":15}}"#);
-        assert_eq!(usage, Usage { input: Some(12), output: Some(3) });
+        assert_eq!(usage, Usage { input: Some(12), output: Some(3), cached: None });
         // A later count of the same request replaces an earlier one.
         usage.note(r#"{"usage":{"prompt_tokens":100,"completion_tokens":40}}"#);
-        assert_eq!(usage, Usage { input: Some(100), output: Some(40) });
+        assert_eq!(usage, Usage { input: Some(100), output: Some(40), cached: None });
+        usage.note(r#"{"usage":{"prompt_tokens_details":{"cached_tokens":65}}}"#);
         usage.note("not json with usage in it");
         usage.note(r#"{"usage":null}"#);
-        assert_eq!(usage, Usage { input: Some(100), output: Some(40) });
-        let sum = usage.plus(Usage { input: Some(5), output: None });
-        assert_eq!(sum, Usage { input: Some(105), output: Some(40) });
+        assert_eq!(usage, Usage { input: Some(100), output: Some(40), cached: Some(65) });
+        let sum = usage.plus(Usage { input: Some(5), output: None, cached: Some(4) });
+        assert_eq!(sum, Usage { input: Some(105), output: Some(40), cached: Some(69) });
+        usage.note(r#"{"usage":{"prompt_tokens_details":{"cached_tokens":101}}}"#);
+        assert_eq!(usage.cached, None);
+        usage.note(r#"{"usage":{"prompt_tokens_details":{"cached_tokens":0}}}"#);
+        assert_eq!(usage.cached, Some(0));
         assert_eq!(Usage::default().plus(Usage::default()), Usage::default());
     }
 

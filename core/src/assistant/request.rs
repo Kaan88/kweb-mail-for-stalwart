@@ -251,6 +251,17 @@ pub(crate) fn one_block(mail: &MailInput, limits: Limits) -> (String, bool) {
 
 /// The most of a conversation that goes into a chat opened about it at the Small size (characters).
 pub const ABOUT_CHARS: usize = 30_000;
+impl Prepared {
+    pub(crate) fn add_preferences(&mut self, instructions: &str) {
+        self.prepend(&prompts::instruction_prefix(instructions));
+    }
+
+    pub(crate) fn prepend(&mut self, prefix: &str) {
+        self.user.insert_str(0, prefix);
+        self.characters = chars(&self.user) as u32;
+    }
+}
+
 /// The name the chat's system text gives the block ([`prompts::tool_frame`]).
 pub const ABOUT_NAME: &str = "open_conversation";
 
@@ -282,6 +293,15 @@ const TASK_TITLE_CHARS: usize = 300;
 /// summary of a conversation sends its messages (header lines flattened and capped, body capped,
 /// quoted text dropped, escaped), with today's date and the zone.
 pub fn build_extract_mails(mails: Vec<MailInput>, today: &str, time_zone: &str) -> Result<Prepared> {
+    extract_with_budget(mails, today, time_zone, REQUEST_CHARS)
+}
+
+pub(crate) fn extract_with_budget(
+    mails: Vec<MailInput>,
+    today: &str,
+    time_zone: &str,
+    budget: usize,
+) -> Result<Prepared> {
     if mails.is_empty() {
         return Err(Error::invalid("there is no mail to look through"));
     }
@@ -297,7 +317,7 @@ pub fn build_extract_mails(mails: Vec<MailInput>, today: &str, time_zone: &str) 
     }
     let head = format!("{}\n\n<mail>\n", prompts::extract_mails_line(today, time_zone));
     let close = "</mail>";
-    let packed = pack(&mails, true, REQUEST_CHARS.saturating_sub(chars(&head) + chars(close)), BODY_CHARS);
+    let packed = pack(&mails, true, budget.saturating_sub(chars(&head) + chars(close)), BODY_CHARS);
     let user = format!("{head}{}{close}", packed.blocks.concat());
     Ok(done(prompts::extract_mails_system(), user, packed.blocks.len(), packed.is_cut))
 }

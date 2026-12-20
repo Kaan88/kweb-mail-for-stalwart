@@ -382,7 +382,7 @@ fn asking_for_the_token_counts_is_tried_once_more_without_when_the_service_refus
     let (result, heard) = run(&rig);
     let (reply, refused, usage) = result.unwrap();
     assert_eq!((reply.text.as_str(), heard.as_str(), refused), ("Hi.", "Hi.", ToolsRefused::No));
-    assert_eq!(usage, Usage { input: Some(USAGE_IN), output: Some(USAGE_OUT) });
+    assert_eq!(usage, Usage { input: Some(USAGE_IN), output: Some(USAGE_OUT), cached: Some(3) });
     assert_eq!(rig.ai.last().body["stream_options"]["include_usage"], true);
     assert_eq!(rig.ai.requests(), 1);
 

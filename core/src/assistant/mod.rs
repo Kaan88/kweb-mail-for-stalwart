@@ -452,6 +452,7 @@ const REMEMBERED: usize = 16;
 
 #[derive(Default)]
 struct SlotState {
+    usage: provider::Usage,
     /// The run that holds the slot: its id, the way to stop it while it waits, and the flag that
     /// stays set once it was stopped.
     running: Option<(String, Arc<Notify>, Arc<AtomicBool>)>,
@@ -481,6 +482,7 @@ impl Slot {
         }
         let cancel = Arc::new(Notify::new());
         let stopped = Arc::new(AtomicBool::new(false));
+        state.usage = provider::Usage::default();
         state.running = Some((run_id.to_string(), cancel.clone(), stopped.clone()));
         Ok(Running { slot: self, cancel, stopped })
     }
@@ -508,10 +510,16 @@ impl Slot {
 
     /// Stops whatever runs (sign-out), whatever its name.
     pub fn cancel_all(&self) {
-        if let Some((_, cancel, stopped)) = &self.state().running {
+        let mut state = self.state();
+        state.usage = provider::Usage::default();
+        if let Some((_, cancel, stopped)) = &state.running {
             stopped.store(true, Ordering::SeqCst);
             cancel.notify_one();
         }
+    }
+
+    pub(crate) fn usage(&self) -> provider::Usage {
+        self.state().usage
     }
 }
 
@@ -523,6 +531,13 @@ pub struct Running<'a> {
 }
 
 impl Running<'_> {
+    pub(crate) fn note_usage(&self, usage: provider::Usage) {
+        let mut state = self.slot.state();
+        if !self.is_cancelled() {
+            state.usage = state.usage.plus(usage);
+        }
+    }
+
     /// Sticky: true from the first cancel on (the Notify permit is single use, so a loop that
     /// waits on `cancel` more than once asks here between its steps).
     pub fn is_cancelled(&self) -> bool {

@@ -409,7 +409,7 @@ private fun Form(
             ) { vm.edit { it.copy(actions = AiActionMode.ASK_FIRST) } }
         }
 
-        // The user's own instructions: sent as an extra system text with every request.
+        // Saved preferences accompany the current user message.
         SectionLabel(stringResource(R.string.assistant_instructions))
         GroupColumn {
             TextField(

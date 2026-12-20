@@ -1781,7 +1781,7 @@ impl Core {
             return Err(Error::invalid("no service is set up for the assistant yet"));
         }
         let host = assistant::settings::host_label(&assistant::settings::check_base_url(&settings.base_url)?);
-        let prepared = self.ai_prepare(&account_id, &task)?;
+        let prepared = self.ai_prepare(&account_id, &task, &settings)?;
         Ok(AiPreview {
             host,
             model: settings.model,
@@ -1808,23 +1808,30 @@ impl Core {
         let account_id = self.account_id()?;
         let settings = assistant::load(&self.store, &*self.secrets, &account_id)?;
         assistant::check_allowed(&settings, &task)?;
-        let prepared = self.ai_prepare(&account_id, &task)?;
+        let prepared = self.ai_prepare(&account_id, &task, &settings)?;
         let endpoint = assistant::endpoint(&settings, &*self.secrets)?;
-        let system = assistant::prompts::with_instructions(&prepared.system, &settings.instructions);
         let mut on_text = |piece: &str| listener.text(piece.to_string());
-        self.rt.block_on(async {
+        let (answer, usage) = self.rt.block_on(async {
             tokio::select! {
                 biased;
                 () = running.cancel.notified() => Err(Error::invalid("cancelled")),
-                answer = assistant::provider::complete(
+                answer = assistant::provider::complete_with_usage(
                     &endpoint,
-                    &system,
+                    &prepared.system,
                     &prepared.user,
                     assistant::provider::TIMEOUTS,
                     &mut on_text,
+                    true,
                 ) => answer,
             }
-        })
+        })?;
+        running.note_usage(usage);
+        Ok(answer)
+    }
+
+    /// In-memory counts for the current or most recent run, cleared on sign-out.
+    pub fn ai_last_usage(&self) -> Option<crate::model::AiUsage> {
+        self.ai.usage().reported()
     }
 
     /// Stops the run `run_id`: now if it is running, or as soon as it starts if it has not yet
@@ -1857,7 +1864,12 @@ impl Core {
 impl Core {
     /// The request for `task`, with the mail it needs from the cache (the server for a body the
     /// cache lacks). A thread contributes its newest messages only.
-    fn ai_prepare(&self, account_id: &str, task: &AiTask) -> Result<assistant::request::Prepared> {
+    fn ai_prepare(
+        &self,
+        account_id: &str,
+        task: &AiTask,
+        settings: &AiSettings,
+    ) -> Result<assistant::request::Prepared> {
         // An explanation of a text the user gave sends that text only, even when a message is named.
         let about_text = matches!(task, AiTask::Explain { text, .. } if !text.trim().is_empty());
         let (mails, earlier) = match task {
@@ -1876,9 +1888,12 @@ impl Core {
                 self.thread_mails(account_id, thread_id)?.0
             }
         };
-        // The service's Context size, read here so that a preview and its run send the same.
-        let size = assistant::load(&self.store, &*self.secrets, account_id)?.context_size;
-        assistant::request::build(task, mails, earlier, assistant::request::Limits::of(size))
+        let mut limits = assistant::request::Limits::of(settings.context_size);
+        let prefix = assistant::prompts::instruction_prefix(&settings.instructions);
+        limits.request = limits.request.saturating_sub(prefix.chars().count());
+        let mut prepared = assistant::request::build(task, mails, earlier, limits)?;
+        prepared.prepend(&prefix);
+        Ok(prepared)
     }
 
     /// The newest messages of a thread as the assistant reads them (oldest first) and how many

@@ -18,10 +18,10 @@ use crate::{
         self,
         catchup::{self, Chosen},
         changes::message_ref,
-        provider::{self, Usage},
+        provider,
     },
     jmap,
-    model::{AiCatchUp, AiCatchUpGroup, AiCatchUpItem, AiSparklePreview, AiTask, AiUsage},
+    model::{AiCatchUp, AiCatchUpGroup, AiCatchUpItem, AiSparklePreview, AiTask},
     Error, Result,
 };
 
@@ -57,7 +57,8 @@ impl Core {
             return Err(Error::invalid("no service is set up for the assistant yet"));
         }
         let host = assistant::settings::host_label(&assistant::settings::check_base_url(&settings.base_url)?);
-        let prep = self.catchup_prepare(&account_id, &today, &time_zone)?;
+        let mut prep = self.catchup_prepare(&account_id, &today, &time_zone)?;
+        prep.prepared.add_preferences(&settings.instructions);
         let senders = prep
             .chosen
             .mails
@@ -99,20 +100,21 @@ impl Core {
         let account_id = self.account_id()?;
         let settings = assistant::load(&self.store, &*self.secrets, &account_id)?;
         assistant::check_allowed(&settings, &AiTask::SummarizeThread { thread_id: String::new() })?;
-        let prep = self.catchup_prepare(&account_id, &today, &time_zone)?;
+        let mut prep = self.catchup_prepare(&account_id, &today, &time_zone)?;
+        prep.prepared.add_preferences(&settings.instructions);
         let endpoint = assistant::endpoint(&settings, &*self.secrets)?;
         let host = assistant::settings::host_label(&assistant::settings::check_base_url(&settings.base_url)?);
-        let system = assistant::prompts::with_instructions(&prep.prepared.system, &settings.instructions);
         let mut quiet = |_: &str| {};
         let (answer, usage) = self.rt.block_on(async {
             tokio::select! {
                 biased;
                 () = running.cancel.notified() => Err(cancelled()),
                 done = provider::complete_with_usage(
-                    &endpoint, &system, &prep.prepared.user, provider::TIMEOUTS, &mut quiet, true,
+                    &endpoint, &prep.prepared.system, &prep.prepared.user, provider::TIMEOUTS, &mut quiet, true,
                 ) => done,
             }
         })?;
+        running.note_usage(usage);
         let lines = catchup::parse(&answer, prep.chosen.mails.len())?;
 
         // Each line is tied to a mail of this account's own cache; the groups follow the sender, in
@@ -149,17 +151,12 @@ impl Core {
             mails: prep.chosen.mails.len() as u32,
             more: prep.chosen.more as u32,
             since: prep.since,
-            usage: usage_of(usage),
+            usage: usage.reported(),
             host,
             model: settings.model,
             characters: prep.prepared.characters,
         })
     }
-}
-
-fn usage_of(usage: Usage) -> Option<AiUsage> {
-    (usage.input.is_some() || usage.output.is_some())
-        .then_some(AiUsage { input_tokens: usage.input, output_tokens: usage.output })
 }
 
 impl Core {
