@@ -39,6 +39,7 @@ import uniffi.kweb_core.DraftKind
 import uniffi.kweb_core.Mailbox
 import uniffi.kweb_core.MessageBody
 import uniffi.kweb_core.MessageHeader
+import uniffi.kweb_core.OutgoingKind
 import uniffi.kweb_core.RefusedRecipient
 import uniffi.kweb_core.Exception as CoreException
 
@@ -72,7 +73,15 @@ data class ThreadState(
     val offline: Boolean = false,
     /** The recipients the server refused for a message of the thread the user sent to the others, by message id. */
     val refused: Map<String, List<RefusedRecipient>> = emptyMap(),
+    /** What the cache knows of the messages on their way out (drafts, sends not settled), by message id. */
+    val outgoing: Map<String, OutgoingKind> = emptyMap(),
+    /** The times the server holds messages of the thread until, by message id (asked once per visit, when it may). */
+    val scheduled: Map<String, Long> = emptyMap(),
 ) {
+    /** What the card of [messageId] says of it on its way out; null for any other message. */
+    fun outgoingOf(messageId: String, nowSecs: Long = System.currentTimeMillis() / 1000): Outgoing? =
+        OutgoingRules.of(messageId, outgoing, scheduled, nowSecs)
+
     /** The subject of the oldest message that has one (the newest is often "Re: …"). */
     /** What Archive, Delete, Move and Spam act on, for a thread opened from [mailboxId]. */
     fun targets(mailboxId: String?): List<String> = ThreadRules.targets(messages, mailboxId, mailboxes)
@@ -95,7 +104,7 @@ sealed interface ThreadEvent {
     /** Leave the screen: the thread was acted on or is gone. */
     data object Close : ThreadEvent
 
-    /** A draft was started for a reply or a forward: open the compose screen on it. */
+    /** A draft was started for a reply or a forward, or a draft of the thread was opened: open the compose screen on it. */
     data class OpenDraft(val draftId: String) : ThreadEvent
 }
 
@@ -124,6 +133,9 @@ class ThreadViewModel(app: Application, private val acct: AccountSession, privat
     private var closeSent = false
     private var startingDraft = false
     private var blocking = false
+
+    /** The server was asked this visit for the messages it holds for later (or is being asked). */
+    private var scheduledAsked = false
 
     private val extras = CoreMailExtrasBackend { acct.core }
     private val prefs = ovh.kweb.mail.ui.UiPrefs(app)
@@ -186,6 +198,7 @@ class ThreadViewModel(app: Application, private val acct: AccountSession, privat
         active = false
         heldBack.clear()
         closeSent = false
+        scheduledAsked = false
         pendingSave = null
         labels.reset()
         unsubscribe.reset()
@@ -263,6 +276,31 @@ class ThreadViewModel(app: Application, private val acct: AccountSession, privat
                 throw e
             } catch (e: Exception) {
                 Log.w(Background.TAG, "starting a draft failed", e)
+                eventChannel.send(ThreadEvent.Message(R.string.compose_start_failed))
+            } finally {
+                startingDraft = false
+            }
+        }
+    }
+
+    /**
+     * Opens a draft of the thread for writing: the draft this phone has of that copy, so nothing is made twice. One that
+     * is being sent or was thrown away in the meantime is refused by the core, and the screen says so.
+     */
+    fun editDraft(messageId: String) {
+        if (startingDraft) return
+        startingDraft = true
+        viewModelScope.launch {
+            try {
+                eventChannel.send(ThreadEvent.OpenDraft(DraftLauncher.create(acct.core, DraftKind.Existing(messageId))))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: CoreException.Invalid) {
+                Log.w(Background.TAG, "opening a draft of the thread was refused")
+                reload()
+                eventChannel.send(ThreadEvent.Message(R.string.thread_draft_unavailable))
+            } catch (e: Exception) {
+                Log.w(Background.TAG, "opening a draft of the thread failed: ${e.javaClass.simpleName}")
                 eventChannel.send(ThreadEvent.Message(R.string.compose_start_failed))
             } finally {
                 startingDraft = false
@@ -404,12 +442,17 @@ class ThreadViewModel(app: Application, private val acct: AccountSession, privat
                 val core = acct.core
                 // Conversation view off: the thread screen holds the one message that was opened.
                 val all = core.threadMessages(route.threadId)
-                val shown = if (route.single && route.messageId != null) all.filter { it.id == route.messageId } else all
+                val one = if (route.single && route.messageId != null) all.filter { it.id == route.messageId } else all
+                // Drafts and sends of the thread, from the cache. A draft thrown away here is not shown: its copy goes with the next pass.
+                val marks = if (one.isEmpty()) emptyList() else core.outgoingMarks(one.map { it.id })
+                val thrown = OutgoingRules.discarded(marks)
+                val shown = one.filter { it.id !in thrown }
                 // What the server refused for mail the user sent: from the cache, and only a message of the user's has any.
                 val refused = shown.associate { it.id to core.refusedRecipients(it.id) }.filterValues { it.isNotEmpty() }
-                Triple(shown, core.mailboxes(), core.account()?.username) to refused
+                Triple(shown, core.mailboxes(), core.account()?.username) to (refused to OutgoingRules.kept(marks))
             }
-            val (triple, refusedNow) = read
+            val (triple, extra) = read
+            val (refusedNow, marksNow) = extra
             val own = withContext(Dispatchers.IO) {
                 runCatching { acct.core.identities().map { it.email.trim().lowercase() } }.getOrDefault(emptyList()).toSet()
             }
@@ -419,10 +462,11 @@ class ThreadViewModel(app: Application, private val acct: AccountSession, privat
             // Messages that arrive while the thread is open; the first set is the initial one.
             val arrived = if (before.isEmpty()) emptyList() else messages.filter { it.id !in knownIds && it.isUnread }
             stateFlow.update { old ->
+                val drafts = OutgoingRules.drafts(marksNow)
                 val expanded = if (old.messages.isEmpty()) {
-                    ThreadRules.initiallyExpanded(messages, route.messageId)
+                    ThreadRules.initiallyExpanded(messages, route.messageId, drafts)
                 } else {
-                    old.expanded.filter { id -> messages.any { it.id == id } }.toSet() + arrived.map { it.id }
+                    old.expanded.filter { id -> messages.any { it.id == id } }.toSet() + arrived.map { it.id }.filter { it !in drafts }
                 }
                 old.copy(
                     messages = messages,
@@ -432,8 +476,10 @@ class ThreadViewModel(app: Application, private val acct: AccountSession, privat
                     ownAddresses = own + listOfNotNull(me?.takeIf { '@' in it }?.trim()?.lowercase()),
                     loaded = true,
                     refused = refusedNow,
+                    outgoing = marksNow,
                 )
             }
+            askScheduled()
             if (active) {
                 if (messages.isNotEmpty()) markInitialRead(messages)
                 val unreadNow = messages.filter { it.isUnread }.map { it.id }.toSet()
@@ -458,6 +504,31 @@ class ThreadViewModel(app: Application, private val acct: AccountSession, privat
             Log.w(Background.TAG, "reading the thread failed", e)
             stateFlow.update { it.copy(loaded = true) }
             eventChannel.send(ThreadEvent.Message(R.string.thread_read_failed))
+        }
+    }
+
+    /**
+     * Asks the server once per visit which of the thread's messages it holds for a later time, when one may be (mail of the
+     * user's in Sent from the last days, see [OutgoingRules.mayHoldScheduled]). A failure shows nothing: the cards then
+     * look as they did before.
+     */
+    private fun askScheduled() {
+        val scope = session ?: return
+        // A neighbour page the pager only loaded asks nothing; it asks once it is the page shown.
+        if (!active) return
+        val s = stateFlow.value
+        val now = System.currentTimeMillis() / 1000
+        if (scheduledAsked || !OutgoingRules.mayHoldScheduled(s.messages, s.outgoing, s.mailboxes, s.ownAddresses, now)) return
+        scheduledAsked = true
+        scope.launch {
+            try {
+                val list = withContext(Dispatchers.IO) { acct.core.scheduledSends() }
+                stateFlow.update { it.copy(scheduled = OutgoingRules.scheduledIn(list, it.messages.map { m -> m.id }.toSet(), System.currentTimeMillis() / 1000)) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(Background.TAG, "asking for the scheduled messages failed: ${e.javaClass.simpleName}")
+            }
         }
     }
 

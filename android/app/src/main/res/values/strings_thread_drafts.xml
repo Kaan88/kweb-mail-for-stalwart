@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Drafts and sends in a conversation (2026-12-20). -->
+<resources>
+    <string name="thread_draft">Draft</string>
+    <string name="thread_draft_to">to %1$s</string>
+    <string name="thread_draft_empty">No text yet</string>
+    <string name="thread_draft_edit">Edit draft</string>
+    <string name="thread_draft_unavailable">This draft can\'t be opened: it is being sent or was deleted.</string>
+    <string name="thread_sending">Sending</string>
+    <string name="thread_scheduled_open">Show scheduled messages</string>
+</resources>

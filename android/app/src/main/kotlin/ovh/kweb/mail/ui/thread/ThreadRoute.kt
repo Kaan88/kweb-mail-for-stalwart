@@ -97,6 +97,7 @@ fun ThreadRoute(
     onFilterLike: (messageId: String) -> Unit,
     onOpenFilters: () -> Unit,
     onAddToCalendar: (EventPrefill) -> Unit,
+    onOpenScheduled: () -> Unit = {},
     onAskAssistant: (threadId: String) -> Unit = {},
     /** Where the sparkle menu's service entries are wired (phase 2). */
     onService: (uniffi.kweb_core.Finding) -> Unit = {},
@@ -193,6 +194,7 @@ fun ThreadRoute(
             onCompose = onCompose,
             onFilterLike = onFilterLike,
             onOpenFilters = onOpenFilters,
+            onOpenScheduled = onOpenScheduled,
             onAddToCalendar = onAddToCalendar,
             onAskAssistant = onAskAssistant,
             stepActions = steps,

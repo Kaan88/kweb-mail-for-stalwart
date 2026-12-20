@@ -135,6 +135,8 @@ fun ThreadScreen(
     onCompose: (draftId: String) -> Unit,
     onFilterLike: (messageId: String) -> Unit = {},
     onOpenFilters: () -> Unit = {},
+    /** Opens the list of scheduled messages (a tap on "Scheduled for …" on a card). */
+    onOpenScheduled: () -> Unit = {},
     /** Opens the form for a new calendar entry that starts with something the assistant found here; the user saves it himself. */
     onAddToCalendar: (EventPrefill) -> Unit = {},
     /** Opens the assistant's chat about this conversation (offered when the chat is on; the chat asks for the rest). */
@@ -697,6 +699,7 @@ fun ThreadScreen(
                         crypto = cryptos[header.id],
                         senderCheck = senderChecks[header.id],
                         refused = state.refused[header.id].orEmpty(),
+                        outgoing = state.outgoingOf(header.id),
                         onOpenCryptoFile = { file ->
                             scope.launch {
                                 val opened = ovh.kweb.mail.ui.crypto.CryptoTemp.open(context, cryptoSession, header.id, file)
@@ -704,6 +707,8 @@ fun ThreadScreen(
                             }
                         },
                         actions = CardActions(
+                            onEditDraft = { vm.editDraft(header.id) },
+                            onOpenScheduled = onOpenScheduled,
                             onCryptoChip = { cryptoId = header.id },
                             onAddress = { addressShown = it },
                             onSenderChip = { senderId = header.id },
