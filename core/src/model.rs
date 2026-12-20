@@ -976,6 +976,12 @@ pub enum AiToolKind {
     ChangeContact,
     /// Suggests deleting a contact; done only on the user's tap.
     DeleteContact,
+    /// Suggests marking every unread message of one folder read; done only on the user's tap.
+    MarkFolderRead,
+    /// Suggests marking messages in Junk as not spam (back to the Inbox); done only on the user's tap.
+    NotSpam,
+    /// Suggests deleting messages in the Trash or Junk for good; done only on the user's tap.
+    DeleteForever,
 }
 
 /// A tool the model is using now. `detail` is plain text of at most 80 characters (the query, a subject,
@@ -1220,6 +1226,25 @@ pub enum AiChange {
         book_id: String,
         book_name: String,
         fields: AiContactFields,
+    },
+    /// Every unread message of the folder `mailbox_id` marked read, as the folder's own "Mark all
+    /// read" does: the mail the phone keeps (its Undo marks exactly those unread again) and older
+    /// unread mail on the server (not undone). `unread` is how many were unread when it was
+    /// suggested; refused at the tap when more arrived since. Done only by its own tap.
+    MarkFolderRead {
+        mailbox_id: String,
+        mailbox_name: String,
+        unread: u32,
+    },
+    /// Messages in Junk marked not spam: back to the Inbox, and the server learns from it. Done
+    /// only by its own tap; its Undo reports them as spam again.
+    NotSpam {
+        messages: Vec<AiMessageRef>,
+    },
+    /// Messages that are in the Trash or Junk (and nowhere else) deleted for good, at most 20.
+    /// Done only by its own tap: never automatic, never in a batch, and it cannot be undone.
+    DeleteForever {
+        messages: Vec<AiMessageRef>,
     },
 }
 

@@ -703,6 +703,9 @@ fn tool_name(kind: AiToolKind) -> &'static str {
         AiToolKind::AddContact => "suggest a new contact",
         AiToolKind::ChangeContact => "suggest changing a contact",
         AiToolKind::DeleteContact => "suggest deleting a contact",
+        AiToolKind::MarkFolderRead => "suggest marking a folder read",
+        AiToolKind::NotSpam => "suggest marking not spam",
+        AiToolKind::DeleteForever => "suggest deleting for good",
     }
 }
 
@@ -873,7 +876,10 @@ pub fn proposal_text(n: usize, proposal: &AiProposal) -> String {
         | AiChange::ReportSpam { .. }
         | AiChange::BlockSender { .. }
         | AiChange::Unsubscribe { .. }
-        | AiChange::MoveToTrash { .. } => (String::new(), None),
+        | AiChange::MoveToTrash { .. }
+        | AiChange::MarkFolderRead { .. }
+        | AiChange::NotSpam { .. }
+        | AiChange::DeleteForever { .. } => (String::new(), None),
         AiChange::SaveDraft { reply_to, reply_all, to, cc, subject, text, .. } => {
             let who = |list: &[kweb_core::model::AiRecipient]| {
                 list.iter()
@@ -997,6 +1003,16 @@ pub fn proposal_text(n: usize, proposal: &AiProposal) -> String {
             (format!("LEAVE the list: sends {how}"), Some(messages))
         }
         AiChange::MoveToTrash { messages } => (format!("MOVE {} to the Trash", count(messages)), Some(messages)),
+        AiChange::MarkFolderRead { mailbox_id, mailbox_name, unread } => (
+            format!("mark every unread message of {} read ({unread} unread now)", named(mailbox_name, mailbox_id)),
+            None,
+        ),
+        AiChange::NotSpam { messages } => {
+            (format!("mark {} as NOT spam (back to the Inbox)", count(messages)), Some(messages))
+        }
+        AiChange::DeleteForever { messages } => {
+            (format!("DELETE {} FOR GOOD; this cannot be undone", count(messages)), Some(messages))
+        }
         _ => (title, messages),
     };
     let mut out = format!("Suggestion {n}: {title}");
@@ -1008,6 +1024,9 @@ pub fn proposal_text(n: usize, proposal: &AiProposal) -> String {
             | AiChange::Unsubscribe { .. }
             | AiChange::MoveToTrash { .. }
             | AiChange::DeleteContact { .. }
+            | AiChange::MarkFolderRead { .. }
+            | AiChange::NotSpam { .. }
+            | AiChange::DeleteForever { .. }
     ) {
         out.push_str("\n  Careful: only done when you say yes to this one suggestion.");
     } else if matches!(proposal.change, AiChange::DeleteEvent { .. }) {

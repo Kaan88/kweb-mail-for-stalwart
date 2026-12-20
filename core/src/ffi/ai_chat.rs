@@ -292,9 +292,10 @@ impl Reader for CoreReader<'_> {
     }
 }
 
-/// What an approved suggestion is done with. Made by `ai_apply` and `ai_undo` only. It cannot
-/// delete mail; of events it can add one and take that one back, and of the user's own tasks it
-/// can mark, move the due time or delete one (each only through `assistant::tasks`).
+/// What an approved suggestion is done with. Made by `ai_apply` and `ai_undo` only. It deletes
+/// mail only through `destroy_messages` (a few messages already in the Trash or Junk, from its own
+/// card); of events it can add one and take that one back, and of the user's own tasks it can
+/// mark, move the due time or delete one (each only through `assistant::tasks`).
 struct CoreWriter<'a> {
     core: &'a Core,
     account_id: String,
@@ -607,6 +608,38 @@ impl Writer for CoreWriter<'_> {
             moves.push(Action::Move { message_id: id.clone(), mailbox_id: trash.id.clone() });
         }
         let result = actions::submit_all(&self.core.store, account_id, &moves);
+        self.core.poke();
+        result
+    }
+
+    fn mark_folder_read(&self, mailbox_id: &str) -> Result<Vec<String>> {
+        let account_id = self.check()?;
+        if self.core.store.get_mailbox(account_id, mailbox_id)?.is_none() {
+            return Err(Error::invalid("that folder no longer exists"));
+        }
+        self.core.mark_all_read(vec![mailbox_id.to_string()])
+    }
+
+    fn destroy_messages(&self, ids: &[String]) -> Result<()> {
+        let account_id = self.check()?;
+        // Guarded here too, not only by the card: a few messages, each in the Trash or Junk alone.
+        if ids.is_empty() || ids.len() > crate::assistant::mail_acts::DESTROY_MOST {
+            return Err(Error::invalid("at most 20 messages are deleted for good at once"));
+        }
+        let folders = self.core.store.list_mailboxes(account_id)?;
+        let mut destroy = Vec::with_capacity(ids.len());
+        for id in ids {
+            let message = self
+                .core
+                .store
+                .get_message(account_id, id)?
+                .ok_or_else(|| Error::invalid("one of these messages is no longer there"))?;
+            if !crate::assistant::mail_acts::binned(&message, &folders) {
+                return Err(Error::invalid("only mail in the Trash or Junk is deleted for good"));
+            }
+            destroy.push(Action::Destroy { message_id: id.clone() });
+        }
+        let result = actions::submit_all(&self.core.store, account_id, &destroy);
         self.core.poke();
         result
     }

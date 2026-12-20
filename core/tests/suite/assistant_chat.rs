@@ -155,7 +155,16 @@ fn the_model_searches_reads_and_answers_and_what_it_read_is_framed_and_escaped()
     assert!(offered.iter().any(|t| t == "search_mail") && offered.iter().any(|t| t == "archive"));
     // Deleting, reporting and blocking are only the tap-only cards named here (owner, 2026-12-06); nothing
     // sends, and contacts are reached only through their own tools (stage 5).
-    let tap_only = ["delete_task", "delete_event", "report_spam", "move_to_trash", "block_sender", "delete_contact"];
+    let tap_only = [
+        "delete_task",
+        "delete_event",
+        "report_spam",
+        "move_to_trash",
+        "block_sender",
+        "delete_contact",
+        "not_spam",
+        "delete_forever",
+    ];
     let contact_tools = ["find_contacts", "add_contact", "change_contact", "delete_contact"];
     assert!(!offered.iter().any(|t| ((t.contains("send") || t.contains("delete")) && !tap_only.contains(&t.as_str()))
         || (t.contains("contact") && !contact_tools.contains(&t.as_str()))));
@@ -1816,6 +1825,47 @@ fn spam_and_trash_are_tap_only_and_put_back() {
     rig.core.ai_undo(trash.id).unwrap();
     settle(&rig);
     assert_eq!(rig.server.roles_of(&id), ["inbox"]);
+}
+
+#[test]
+fn not_spam_deleting_for_good_and_a_folder_marked_read_are_done_on_their_own_tap() {
+    let rig = ready();
+    let id = rig.mail("Win a prize", "Click here.");
+    rig.core.report_spam(vec![id.clone()], true).unwrap();
+    settle(&rig);
+    assert_eq!(rig.server.roles_of(&id), ["junk"]);
+    let back = one_tool(&rig, "not_spam", json!({"message_ids": [id]})).proposals[0].clone();
+    assert_eq!(back.risk, AiRisk::Confirm);
+    rig.core.ai_apply(back.id.clone()).unwrap();
+    settle(&rig);
+    assert_eq!(rig.server.roles_of(&id), ["inbox"]);
+    rig.core.ai_undo(back.id).unwrap();
+    settle(&rig);
+    assert_eq!(rig.server.roles_of(&id), ["junk"]);
+
+    // Mail outside the Trash and Junk is no card; in Junk it is deleted for good on its own tap only.
+    let other = rig.mail("Hello", "Hi.");
+    assert!(one_tool(&rig, "delete_forever", json!({"message_ids": [other]})).proposals.is_empty());
+    let gone = one_tool(&rig, "delete_forever", json!({"message_ids": [id]})).proposals[0].clone();
+    assert_eq!(gone.risk, AiRisk::Confirm);
+    let batch = rig.core.ai_apply_all(vec![gone.id.clone()]).unwrap();
+    assert!(batch.applied.is_empty() && batch.failed[0].message.contains("one at a time"));
+    assert!(rig.server.exists(&id), "nothing before the tap");
+    assert!(!rig.core.ai_apply(gone.id.clone()).unwrap().can_undo);
+    settle(&rig);
+    assert!(!rig.server.exists(&id) && rig.server.exists(&other));
+
+    // The Inbox marked read on a tap, and exactly that mail unread again with the Undo.
+    let inbox = inbox_id(&rig);
+    let card = one_tool(&rig, "mark_folder_read", json!({"folder_id": inbox})).proposals[0].clone();
+    assert!(matches!(&card.change, AiChange::MarkFolderRead { unread, .. } if *unread >= 1));
+    assert!(!rig.server.is_read(&other), "nothing before the tap");
+    assert!(rig.core.ai_apply(card.id.clone()).unwrap().can_undo);
+    settle(&rig);
+    assert!(rig.server.is_read(&other));
+    rig.core.ai_undo(card.id).unwrap();
+    settle(&rig);
+    assert!(!rig.server.is_read(&other));
 }
 
 #[test]

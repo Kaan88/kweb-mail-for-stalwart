@@ -17,7 +17,7 @@ use chrono_tz::Tz;
 use serde_json::{json, Value};
 
 use super::{
-    abilities, changes, prompts,
+    abilities, changes, mail_acts, prompts,
     request::{self, Limits},
     wire::{ToolCall, ToolSpec},
 };
@@ -151,7 +151,7 @@ const SUGGESTED: &str = "Suggested to the user as a card; nothing was changed. I
 const LEFT_OUT: &str = "[Part of this message was left out to fit.]";
 
 /// The closed list: every tool there is, by the name the model uses.
-const TOOLS: [(&str, AiToolKind); 42] = [
+const TOOLS: [(&str, AiToolKind); 45] = [
     ("search_mail", AiToolKind::SearchMail),
     ("list_messages", AiToolKind::ListMessages),
     ("read_message", AiToolKind::ReadMessage),
@@ -194,6 +194,9 @@ const TOOLS: [(&str, AiToolKind); 42] = [
     ("add_contact", AiToolKind::AddContact),
     ("change_contact", AiToolKind::ChangeContact),
     ("delete_contact", AiToolKind::DeleteContact),
+    ("mark_folder_read", AiToolKind::MarkFolderRead),
+    ("not_spam", AiToolKind::NotSpam),
+    ("delete_forever", AiToolKind::DeleteForever),
 ];
 
 /// The tools offered: read and ui always, change tools only with AskFirst.
@@ -261,7 +264,10 @@ pub fn risk_of(kind: AiToolKind) -> AiRisk {
         | AiToolKind::SaveDraft
         | AiToolKind::AddContact
         | AiToolKind::ChangeContact
-        | AiToolKind::DeleteContact => AiRisk::Change,
+        | AiToolKind::DeleteContact
+        | AiToolKind::MarkFolderRead
+        | AiToolKind::NotSpam
+        | AiToolKind::DeleteForever => AiRisk::Change,
     }
 }
 
@@ -444,6 +450,20 @@ fn description(kind: AiToolKind) -> &'static str {
             "Suggests deleting one task (by its id from list_tasks). The user sees a card that says the task \
              is deleted, and it is done only if the user taps it. Repeating tasks cannot be deleted."
         }
+        AiToolKind::MarkFolderRead => {
+            "Suggests marking every unread message of one folder (by its id from list_folders) read, as the \
+             folder's own Mark all read does. The user sees a card with the folder and how many are unread; it \
+             is done only if the user taps it."
+        }
+        AiToolKind::NotSpam => {
+            "Suggests marking messages in Junk as not spam: they go back to the Inbox and the server learns \
+             from it. Only mail in Junk. Done only when the user taps the card."
+        }
+        AiToolKind::DeleteForever => {
+            "Suggests deleting messages for good, at most 20 at a time, and only messages that are already in \
+             the Trash or Junk (suggest move_to_trash first for any other). It cannot be undone. Done only when \
+             the user taps the card that says so."
+        }
     }
 }
 
@@ -583,7 +603,19 @@ fn schema(kind: AiToolKind) -> Value {
             }),
             &["event_id", "answer"],
         ),
-        AiToolKind::ReportSpam | AiToolKind::MoveToTrash => (json!({ "message_ids": ids }), &["message_ids"]),
+        AiToolKind::ReportSpam | AiToolKind::MoveToTrash | AiToolKind::NotSpam => {
+            (json!({ "message_ids": ids }), &["message_ids"])
+        }
+        AiToolKind::DeleteForever => {
+            let mut few = ids.clone();
+            few["maxItems"] = json!(mail_acts::DESTROY_MOST);
+            few["description"] =
+                json!("Ids of messages in the Trash or Junk, as a search, a list or a conversation gave them.");
+            (json!({ "message_ids": few }), &["message_ids"])
+        }
+        AiToolKind::MarkFolderRead => {
+            (json!({ "folder_id": text("The id of the folder, from list_folders.") }), &["folder_id"])
+        }
         AiToolKind::BlockSender | AiToolKind::Unsubscribe => (json!({ "message_id": message }), &["message_id"]),
         AiToolKind::ChangeEvent => (
             json!({
@@ -807,7 +839,8 @@ fn detail_of(kind: AiToolKind, args: &Value) -> String {
         AiToolKind::MarkTask | AiToolKind::ChangeTaskDue | AiToolKind::DeleteTask => text("task_id"),
         AiToolKind::ChangeEvent | AiToolKind::DeleteEvent | AiToolKind::AnswerInvitation => text("event_id"),
         AiToolKind::BlockSender | AiToolKind::Unsubscribe => text("message_id"),
-        AiToolKind::ReportSpam | AiToolKind::MoveToTrash => {
+        AiToolKind::MarkFolderRead => text("folder_id"),
+        AiToolKind::ReportSpam | AiToolKind::MoveToTrash | AiToolKind::NotSpam | AiToolKind::DeleteForever => {
             match args.get("message_ids").and_then(Value::as_array).map_or(0, Vec::len) {
                 1 => "1 message".to_string(),
                 n => format!("{n} messages"),
@@ -907,7 +940,10 @@ fn act(look: &Look<'_>, env: &Env<'_>, kind: AiToolKind, args: &Value) -> Result
         | AiToolKind::SaveDraft
         | AiToolKind::AddContact
         | AiToolKind::ChangeContact
-        | AiToolKind::DeleteContact => {
+        | AiToolKind::DeleteContact
+        | AiToolKind::MarkFolderRead
+        | AiToolKind::NotSpam
+        | AiToolKind::DeleteForever => {
             if env.actions != AiActionMode::AskFirst {
                 return Err(Error::invalid(ACTIONS_OFF));
             }
@@ -1838,6 +1874,8 @@ pub(crate) mod fake {
         Restore(String),
         Spam(Vec<String>, bool),
         Trash(Vec<String>),
+        MarkFolderRead(String),
+        Destroy(Vec<String>),
         Answer(String, String),
         Unsubscribe(String, Option<String>, Option<String>),
         Draft(super::super::drafts::DraftSpec),
@@ -2446,6 +2484,25 @@ pub(crate) mod fake {
             }
             Ok(())
         }
+        fn mark_folder_read(&self, mailbox_id: &str) -> Result<Vec<String>> {
+            self.calls.borrow_mut().push(Call::MarkFolderRead(mailbox_id.to_string()));
+            let mut marked = Vec::new();
+            for m in self.mail.borrow_mut().iter_mut() {
+                if m.is_unread && m.mailbox_ids.iter().any(|f| f == mailbox_id) {
+                    m.is_unread = false;
+                    marked.push(m.id.clone());
+                }
+            }
+            if let Some(f) = self.folders.borrow_mut().iter_mut().find(|f| f.id == mailbox_id) {
+                f.unread_emails = 0;
+            }
+            Ok(marked)
+        }
+        fn destroy_messages(&self, ids: &[String]) -> Result<()> {
+            self.calls.borrow_mut().push(Call::Destroy(ids.to_vec()));
+            self.mail.borrow_mut().retain(|m| !ids.contains(&m.id));
+            Ok(())
+        }
         fn respond_to_event(&self, id: &str, answer: &str, expect: Option<&str>) -> Result<()> {
             if expect.is_some_and(|e| self.statuses.borrow().get(id).map(String::as_str) != Some(e)) {
                 return Err(Error::invalid("the answer changed since"));
@@ -2766,7 +2823,7 @@ mod tests {
         }
     }
 
-    const ALL: [AiToolKind; 42] = [
+    const ALL: [AiToolKind; 45] = [
         AiToolKind::SearchMail,
         AiToolKind::ListMessages,
         AiToolKind::ReadMessage,
@@ -2809,20 +2866,31 @@ mod tests {
         AiToolKind::AddContact,
         AiToolKind::ChangeContact,
         AiToolKind::DeleteContact,
+        AiToolKind::MarkFolderRead,
+        AiToolKind::NotSpam,
+        AiToolKind::DeleteForever,
     ];
 
     #[test]
     fn the_registry_is_closed() {
         let offered = specs(AiActionMode::AskFirst);
         let kinds: Vec<AiToolKind> = offered.iter().map(|s| kind_of(s.name).expect("a tool")).collect();
-        assert_eq!(kinds, ALL, "the names are exactly the forty-two kinds, once each");
+        assert_eq!(kinds, ALL, "the names are exactly the forty-five kinds, once each");
         for spec in &offered {
             let kind = kind_of(spec.name).unwrap();
             assert_ne!(risk_of(kind), AiRisk::Confirm, "{}", spec.name);
             // Deleting is a card done only on the user's own tap (owner, 2026-12-06): the named
             // exceptions only, each tested where it is built.
-            let tap_only =
-                ["delete_task", "delete_event", "report_spam", "move_to_trash", "block_sender", "delete_contact"];
+            let tap_only = [
+                "delete_task",
+                "delete_event",
+                "report_spam",
+                "move_to_trash",
+                "block_sender",
+                "delete_contact",
+                "not_spam",
+                "delete_forever",
+            ];
             // Contacts are reached through their own tools (stage 5), each a card on the user's tap.
             let contact_tools = ["find_contacts", "add_contact", "change_contact", "delete_contact"];
             for word in ["send", "delete", "destroy", "spam", "contact", "trash", "junk", "forward", "remove"] {
