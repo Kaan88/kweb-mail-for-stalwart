@@ -138,6 +138,10 @@ class ChatRulesTest {
         override fun trashWarning(count: Int) = "trash $count"
         override fun deleteContactWarning() = "delete contact"
         override fun unknownAddress(address: String) = "$address (unknown)"
+        override fun rulePosition(at: Int, of: Int) = "$at of $of"
+        override fun deleteFolderWarning() = "delete folder"
+        override fun deleteLabelWarning() = "delete label"
+        override fun removeFilterWarning() = "remove rule"
         override fun unknownWarning() = "unknown"
         override fun filtersStart(rules: Int) = "filters on, $rules rules"
     }
@@ -888,5 +892,43 @@ class ChatRulesTest {
         assertEquals(false, (refused as CardState.Failed).canRetry)
         assertEquals(StepKind.SUGGEST, ChatRules.stepKind(AiToolKind.ADD_FILTER))
         assertEquals(StepKind.FILTERS, ChatRules.stepKind(AiToolKind.LIST_FILTERS))
+    }
+
+    @Test
+    fun folder_label_and_rule_order_cards_show_what_changes_and_deleting_warns() {
+        val utc = java.time.ZoneId.of("UTC")
+        val rename = AiChange.RenameFolder("w", "Work", "Jobs", "")
+        assertEquals(ChangeKind.RENAME_FOLDER, ChatRules.kind(rename))
+        assertTrue(ChatRules.isSetting(rename))
+        assertEquals(
+            listOf(DetailLine(DetailField.NAME, "Jobs"), DetailLine(DetailField.BEFORE, "Work"), DetailLine(DetailField.IN, "Top level")),
+            ChatRules.detailLines(rename, Words, Locale.UK, utc),
+        )
+        val move = AiChange.MoveFolder("t", "Taxes", "w", "Work", null, "")
+        assertEquals(
+            listOf(DetailLine(DetailField.NAME, "Taxes"), DetailLine(DetailField.IN, "Top level"), DetailLine(DetailField.BEFORE, "Work")),
+            ChatRules.detailLines(move, Words, Locale.UK, utc),
+        )
+        val delete = AiChange.DeleteFolder("o", "Old", "w", "Work")
+        assertEquals("delete folder", ChatRules.warning(proposal("1", delete, AiRisk.CONFIRM), Words))
+        val label = AiChange.DeleteLabel("todo", "To do")
+        assertEquals("delete label", ChatRules.warning(proposal("2", label, AiRisk.CONFIRM), Words))
+        assertEquals(listOf(DetailLine(DetailField.NAME, "To do")), ChatRules.detailLines(label, Words, Locale.UK, utc))
+        val bell = AiChange.FolderNotify("w", "Work", false)
+        assertEquals(ChangeKind.FOLDER_NOTIFY_OFF, ChatRules.kind(bell))
+        assertEquals(DetailLine(DetailField.STATE, "Off"), ChatRules.detailLines(bell, Words, Locale.UK, utc)[1])
+
+        val moved = AiChange.MoveFilter("r1", rule, listOf("r1", "r2", "r3"), 1u, 3u)
+        assertEquals(ChangeKind.MOVE_FILTER, ChatRules.kind(moved))
+        val lines = ChatRules.detailLines(moved, Words, Locale.UK, utc)
+        assertEquals(DetailLine(DetailField.NAME, "News"), lines.first())
+        assertEquals(listOf(DetailLine(DetailField.POSITION, "3 of 3"), DetailLine(DetailField.BEFORE, "1 of 3")), lines.takeLast(2))
+        val removed = AiChange.RemoveFilter("r1", rule)
+        assertEquals("remove rule", ChatRules.warning(proposal("3", removed, AiRisk.CONFIRM), Words))
+        assertTrue(ChatRules.canApprove(removed))
+        assertFalse(ChatRules.canApprove(AiChange.RemoveFilter("r1", "not json")))
+        assertFalse(ChatRules.canApprove(AiChange.MoveFilter("r1", "not json", listOf("r1"), 1u, 1u)))
+        assertEquals(StepKind.SUGGEST, ChatRules.stepKind(AiToolKind.DELETE_FOLDER))
+        assertEquals(StepKind.SUGGEST, ChatRules.stepKind(AiToolKind.MOVE_FILTER))
     }
 }

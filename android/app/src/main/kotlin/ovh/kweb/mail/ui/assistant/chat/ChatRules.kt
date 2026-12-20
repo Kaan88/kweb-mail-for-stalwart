@@ -487,6 +487,8 @@ object ChatRules {
         TASK_DONE, TASK_UNDONE, TASK_DUE, DELETE_TASK, CHANGE_EVENT, DELETE_EVENT,
         ANSWER_INVITATION, REPORT_SPAM, BLOCK_SENDER, UNSUBSCRIBE, MOVE_TO_TRASH,
         SAVE_DRAFT, ADD_CONTACT, CHANGE_CONTACT, DELETE_CONTACT,
+        RENAME_FOLDER, MOVE_FOLDER, DELETE_FOLDER, FOLDER_NOTIFY_ON, FOLDER_NOTIFY_OFF, DELETE_LABEL,
+        MOVE_FILTER, REMOVE_FILTER,
     }
 
     fun kind(change: AiChange): ChangeKind = when (change) {
@@ -517,6 +519,13 @@ object ChatRules {
         is AiChange.AddContact -> ChangeKind.ADD_CONTACT
         is AiChange.ChangeContact -> ChangeKind.CHANGE_CONTACT
         is AiChange.DeleteContact -> ChangeKind.DELETE_CONTACT
+        is AiChange.RenameFolder -> ChangeKind.RENAME_FOLDER
+        is AiChange.MoveFolder -> ChangeKind.MOVE_FOLDER
+        is AiChange.DeleteFolder -> ChangeKind.DELETE_FOLDER
+        is AiChange.FolderNotify -> if (change.on) ChangeKind.FOLDER_NOTIFY_ON else ChangeKind.FOLDER_NOTIFY_OFF
+        is AiChange.DeleteLabel -> ChangeKind.DELETE_LABEL
+        is AiChange.MoveFilter -> ChangeKind.MOVE_FILTER
+        is AiChange.RemoveFilter -> ChangeKind.REMOVE_FILTER
     }
 
     /** A change of the filters, the away message, or a new label or folder: shown as fields, never automatic. */
@@ -525,7 +534,9 @@ object ChatRules {
         is AiChange.CreateLabel, is AiChange.CreateFolder, is AiChange.TaskDone, is AiChange.TaskDue,
         is AiChange.DeleteTask, is AiChange.ChangeEvent, is AiChange.DeleteEvent, is AiChange.AnswerInvitation,
         is AiChange.BlockSender, is AiChange.Unsubscribe, is AiChange.SaveDraft, is AiChange.AddContact,
-        is AiChange.ChangeContact, is AiChange.DeleteContact -> true
+        is AiChange.ChangeContact, is AiChange.DeleteContact, is AiChange.RenameFolder, is AiChange.MoveFolder,
+        is AiChange.DeleteFolder, is AiChange.FolderNotify, is AiChange.DeleteLabel, is AiChange.MoveFilter,
+        is AiChange.RemoveFilter -> true
         else -> false
     }
 
@@ -563,6 +574,13 @@ object ChatRules {
         is AiChange.AddContact -> change.fields.name.ifBlank { change.fields.email }
         is AiChange.ChangeContact -> change.before.name.ifBlank { change.before.email }
         is AiChange.DeleteContact -> change.fields.name.ifBlank { change.fields.email }
+        is AiChange.RenameFolder -> change.before
+        is AiChange.MoveFolder -> change.name
+        is AiChange.DeleteFolder -> change.name
+        is AiChange.FolderNotify -> change.name
+        is AiChange.DeleteLabel -> change.name
+        is AiChange.MoveFilter -> rule(change.ruleJson)?.name.orEmpty()
+        is AiChange.RemoveFilter -> rule(change.ruleJson)?.name.orEmpty()
         else -> ""
     }
 
@@ -575,7 +593,7 @@ object ChatRules {
 
     // ---- the fields of a filter, away or new label or folder card ----
 
-    enum class DetailField { NAME, STATE, MATCH, CONDITION, ACTION, STOP, SPAM, PERIOD, BEFORE, SUBJECT, TEXT, FROM, UNTIL, IN, DUE, WHICH, WHEN, PLACE, NOTES, SENT_TO, ANSWER, SENDER, ANSWERS, TO, CC, MAIL, PHONE }
+    enum class DetailField { NAME, STATE, MATCH, CONDITION, ACTION, STOP, SPAM, PERIOD, BEFORE, SUBJECT, TEXT, FROM, UNTIL, IN, DUE, WHICH, WHEN, PLACE, NOTES, SENT_TO, ANSWER, SENDER, ANSWERS, TO, CC, MAIL, PHONE, POSITION }
 
     data class DetailLine(val field: DetailField, val value: String)
 
@@ -695,6 +713,31 @@ object ChatRules {
                 addAll(contactLines(change.fields))
                 add(DetailLine(DetailField.IN, change.bookName))
             }
+            is AiChange.RenameFolder -> {
+                add(DetailLine(DetailField.NAME, change.name))
+                add(DetailLine(DetailField.BEFORE, change.before))
+                add(DetailLine(DetailField.IN, change.parentName.ifBlank { words.topLevel() }))
+            }
+            is AiChange.MoveFolder -> {
+                add(DetailLine(DetailField.NAME, change.name))
+                add(DetailLine(DetailField.IN, change.parentName.ifBlank { words.topLevel() }))
+                add(DetailLine(DetailField.BEFORE, change.fromParentName.ifBlank { words.topLevel() }))
+            }
+            is AiChange.DeleteFolder -> {
+                add(DetailLine(DetailField.NAME, change.name))
+                add(DetailLine(DetailField.IN, change.parentName.ifBlank { words.topLevel() }))
+            }
+            is AiChange.FolderNotify -> {
+                add(DetailLine(DetailField.NAME, change.name))
+                add(DetailLine(DetailField.STATE, words.ruleState(change.on)))
+            }
+            is AiChange.DeleteLabel -> add(DetailLine(DetailField.NAME, change.name))
+            is AiChange.MoveFilter -> {
+                rule(change.ruleJson)?.let { addAll(ruleLines(it, words, withState = true)) }
+                add(DetailLine(DetailField.POSITION, words.rulePosition(change.position.toInt(), change.order.size)))
+                add(DetailLine(DetailField.BEFORE, words.rulePosition(change.from.toInt(), change.order.size)))
+            }
+            is AiChange.RemoveFilter -> rule(change.ruleJson)?.let { addAll(ruleLines(it, words, withState = true)) }
             else -> {}
         }
     }
@@ -800,6 +843,9 @@ object ChatRules {
         proposal.change is AiChange.DeleteEvent -> words.deleteEventWarning((proposal.change as AiChange.DeleteEvent).role)
         proposal.change is AiChange.ChangeEvent -> words.guestsUpdateWarning()
         proposal.change is AiChange.SetAway -> words.awayWarning()
+        proposal.change is AiChange.DeleteFolder -> words.deleteFolderWarning()
+        proposal.change is AiChange.DeleteLabel -> words.deleteLabelWarning()
+        proposal.change is AiChange.RemoveFilter -> words.removeFilterWarning()
         isSetting(proposal.change) -> words.ruleWarning()
         else -> words.warning(messages(proposal.change).size)
     }
@@ -809,6 +855,8 @@ object ChatRules {
         is AiChange.AddFilter -> rule(change.ruleJson) != null
         is AiChange.ChangeFilter -> rule(change.ruleJson) != null && rule(change.beforeJson) != null
         is AiChange.ToggleFilter -> rule(change.ruleJson) != null
+        is AiChange.MoveFilter -> rule(change.ruleJson) != null
+        is AiChange.RemoveFilter -> rule(change.ruleJson) != null
         else -> true
     }
 
@@ -889,7 +937,9 @@ object ChatRules {
         AiToolKind.CREATE_LABEL, AiToolKind.CREATE_FOLDER, AiToolKind.MARK_TASK, AiToolKind.CHANGE_TASK_DUE,
         AiToolKind.DELETE_TASK, AiToolKind.CHANGE_EVENT, AiToolKind.DELETE_EVENT, AiToolKind.ANSWER_INVITATION,
         AiToolKind.REPORT_SPAM, AiToolKind.BLOCK_SENDER, AiToolKind.UNSUBSCRIBE, AiToolKind.MOVE_TO_TRASH,
-        AiToolKind.SAVE_DRAFT, AiToolKind.ADD_CONTACT, AiToolKind.CHANGE_CONTACT, AiToolKind.DELETE_CONTACT -> StepKind.SUGGEST
+        AiToolKind.SAVE_DRAFT, AiToolKind.ADD_CONTACT, AiToolKind.CHANGE_CONTACT, AiToolKind.DELETE_CONTACT,
+        AiToolKind.RENAME_FOLDER, AiToolKind.MOVE_FOLDER, AiToolKind.DELETE_FOLDER, AiToolKind.FOLDER_NOTIFICATIONS,
+        AiToolKind.DELETE_LABEL, AiToolKind.MOVE_FILTER, AiToolKind.REMOVE_FILTER -> StepKind.SUGGEST
         AiToolKind.FIND_CONTACTS -> StepKind.CONTACTS
         AiToolKind.LIST_FILTERS -> StepKind.FILTERS
         AiToolKind.READ_AWAY -> StepKind.AWAY
