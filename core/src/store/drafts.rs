@@ -317,6 +317,17 @@ impl Store {
         })
     }
 
+    /// The row whose server copy is `server_id`, in any state, thrown away or not: one that is not
+    /// thrown away first, as it is the user's current draft.
+    pub fn draft_row_by_copy(&self, account_id: &str, server_id: &str) -> Result<Option<DraftRow>> {
+        self.read(|c| {
+            let sql = format!(
+                "SELECT {COLUMNS} FROM drafts WHERE account_id = ?1 AND server_id = ?2 ORDER BY discarded, updated_at DESC, id LIMIT 1"
+            );
+            Ok(c.query_row(&sql, [account_id, server_id], from_row).optional()?.flatten())
+        })
+    }
+
     /// The drafts that are not waiting to be sent, newest first.
     pub fn drafts_list(&self, account_id: &str) -> Result<Vec<Draft>> {
         self.read(|c| {

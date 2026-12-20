@@ -182,6 +182,11 @@ pub(super) async fn make_copy(
         store.draft_set_quote(account_id, &row.draft.id, copy.quote.as_ref())?;
     }
     store.draft_saved(account_id, &row.draft.id, &copy.id, row.rev)?;
+    // The old copy is gone from the server: gone from the cache too, at once, so that a conversation does not go on
+    // showing a draft whose copy no longer exists (a tap on it would find nothing to open) until the next sync.
+    if let (true, Some(old)) = (copy.replaced, replaces) {
+        store.delete_messages(account_id, &[old.to_string()])?;
+    }
     Ok(copy.id)
 }
 

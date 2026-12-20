@@ -67,10 +67,11 @@ use crate::{
         AiSettings, AiTask, Attachment, AwayMessage, Calendar, ConnectionStatus, Contact, ContactDetail, ContactList,
         ContactRow, DeletedEvents, Draft, DraftKind, EventDeletion, EventDetail, EventInput, EventRole, FileEntry,
         FileListing, FileSpace, FilterRule, Filters, Identity, IdentityDetail, Label, ListFilter, Mailbox,
-        MaskedAddress, MaskedAddresses, MessageBody, MessageHeader, MessageLabels, NewSecret, Notice, PendingSend,
-        Person, PublicLink, PublicLinkLimits, Quota, RefusedRecipient, Reminder, ScheduledSend, SearchFilter,
-        SearchResult, Share, ShareKind, ShareLevel, SharedAccount, SharedAction, SharedMailbox, SharedMessage,
-        SharedMessages, Snippet, ThreadRow, TwoStepSetup, UndoReport, Unsubscribe, UpdateGuest,
+        MaskedAddress, MaskedAddresses, MessageBody, MessageHeader, MessageLabels, NewSecret, Notice, OutgoingKind,
+        OutgoingMark, PendingSend, Person, PublicLink, PublicLinkLimits, Quota, RefusedRecipient, Reminder,
+        ScheduledSend, SearchFilter, SearchResult, Share, ShareKind, ShareLevel, SharedAccount, SharedAction,
+        SharedMailbox, SharedMessage, SharedMessages, Snippet, ThreadRow, TwoStepSetup, UndoReport, Unsubscribe,
+        UpdateGuest,
     },
     notify::{self, OnScreen, Plan},
     push::{self, Deps, Listener, Timing},
@@ -755,7 +756,19 @@ impl Core {
                 draft
             }
             DraftKind::Existing { message_id } => {
-                return self.open_draft(&account_id, &message_id, &identities, id, at)
+                // The draft this copy is of, as the phone has it, is the one opened (it is newer than the
+                // copy while still to be saved). One that is being sent is not opened for writing: the
+                // user takes it back first. One that was thrown away is not made again from its copy,
+                // which goes with the next pass.
+                if let Some(known) = self.store.draft_row_by_copy(&account_id, &message_id)? {
+                    if known.discarded {
+                        return Err(Error::invalid("this draft was thrown away"));
+                    }
+                    if known.state != DraftState::Draft {
+                        return Err(Error::invalid("this message is being sent: undo the send to change it"));
+                    }
+                }
+                return self.open_draft(&account_id, &message_id, &identities, id, at);
             }
         };
         draft.protection = self.starting_protection(&account_id, &draft.identity_id, encrypted.0);
@@ -801,6 +814,37 @@ impl Core {
     /// The drafts in the cache that are not waiting to be sent, newest first.
     pub fn drafts(&self) -> Result<Vec<Draft>> {
         self.store.drafts_list(&self.account_id()?)
+    }
+
+    /// What each of `message_ids` is on its way out, from the cache only (never the network): a
+    /// draft (the server copy of a draft here that is not thrown away, or a message in Drafts the
+    /// phone has no draft of), a thrown-away draft whose copy is still to go, or a message sent
+    /// from here that is not settled. Messages that are none of these are left out. A message
+    /// the server holds for a later time is not known here (see [`Core::scheduled_sends`]).
+    pub fn outgoing_marks(&self, message_ids: Vec<String>) -> Result<Vec<OutgoingMark>> {
+        let account_id = self.account_id()?;
+        let drafts = self.store.mailbox_by_role(&account_id, "drafts")?.map(|m| m.id);
+        let mut marks = Vec::new();
+        for message_id in message_ids {
+            let in_drafts = || -> Result<bool> {
+                Ok(match (&drafts, self.store.get_message(&account_id, &message_id)?) {
+                    (Some(drafts), Some(header)) => header.mailbox_ids.contains(drafts),
+                    _ => false,
+                })
+            };
+            let kind = match self.store.draft_row_by_copy(&account_id, &message_id)? {
+                // Only a copy in Drafts is a thrown-away draft: one in Sent (a held message thrown away) may have left
+                // after all, and stays shown as it is until the pass knows.
+                Some(row) if row.discarded => in_drafts()?.then_some(OutgoingKind::Discarded),
+                Some(row) if row.state == DraftState::Draft => Some(OutgoingKind::Draft),
+                Some(_) => Some(OutgoingKind::Sending),
+                None => in_drafts()?.then_some(OutgoingKind::Draft),
+            };
+            if let Some(kind) = kind {
+                marks.push(OutgoingMark { message_id, kind });
+            }
+        }
+        Ok(marks)
     }
 
     /// One draft from the cache.

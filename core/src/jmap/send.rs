@@ -32,6 +32,8 @@ pub(super) const CREATE_ID: &str = "new";
 pub struct SavedCopy {
     pub id: String,
     pub quote: Option<DraftQuote>,
+    /// The copy it replaces was destroyed by the same request (the server said so).
+    pub replaced: bool,
 }
 
 /// What the server says about the copy of a message it holds.
@@ -241,7 +243,10 @@ impl Connection {
             let responses = self.call(&[MAIL_CAPABILITY], &[("Email/set", args)]).await?;
             let set = response(&responses, "Email/set")?;
             if let Some(id) = set["created"][CREATE_ID]["id"].as_str() {
-                return Ok(SavedCopy { id: id.to_string(), quote });
+                let replaced = replaces.is_some_and(|old| {
+                    set["destroyed"].as_array().is_some_and(|gone| gone.iter().any(|g| g.as_str() == Some(old)))
+                });
+                return Ok(SavedCopy { id: id.to_string(), quote, replaced });
             }
             let picture_gone =
                 not_created_kind(set) == Some("blobNotFound") && quote.as_ref().is_some_and(|q| !q.inline.is_empty());

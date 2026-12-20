@@ -546,6 +546,7 @@ private fun SignedInContent(app: AppViewModel, snackbar: SnackbarHostState) {
                         onOpenFilters = { app.open(Route.Filters()) },
                         // The form opens on the day of what was found; the user saves it himself.
                         onAddToCalendar = { app.open(Route.EditEvent(null, it.start.take(10), prefill = it)) },
+                        onOpenScheduled = { app.open(Route.Scheduled) },
                         onAskAssistant = { app.open(Route.AssistantChatAbout(it)) },
                     )
                 }

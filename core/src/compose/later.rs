@@ -233,7 +233,13 @@ fn scheduled(row: &DraftRow, submission: &str, send_at: i64) -> ScheduledSend {
             to.push(a.email.trim().to_string());
         }
     }
-    ScheduledSend { id: submission.to_string(), subject: row.draft.subject.clone(), to, send_at }
+    ScheduledSend {
+        id: submission.to_string(),
+        subject: row.draft.subject.clone(),
+        to,
+        send_at,
+        message_id: row.draft.server_id.clone().unwrap_or_default(),
+    }
 }
 
 /// Asks the server what became of a scheduling whose answer was lost.
@@ -305,6 +311,7 @@ pub async fn scheduled_list(conn: &Connection, store: &Store, account_id: &str) 
                 subject: found.map(|m| m.subject.clone()).unwrap_or_default(),
                 to: found.map(|m| m.recipients.clone()).unwrap_or_default(),
                 send_at: s.send_at,
+                message_id: s.email_id.clone(),
             }
         })
         .collect();

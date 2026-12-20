@@ -293,7 +293,9 @@ fn a_scheduled_message_is_held_by_the_server_and_the_local_row_is_gone() {
     assert_eq!(rig.server.held().len(), 1, "a pass neither sends it nor sends it again");
     assert!(rig.server.submissions().is_empty());
 
-    // The server's list shows it, and when its time comes it leaves once.
+    // The server's list shows it, and when its time comes it leaves once. Both name the message in
+    // Sent, which a conversation shows as scheduled.
+    assert_eq!(held.message_id, on_server[0].email_id);
     assert_eq!(rig.core.scheduled_sends().unwrap(), vec![held]);
     rig.server.release_held();
     rig.sync();
