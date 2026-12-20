@@ -324,6 +324,28 @@
     <string name="chat_detail_cc">Cc</string>
     <string name="chat_detail_mail">Mail</string>
     <string name="chat_detail_phone">Phone</string>
+    <!-- Folder, label and filter-order cards (M14) -->
+    <string name="chat_rename_folder_q">Rename the folder “%1$s”?</string>
+    <string name="chat_move_folder_q">Move the folder “%1$s”?</string>
+    <string name="chat_delete_folder_q">Delete the folder “%1$s”?</string>
+    <string name="chat_folder_notify_on_q">Notify about new mail in “%1$s”?</string>
+    <string name="chat_folder_notify_off_q">Stop notifying about new mail in “%1$s”?</string>
+    <string name="chat_delete_label_q">Delete the label “%1$s”?</string>
+    <string name="chat_move_filter_q">Move the filter rule “%1$s”?</string>
+    <string name="chat_remove_filter_q">Remove the filter rule “%1$s”?</string>
+    <string name="chat_folder_renamed">Renamed the folder “%1$s”</string>
+    <string name="chat_folder_moved">Moved the folder “%1$s”</string>
+    <string name="chat_folder_deleted">Deleted the folder “%1$s”</string>
+    <string name="chat_folder_notify_on_done">New mail in “%1$s” notifies now</string>
+    <string name="chat_folder_notify_off_done">New mail in “%1$s” no longer notifies</string>
+    <string name="chat_label_deleted">Deleted the label “%1$s”</string>
+    <string name="chat_filter_moved">Moved the filter rule “%1$s”</string>
+    <string name="chat_filter_removed">Removed the filter rule “%1$s”</string>
+    <string name="chat_detail_position">Place</string>
+    <string name="chat_rule_position">%1$d of %2$d</string>
+    <string name="chat_delete_folder_warning">This deletes the empty folder. Undo makes an empty folder with this name again, as a new folder: its notification choice is not kept. It is done only when you tap Approve on this card.</string>
+    <string name="chat_delete_label_warning">This takes the label off your list in the app. Messages that carry it keep it on the server. It is done only when you tap Approve on this card.</string>
+    <string name="chat_remove_filter_warning">This removes the rule from your filters. It is done only when you tap Approve on this card.</string>
     <!-- A draft card: never taken for a sent mail -->
     <string name="chat_draft_badge">Draft — not sent</string>
     <string name="chat_draft_note">Save draft puts it in your Drafts. Nothing is sent: only you can send it, from Compose.</string>

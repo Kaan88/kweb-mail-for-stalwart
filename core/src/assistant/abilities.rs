@@ -1,12 +1,19 @@
 //! The chat's changes beyond mail and new calendar entries (owner, 2026-12-06): a filter rule
 //! added, changed or switched on or off, the away message set or ended, a new label and a new
-//! folder. Each is a card that shows exactly the change and is done only by `ai_apply` on the
-//! user's tap: none is named in [`super::changes::automatic`], and a sparkle batch refuses them.
+//! folder; and (M14) a folder renamed, moved, deleted or its notifications switched, a label
+//! taken off the list, a filter rule moved or removed. Each is a card that shows exactly the
+//! change and is done only by `ai_apply` on the user's tap: none is named in
+//! [`super::changes::automatic`], and a sparkle batch refuses them. Deleting a folder or a label
+//! and removing a rule are Confirm cards.
 //!
 //! A rule the chat suggests never forwards, redirects, rejects, discards or deletes mail (and
-//! never moves it into Trash, Junk or Drafts), and a rule that does is never changed or switched
-//! by the chat. The filters are written through the editor's own path (`filters::bulwark`), which
-//! reads in the same run and never writes a script it cannot read as rules.
+//! never moves it into Trash, Junk or Drafts), and a rule that does is never changed, switched,
+//! moved or removed by the chat. Nor is a rule moved or removed when that could let such a rule
+//! act on more mail. The filters are written through the editor's own path (`filters::bulwark`),
+//! which reads in the same run and never writes a script it cannot read as rules.
+//!
+//! Folders with a role (Inbox, Sent, Drafts, Trash, Junk, Archive and the like) are never renamed,
+//! moved or deleted, and no folder is moved into Trash, Junk or Drafts.
 //!
 //! No network code, no `Store` and no `Core` in this file.
 
@@ -16,7 +23,7 @@ use serde_json::Value;
 use super::{
     changes::{Applied, Undo, Writer},
     prompts,
-    tools::{bool_arg, id_arg, optional_id, text_arg, zone_of, Env, Look, NO_FOLDER},
+    tools::{bool_arg, id_arg, int_arg, optional_id, text_arg, zone_of, Env, Look, NO_FOLDER},
 };
 use crate::{
     filters::bulwark::{
@@ -88,11 +95,31 @@ const NOT_A_FILTER_LABEL: &str =
     "a filter can only set a label whose id starts with $label: (list_labels says which); \
      create_label makes such a label when its name is only lower-case letters, digits, - and _";
 const AWAY_CHANGED: &str = "the away message changed since; change it in Settings";
+const ROLE_FOLDER: &str = "Inbox, Sent, Drafts, Trash, Junk, Archive and the mailbox's other own folders cannot be \
+     renamed, moved or deleted by the assistant";
+const SAME_NAME: &str = "that folder has that name already";
+const ALREADY_THERE: &str = "that folder is there already";
+const INTO_KEPT_OUT: &str = "a folder cannot be moved into Trash, Junk or Drafts";
+const HAS_FOLDERS: &str = "that folder has folders inside it, so the assistant does not delete it";
+const NOT_EMPTY: &str = "that folder still holds mail, so the assistant does not delete it; only an empty folder \
+     can be deleted this way";
+const FOLDER_IN_FILTER: &str = "a filter rule puts mail into that folder, so the assistant does not delete it; the \
+     user can change that rule in Settings > Filters first";
+const FOLDER_CHANGED: &str = "the folder changed since this was suggested";
+const INBOX_ALWAYS: &str = "the Inbox always notifies; it cannot be switched off";
+const NEVER_NOTIFIES: &str = "Drafts, Sent, Trash and Junk never notify; they cannot be switched on";
+const NO_SUCH_LABEL: &str = "there is no such label; use an id from list_labels";
+const LABEL_IN_FILTER: &str = "a filter rule puts that label on mail, so the assistant does not delete it; the user \
+     can change that rule in Settings > Filters first";
+const SAME_PLACE: &str = "that rule is in that place already";
+const MOVE_OPENS: &str = "moving this rule later could let a rule that forwards, rejects or deletes mail act on more \
+     mail, so the assistant does not; the user can, in Settings > Filters";
 /// What the user reads when a filter write failed at the tap: nothing of the rule or the server.
 const NOT_SAVED: &str = "the filters could not be saved; the server did not accept this change";
 const OFFLINE_AT_TAP: &str = "the server cannot be reached right now";
 /// The sentences of this file that may reach the user unchanged.
-const OWN: [&str; 15] = [
+const OWN: [&str; 16] = [
+    MOVE_OPENS,
     NOT_SAFE,
     NOT_SAFE_NOW,
     NO_RULE,
@@ -350,6 +377,86 @@ fn opens_later(rules: &[Rule], external: bool, at: usize, folders: &[Mailbox]) -
     stops(&rules[at]) && (external || rules[at + 1..].iter().any(|r| r.enabled && !is_safe(r, folders)))
 }
 
+/// Whether moving the rule at `from` to `to` could let a rule that is not safe act on more mail.
+/// The rule moved is safe (checked before), so only the rules it passes change what they see: when
+/// it goes later and stops later rules, the rules it passes now see mail it stopped before. Going
+/// earlier, the rules it passes see less (it now stops mail before them); it sees more itself, but
+/// it only does what a rule of the chat may do. Every other pair of rules keeps its order, and the
+/// part another tool wrote stays after all of them.
+fn move_opens(rules: &[Rule], from: usize, to: usize, folders: &[Mailbox]) -> bool {
+    to > from && stops(&rules[from]) && rules[from + 1..=to].iter().any(|r| r.enabled && !is_safe(r, folders))
+}
+
+/// The ids of the rules in their order.
+fn order_of(rules: &[Rule]) -> Vec<String> {
+    rules.iter().map(|r| r.id.clone()).collect()
+}
+
+/// `order` with `id` taken out and put in at `at` (counted from 0).
+fn moved(order: &[String], id: &str, at: usize) -> Vec<String> {
+    let mut out: Vec<String> = order.iter().filter(|i| *i != id).cloned().collect();
+    out.insert(at.min(out.len()), id.to_string());
+    out
+}
+
+/// A rule (any of them, on or off) that moves or copies mail into the folder, by its id or its path.
+fn files_into(rules: &[Rule], folders: &[Mailbox], id: &str) -> bool {
+    let path = path_of(folders, id).unwrap_or_default();
+    rules.iter().flat_map(|r| r.actions.iter()).any(|a| {
+        matches!(s(a, "type"), Some("move" | "copy"))
+            && (s(a, "mailboxId") == Some(id)
+                || (!path.is_empty() && s(a, "value").is_some_and(|v| v.trim().eq_ignore_ascii_case(&path))))
+    })
+}
+
+/// A rule (any of them, on or off) that puts the label on mail. Only `$label:` labels can be set by a rule.
+fn sets_label(rules: &[Rule], label_id: &str) -> bool {
+    let Some(value) = label_id.strip_prefix(labels::FOREIGN_PREFIX) else { return false };
+    rules
+        .iter()
+        .flat_map(|r| r.actions.iter())
+        .any(|a| s(a, "type") == Some("add_label") && s(a, "value") == Some(value))
+}
+
+/// The filters, when the server has any and they can be read; None otherwise (nothing names
+/// anything then). A sign-in or cache error passes.
+fn filters_if_any(look: &Look<'_>) -> Result<Option<FilterRules>> {
+    match look.filters() {
+        Ok(rules) => Ok(Some(rules)),
+        Err(Error::Invalid { .. }) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// A folder the assistant may rename, move or delete: there, and without a role.
+fn own_folder<'a>(folders: &'a [Mailbox], id: &str) -> Result<&'a Mailbox> {
+    let folder = folders.iter().find(|f| f.id == id).ok_or_else(|| Error::invalid(NO_FOLDER))?;
+    match folder.role.as_deref().is_some_and(|r| !r.trim().is_empty()) {
+        true => refuse(ROLE_FOLDER),
+        false => Ok(folder),
+    }
+}
+
+/// The path of the folder a folder is in; empty at the top level.
+fn parent_path(folders: &[Mailbox], parent_id: Option<&str>) -> String {
+    parent_id.and_then(|p| path_of(folders, p)).unwrap_or_default()
+}
+
+/// Why the folder cannot be deleted by the chat now, from the folders and filters as they are.
+fn deletable(folders: &[Mailbox], filters: Option<&FilterRules>, id: &str) -> Result<()> {
+    let folder = own_folder(folders, id)?;
+    if folders.iter().any(|f| f.parent_id.as_deref() == Some(id)) {
+        return refuse(HAS_FOLDERS);
+    }
+    if folder.total_emails > 0 {
+        return refuse(NOT_EMPTY);
+    }
+    if filters.is_some_and(|f| files_into(&f.rules, folders, id)) {
+        return refuse(FOLDER_IN_FILTER);
+    }
+    Ok(())
+}
+
 /// A rule that every mail matches, or one that stops later rules: its card asks to be read with care.
 pub fn is_wide(rule: &Rule) -> bool {
     rule.stop_processing
@@ -358,12 +465,16 @@ pub fn is_wide(rule: &Rule) -> bool {
 }
 
 /// The risk of a card of this file: Confirm for the away message (its text is mailed to everyone who
-/// writes) and for a rule that matches all mail or stops later rules; Change otherwise.
+/// writes), for what deletes (a folder, a label, a rule) and for a rule that matches all mail or
+/// stops later rules; Change otherwise.
 pub fn risk(change: &AiChange) -> crate::model::AiRisk {
     use crate::model::AiRisk;
     let wide = |json: &str| rule_of_json(json).is_ok_and(|r| is_wide(&r));
     match change {
-        AiChange::SetAway { .. } => AiRisk::Confirm,
+        AiChange::SetAway { .. }
+        | AiChange::DeleteFolder { .. }
+        | AiChange::DeleteLabel { .. }
+        | AiChange::RemoveFilter { .. } => AiRisk::Confirm,
         AiChange::AddFilter { rule_json } | AiChange::ChangeFilter { rule_json, .. } if wide(rule_json) => {
             AiRisk::Confirm
         }
@@ -563,6 +674,126 @@ pub(super) fn propose(
             let name = folders::check_create(&folders, text_arg(args, "name")?.unwrap_or(""), parent.as_deref())?;
             Ok(AiChange::CreateFolder { name, parent_id: parent, parent_name })
         }
+        K::RenameFolder => {
+            let folders = look.folders()?;
+            let id = id_arg(args, "folder_id")?;
+            let folder = own_folder(&folders, &id)?;
+            let Some(name) = folders::check_rename(&folders, &id, text_arg(args, "name")?.unwrap_or(""))? else {
+                return refuse(SAME_NAME);
+            };
+            Ok(AiChange::RenameFolder {
+                mailbox_id: id,
+                before: folder.name.clone(),
+                name,
+                parent_name: parent_path(&folders, folder.parent_id.as_deref()),
+            })
+        }
+        K::MoveFolder => {
+            let folders = look.folders()?;
+            let id = id_arg(args, "folder_id")?;
+            let folder = own_folder(&folders, &id)?;
+            let parent = optional_id(args, "parent_id")?;
+            if let Some(p) = &parent {
+                let target = folders.iter().find(|f| &f.id == p).ok_or_else(|| Error::invalid(NO_FOLDER))?;
+                if kept_out_in(&folders, target) {
+                    return refuse(INTO_KEPT_OUT);
+                }
+            }
+            if !folders::check_move(&folders, &id, parent.as_deref())? {
+                return refuse(ALREADY_THERE);
+            }
+            Ok(AiChange::MoveFolder {
+                mailbox_id: id,
+                name: folder.name.clone(),
+                from_parent_id: folder.parent_id.clone(),
+                from_parent_name: parent_path(&folders, folder.parent_id.as_deref()),
+                parent_name: parent_path(&folders, parent.as_deref()),
+                parent_id: parent,
+            })
+        }
+        K::DeleteFolder => {
+            let folders = look.folders()?;
+            let id = id_arg(args, "folder_id")?;
+            deletable(&folders, filters_if_any(look)?.as_ref(), &id)?;
+            let folder = own_folder(&folders, &id)?;
+            Ok(AiChange::DeleteFolder {
+                mailbox_id: id,
+                name: folder.name.clone(),
+                parent_id: folder.parent_id.clone(),
+                parent_name: parent_path(&folders, folder.parent_id.as_deref()),
+            })
+        }
+        K::FolderNotifications => {
+            let folders = look.folders()?;
+            let id = id_arg(args, "folder_id")?;
+            let folder = folders.iter().find(|f| f.id == id).ok_or_else(|| Error::invalid(NO_FOLDER))?;
+            let Some(on) = bool_arg(args, "on")? else { return refuse("the argument 'on' is missing") };
+            match role(folder).as_deref() {
+                Some("inbox") => return refuse(INBOX_ALWAYS),
+                Some("drafts" | "sent" | "trash" | "junk") if on => return refuse(NEVER_NOTIFIES),
+                _ => {}
+            }
+            if folder.notify == on {
+                return refuse(if on {
+                    "new mail in that folder notifies already"
+                } else {
+                    "new mail in that folder does not notify already"
+                });
+            }
+            let name = path_of(&folders, &id).unwrap_or_else(|| folder.name.clone());
+            Ok(AiChange::FolderNotify { mailbox_id: id, name, on })
+        }
+        K::DeleteLabel => {
+            let id = id_arg(args, "label_id")?;
+            let label = look.labels()?.into_iter().find(|l| l.id == id).ok_or_else(|| Error::invalid(NO_SUCH_LABEL))?;
+            if filters_if_any(look)?.is_some_and(|f| sets_label(&f.rules, &id)) {
+                return refuse(LABEL_IN_FILTER);
+            }
+            Ok(AiChange::DeleteLabel { label_id: label.id, name: label.name })
+        }
+        K::MoveFilter => {
+            let rules = usable(look)?;
+            let old = find(&rules, &id_arg(args, "rule_id")?)?;
+            let folders = look.folders()?;
+            if !is_safe(old, &folders) {
+                return refuse(NOT_SAFE_NOW);
+            }
+            let count = rules.rules.len();
+            let Some(position) = int_arg(args, "position")? else {
+                return refuse("the argument 'position' is missing");
+            };
+            if position < 1 || position > count as u64 {
+                return refuse(&format!("the argument 'position' must be between 1 and {count}"));
+            }
+            let from = rules.rules.iter().position(|r| r.id == old.id).unwrap_or(0);
+            let to = position as usize - 1;
+            if from == to {
+                return refuse(SAME_PLACE);
+            }
+            if move_opens(&rules.rules, from, to, &folders) {
+                return refuse(MOVE_OPENS);
+            }
+            Ok(AiChange::MoveFilter {
+                rule_id: old.id.clone(),
+                rule_json: rule_json(old),
+                order: order_of(&rules.rules),
+                from: from as u32 + 1,
+                position: position as u32,
+            })
+        }
+        K::RemoveFilter => {
+            let rules = usable(look)?;
+            let old = find(&rules, &id_arg(args, "rule_id")?)?;
+            let folders = look.folders()?;
+            if !is_safe(old, &folders) {
+                return refuse(NOT_SAFE_NOW);
+            }
+            let at = rules.rules.iter().position(|r| r.id == old.id).unwrap_or(0);
+            if opens_later(&rules.rules, rules.external, at, &folders) {
+                return refuse(OPENS_LATER);
+            }
+            Ok(AiChange::RemoveFilter { rule_id: old.id.clone(), rule_json: rule_json(old) })
+        }
         _ => refuse("that tool suggests no change"),
     }
 }
@@ -578,6 +809,13 @@ pub fn is_own(change: &AiChange) -> bool {
             | AiChange::EndAway
             | AiChange::CreateLabel { .. }
             | AiChange::CreateFolder { .. }
+            | AiChange::RenameFolder { .. }
+            | AiChange::MoveFolder { .. }
+            | AiChange::DeleteFolder { .. }
+            | AiChange::FolderNotify { .. }
+            | AiChange::DeleteLabel { .. }
+            | AiChange::MoveFilter { .. }
+            | AiChange::RemoveFilter { .. }
     )
 }
 
@@ -637,6 +875,44 @@ fn edited(change: &AiChange, now: &FilterRules, folders: &[Mailbox]) -> Result<O
             }
             rules[at].enabled = *on;
         }
+        AiChange::MoveFilter { rule_id, rule_json: shown, order, position, .. } => {
+            let to = (*position as usize).checked_sub(1).filter(|to| *to < order.len());
+            let to = to.ok_or_else(|| Error::invalid(CHANGED))?;
+            let now_order = order_of(&rules);
+            // Tried again after an answer that did not come: it is there already.
+            if now_order == moved(order, rule_id, to) {
+                return Ok(None);
+            }
+            if now_order != *order {
+                return refuse(CHANGED);
+            }
+            let at = rules.iter().position(|r| &r.id == rule_id).ok_or_else(|| Error::invalid(NO_RULE))?;
+            if rule_json(&rules[at]) != *shown {
+                return refuse(CHANGED);
+            }
+            if !is_safe(&rules[at], folders) {
+                return refuse(NOT_SAFE_NOW);
+            }
+            if move_opens(&rules, at, to, folders) {
+                return refuse(MOVE_OPENS);
+            }
+            let rule = rules.remove(at);
+            rules.insert(to, rule);
+        }
+        AiChange::RemoveFilter { rule_id, rule_json: shown } => {
+            // Gone already (a retry after an answer that did not come, or removed elsewhere).
+            let Some(at) = rules.iter().position(|r| &r.id == rule_id) else { return Ok(None) };
+            if rule_json(&rules[at]) != *shown {
+                return refuse(CHANGED);
+            }
+            if !is_safe(&rules[at], folders) {
+                return refuse(NOT_SAFE_NOW);
+            }
+            if opens_later(&rules, now.external, at, folders) {
+                return refuse(OPENS_LATER);
+            }
+            rules.remove(at);
+        }
         _ => return refuse("that is no change of the filters"),
     }
     Ok(Some(rules))
@@ -651,7 +927,11 @@ pub(super) fn apply(look: &Look<'_>, writer: &dyn Writer, change: &AiChange) -> 
     };
     let failed = |e: Error| Applied { result: Err(e), undo: None };
     match change {
-        AiChange::AddFilter { .. } | AiChange::ChangeFilter { .. } | AiChange::ToggleFilter { .. } => {
+        AiChange::AddFilter { .. }
+        | AiChange::ChangeFilter { .. }
+        | AiChange::ToggleFilter { .. }
+        | AiChange::MoveFilter { .. }
+        | AiChange::RemoveFilter { .. } => {
             let folders = match look.folders() {
                 Ok(f) => f,
                 Err(e) => return failed(e),
@@ -703,7 +983,82 @@ pub(super) fn apply(look: &Look<'_>, writer: &dyn Writer, change: &AiChange) -> 
             Ok(id) => done(Some(Undo::NewFolder { id })),
             Err(e) => failed(e),
         },
+        AiChange::RenameFolder { .. }
+        | AiChange::MoveFolder { .. }
+        | AiChange::DeleteFolder { .. }
+        | AiChange::FolderNotify { .. }
+        | AiChange::DeleteLabel { .. } => match apply_folder_or_label(look, writer, change) {
+            Ok(undo) => done(undo),
+            Err(e) => failed(e),
+        },
         _ => failed(Error::invalid("that is no change of this kind")),
+    }
+}
+
+/// Applies a folder or label card: reads the folders or labels now, checks again, acts once. Ok(None):
+/// already so (a retry after an answer that did not come), nothing to take back.
+fn apply_folder_or_label(look: &Look<'_>, writer: &dyn Writer, change: &AiChange) -> Result<Option<Undo>> {
+    if let AiChange::DeleteLabel { label_id, name } = change {
+        let Some(label) = look.labels()?.into_iter().find(|l| &l.id == label_id) else { return Ok(None) };
+        if &label.name != name {
+            return refuse(NO_SUCH_LABEL);
+        }
+        if filters_if_any(look)?.is_some_and(|f| sets_label(&f.rules, label_id)) {
+            return refuse(LABEL_IN_FILTER);
+        }
+        writer.delete_label(label_id)?;
+        return Ok(Some(Undo::RestoreLabel { label }));
+    }
+    let folders = look.folders()?;
+    match change {
+        AiChange::RenameFolder { mailbox_id, before, name, .. } => {
+            let folder = own_folder(&folders, mailbox_id)?;
+            if &folder.name == name {
+                return Ok(None);
+            }
+            if &folder.name != before {
+                return refuse(FOLDER_CHANGED);
+            }
+            writer.rename_folder(mailbox_id, before, name)?;
+            Ok(Some(Undo::FolderName { id: mailbox_id.clone(), from: name.clone(), to: before.clone() }))
+        }
+        AiChange::MoveFolder { mailbox_id, from_parent_id, parent_id, .. } => {
+            let folder = own_folder(&folders, mailbox_id)?;
+            if &folder.parent_id == parent_id {
+                return Ok(None);
+            }
+            if &folder.parent_id != from_parent_id {
+                return refuse(FOLDER_CHANGED);
+            }
+            if let Some(p) = parent_id {
+                let target = folders.iter().find(|f| &f.id == p).ok_or_else(|| Error::invalid(NO_FOLDER))?;
+                if kept_out_in(&folders, target) {
+                    return refuse(INTO_KEPT_OUT);
+                }
+            }
+            writer.move_folder(mailbox_id, from_parent_id.as_deref(), parent_id.as_deref())?;
+            Ok(Some(Undo::FolderParent { id: mailbox_id.clone(), from: parent_id.clone(), to: from_parent_id.clone() }))
+        }
+        AiChange::DeleteFolder { mailbox_id, name, parent_id, .. } => {
+            // Gone elsewhere already: as good as deleted, and nothing of it to make again.
+            let Some(folder) = folders.iter().find(|f| &f.id == mailbox_id) else { return Ok(None) };
+            if &folder.name != name || &folder.parent_id != parent_id {
+                return refuse(FOLDER_CHANGED);
+            }
+            deletable(&folders, filters_if_any(look)?.as_ref(), mailbox_id)?;
+            // Without its mail: the server refuses a folder that holds mail now.
+            writer.delete_folder(mailbox_id)?;
+            Ok(Some(Undo::RecreateFolder { name: name.clone(), parent_id: parent_id.clone() }))
+        }
+        AiChange::FolderNotify { mailbox_id, on, .. } => {
+            let folder = folders.iter().find(|f| &f.id == mailbox_id).ok_or_else(|| Error::invalid(NO_FOLDER))?;
+            if folder.notify == *on {
+                return Ok(None);
+            }
+            writer.set_folder_notify(mailbox_id, *on)?;
+            Ok(Some(Undo::FolderNotify { id: mailbox_id.clone(), on: !*on }))
+        }
+        _ => refuse("that is no change of this kind"),
     }
 }
 
@@ -1031,6 +1386,11 @@ mod tests {
             suggest(&fake, K::EndAway, json!({})),
             suggest(&fake, K::CreateLabel, json!({ "name": "Receipts" })),
             suggest(&fake, K::CreateFolder, json!({ "name": "Taxes" })),
+            suggest(&fake, K::RenameFolder, json!({ "folder_id": "work", "name": "Jobs" })),
+            suggest(&fake, K::MoveFolder, json!({ "folder_id": "work", "parent_id": "arch" })),
+            suggest(&fake, K::FolderNotifications, json!({ "folder_id": "work", "on": true })),
+            suggest(&fake, K::DeleteLabel, json!({ "label_id": "todo" })),
+            suggest(&fake, K::RemoveFilter, json!({ "rule_id": "a1" })),
         ];
         let origin = Origin { service_id: "s".into(), base_url: "https://ai.example.test".into(), model: "m".into() };
         let mut chat = Chat::new("c", "acc");
@@ -1045,6 +1405,326 @@ mod tests {
             assert!(!chat.applies_itself(&proposal), "{proposal:?}");
         }
         assert!(calls(&fake).is_empty());
+    }
+
+    const STARS: &str = r#"{"id":"b2","name":"Stars","enabled":true,"matchType":"all","conditions":[{"field":"subject","comparator":"contains","value":"urgent"}],"actions":[{"type":"star"}],"stopProcessing":false}"#;
+
+    fn empty_folder(fake: &Fake, id: &str, name: &str, parent: Option<&str>) {
+        let mut f = super::super::tools::fake::folder(id, name, None);
+        f.parent_id = parent.map(str::to_string);
+        f.total_emails = 0;
+        f.unread_emails = 0;
+        fake.folders.borrow_mut().push(f);
+    }
+
+    fn folder_now(fake: &Fake, id: &str) -> Mailbox {
+        fake.folders.borrow().iter().find(|f| f.id == id).cloned().expect("a folder of the fake")
+    }
+
+    fn ids_now(fake: &Fake) -> Vec<String> {
+        written(fake).iter().map(|r| r.id.clone()).collect()
+    }
+
+    #[test]
+    fn a_folder_is_renamed_and_moved_and_put_back_while_unchanged() {
+        let fake = Fake::new();
+        empty_folder(&fake, "tax", "Taxes", Some("work"));
+        let rename = suggest(&fake, K::RenameFolder, json!({ "folder_id": "work", "name": " Jobs " }));
+        assert_eq!(
+            rename,
+            AiChange::RenameFolder {
+                mailbox_id: "work".into(),
+                before: "Work".into(),
+                name: "Jobs".into(),
+                parent_name: String::new()
+            }
+        );
+        assert_eq!(changes::risk(&rename), AiRisk::Change);
+        assert!(calls(&fake).is_empty(), "a suggestion writes nothing");
+        // Changed elsewhere before the tap: not applied.
+        fake.folders.borrow_mut().iter_mut().find(|f| f.id == "work").unwrap().name = "Other".into();
+        assert_eq!(message_of(&changes::apply(&fake, &fake, &rename).result), FOLDER_CHANGED);
+        fake.folders.borrow_mut().iter_mut().find(|f| f.id == "work").unwrap().name = "Work".into();
+        let applied = changes::apply(&fake, &fake, &rename);
+        assert!(applied.result.as_ref().unwrap().can_undo);
+        assert_eq!(calls(&fake), vec![Call::RenameFolder("work".into(), "Jobs".into())]);
+        // Tried again: it has that name already, nothing is written.
+        assert!(!changes::apply(&fake, &fake, &rename).result.unwrap().can_undo);
+        assert_eq!(calls(&fake).len(), 1);
+        changes::undo(&fake, applied.undo.as_ref().unwrap()).unwrap();
+        assert_eq!(folder_now(&fake, "work").name, "Work");
+
+        let up = suggest(&fake, K::MoveFolder, json!({ "folder_id": "tax" }));
+        assert_eq!(
+            up,
+            AiChange::MoveFolder {
+                mailbox_id: "tax".into(),
+                name: "Taxes".into(),
+                from_parent_id: Some("work".into()),
+                from_parent_name: "Work".into(),
+                parent_id: None,
+                parent_name: String::new(),
+            }
+        );
+        let applied = changes::apply(&fake, &fake, &up);
+        assert_eq!(folder_now(&fake, "tax").parent_id, None);
+        // Moved elsewhere since: the Undo leaves it alone.
+        fake.folders.borrow_mut().iter_mut().find(|f| f.id == "tax").unwrap().parent_id = Some("arch".into());
+        assert!(changes::undo(&fake, applied.undo.as_ref().unwrap()).is_err());
+        fake.folders.borrow_mut().iter_mut().find(|f| f.id == "tax").unwrap().parent_id = None;
+        changes::undo(&fake, applied.undo.as_ref().unwrap()).unwrap();
+        assert_eq!(folder_now(&fake, "tax").parent_id.as_deref(), Some("work"));
+    }
+
+    #[test]
+    fn folders_with_a_role_and_moves_into_trash_are_refused() {
+        let fake = Fake::new();
+        empty_folder(&fake, "tax", "Taxes", Some("work"));
+        empty_folder(&fake, "old", "Old", None);
+        for id in ["in", "arch", "bin", "junk", "dr"] {
+            assert_eq!(refused(&fake, K::RenameFolder, json!({ "folder_id": id, "name": "X" })), ROLE_FOLDER, "{id}");
+            assert_eq!(refused(&fake, K::MoveFolder, json!({ "folder_id": id, "parent_id": "work" })), ROLE_FOLDER);
+            assert_eq!(refused(&fake, K::DeleteFolder, json!({ "folder_id": id })), ROLE_FOLDER);
+        }
+        // Sent too, and any other role the server gives.
+        fake.folders.borrow_mut().push(super::super::tools::fake::folder("sent", "Sent", Some("sent")));
+        assert_eq!(refused(&fake, K::RenameFolder, json!({ "folder_id": "sent", "name": "X" })), ROLE_FOLDER);
+        assert_eq!(refused(&fake, K::RenameFolder, json!({ "folder_id": "work", "name": "Work" })), SAME_NAME);
+        assert_eq!(refused(&fake, K::RenameFolder, json!({ "folder_id": "nope", "name": "X" })), NO_FOLDER);
+        assert!(refused(&fake, K::RenameFolder, json!({ "folder_id": "work", "name": "old" })).contains("already"));
+        assert!(refused(&fake, K::RenameFolder, json!({ "folder_id": "work", "name": "a/b" })).contains("slash"));
+        for into in ["bin", "junk", "dr"] {
+            let said = refused(&fake, K::MoveFolder, json!({ "folder_id": "old", "parent_id": into }));
+            assert_eq!(said, INTO_KEPT_OUT, "{into}");
+        }
+        // Not inside a folder that is in the Trash either.
+        let mut binned = super::super::tools::fake::folder("binned", "Binned", None);
+        binned.parent_id = Some("bin".into());
+        fake.folders.borrow_mut().push(binned);
+        assert_eq!(refused(&fake, K::MoveFolder, json!({ "folder_id": "old", "parent_id": "binned" })), INTO_KEPT_OUT);
+        assert!(refused(&fake, K::MoveFolder, json!({ "folder_id": "work", "parent_id": "tax" })).contains("itself"));
+        assert_eq!(refused(&fake, K::MoveFolder, json!({ "folder_id": "tax", "parent_id": "work" })), ALREADY_THERE);
+        assert_eq!(refused(&fake, K::MoveFolder, json!({ "folder_id": "old" })), ALREADY_THERE);
+        assert_eq!(refused(&fake, K::MoveFolder, json!({ "folder_id": "old", "parent_id": "nope" })), NO_FOLDER);
+        // A card changed on its way back is checked again at the tap.
+        let forged = AiChange::MoveFolder {
+            mailbox_id: "old".into(),
+            name: "Old".into(),
+            from_parent_id: None,
+            from_parent_name: String::new(),
+            parent_id: Some("bin".into()),
+            parent_name: "Trash".into(),
+        };
+        assert_eq!(message_of(&changes::apply(&fake, &fake, &forged).result), INTO_KEPT_OUT);
+        let forged = AiChange::RenameFolder {
+            mailbox_id: "in".into(),
+            before: "Inbox".into(),
+            name: "X".into(),
+            parent_name: String::new(),
+        };
+        assert_eq!(message_of(&changes::apply(&fake, &fake, &forged).result), ROLE_FOLDER);
+        assert!(calls(&fake).is_empty());
+    }
+
+    #[test]
+    fn only_an_empty_folder_is_deleted_and_only_by_its_own_tap() {
+        let fake = Fake::new();
+        empty_folder(&fake, "old", "Old", Some("work"));
+        empty_folder(&fake, "box", "Box", None);
+        empty_folder(&fake, "inner", "Inner", Some("box"));
+        assert_eq!(refused(&fake, K::DeleteFolder, json!({ "folder_id": "work" })), HAS_FOLDERS);
+        assert_eq!(refused(&fake, K::DeleteFolder, json!({ "folder_id": "box" })), HAS_FOLDERS);
+        fake.folders.borrow_mut().retain(|f| f.id != "old");
+        assert_eq!(refused(&fake, K::DeleteFolder, json!({ "folder_id": "work" })), NOT_EMPTY);
+        assert_eq!(refused(&fake, K::DeleteFolder, json!({ "folder_id": "nope" })), NO_FOLDER);
+        empty_folder(&fake, "old", "Old", Some("work"));
+        // A rule that files into it, by id or by path: the folder stays.
+        let into = |action: &str| {
+            format!(
+                r#"{{"id":"c3","name":"Into","enabled":false,"matchType":"all","conditions":[{{"field":"from","comparator":"contains","value":"x"}}],"actions":[{action}],"stopProcessing":false}}"#
+            )
+        };
+        with_rules(&fake, &[&into(r#"{"type":"move","value":"Somewhere","mailboxId":"old"}"#)]);
+        assert_eq!(refused(&fake, K::DeleteFolder, json!({ "folder_id": "old" })), FOLDER_IN_FILTER);
+        with_rules(&fake, &[&into(r#"{"type":"copy","value":"work/OLD"}"#)]);
+        assert_eq!(refused(&fake, K::DeleteFolder, json!({ "folder_id": "old" })), FOLDER_IN_FILTER);
+        // No filters on this server: nothing names it.
+        *fake.filters.borrow_mut() = None;
+        let delete = suggest(&fake, K::DeleteFolder, json!({ "folder_id": "old" }));
+        assert_eq!(
+            delete,
+            AiChange::DeleteFolder {
+                mailbox_id: "old".into(),
+                name: "Old".into(),
+                parent_id: Some("work".into()),
+                parent_name: "Work".into()
+            }
+        );
+        assert_eq!(changes::risk(&delete), AiRisk::Confirm);
+        assert!(!changes::automatic(&delete, AiRisk::Change));
+        // Mail came in since: the tap is refused before anything is written.
+        fake.folders.borrow_mut().iter_mut().find(|f| f.id == "old").unwrap().total_emails = 1;
+        assert_eq!(message_of(&changes::apply(&fake, &fake, &delete).result), NOT_EMPTY);
+        assert!(calls(&fake).is_empty());
+        fake.folders.borrow_mut().iter_mut().find(|f| f.id == "old").unwrap().total_emails = 0;
+        let applied = changes::apply(&fake, &fake, &delete);
+        assert!(applied.result.as_ref().unwrap().can_undo);
+        assert_eq!(calls(&fake), vec![Call::DeleteFolder("old".into())]);
+        // Tried again: gone is deleted.
+        assert!(!changes::apply(&fake, &fake, &delete).result.unwrap().can_undo);
+        // The Undo makes an empty folder of that name in that place again.
+        changes::undo(&fake, applied.undo.as_ref().unwrap()).unwrap();
+        assert_eq!(calls(&fake).last(), Some(&Call::NewFolder("Old".into(), Some("work".into()))));
+    }
+
+    #[test]
+    fn folder_notifications_are_switched_and_switched_back() {
+        let fake = Fake::new();
+        let on = suggest(&fake, K::FolderNotifications, json!({ "folder_id": "work", "on": true }));
+        assert_eq!(on, AiChange::FolderNotify { mailbox_id: "work".into(), name: "Work".into(), on: true });
+        assert_eq!(changes::risk(&on), AiRisk::Change);
+        let applied = changes::apply(&fake, &fake, &on);
+        assert!(folder_now(&fake, "work").notify);
+        assert_eq!(calls(&fake), vec![Call::FolderNotify("work".into(), true)]);
+        assert!(!changes::apply(&fake, &fake, &on).result.unwrap().can_undo, "already so");
+        changes::undo(&fake, applied.undo.as_ref().unwrap()).unwrap();
+        assert!(!folder_now(&fake, "work").notify);
+
+        for on in [true, false] {
+            assert_eq!(refused(&fake, K::FolderNotifications, json!({ "folder_id": "in", "on": on })), INBOX_ALWAYS);
+        }
+        for id in ["bin", "junk", "dr"] {
+            let said = refused(&fake, K::FolderNotifications, json!({ "folder_id": id, "on": true }));
+            assert_eq!(said, NEVER_NOTIFIES, "{id}");
+        }
+        assert!(refused(&fake, K::FolderNotifications, json!({ "folder_id": "work", "on": false })).contains("already"));
+        assert_eq!(
+            refused(&fake, K::FolderNotifications, json!({ "folder_id": "work" })),
+            "the argument 'on' is missing"
+        );
+        // The Archive is no quiet folder: it may notify.
+        suggest(&fake, K::FolderNotifications, json!({ "folder_id": "arch", "on": true }));
+    }
+
+    #[test]
+    fn a_label_is_taken_off_the_list_and_put_back() {
+        let fake = Fake::new();
+        let delete = suggest(&fake, K::DeleteLabel, json!({ "label_id": "todo" }));
+        assert_eq!(delete, AiChange::DeleteLabel { label_id: "todo".into(), name: "To do".into() });
+        assert_eq!(changes::risk(&delete), AiRisk::Confirm);
+        assert_eq!(refused(&fake, K::DeleteLabel, json!({ "label_id": "nope" })), NO_SUCH_LABEL);
+        let applied = changes::apply(&fake, &fake, &delete);
+        assert_eq!(calls(&fake), vec![Call::DeleteLabel("todo".into())]);
+        assert!(fake.labels.borrow().is_empty());
+        // Gone already: nothing more to do.
+        assert!(!changes::apply(&fake, &fake, &delete).result.unwrap().can_undo);
+        changes::undo(&fake, applied.undo.as_ref().unwrap()).unwrap();
+        assert_eq!(fake.labels.borrow()[0], Label { id: "todo".into(), name: "To do".into() });
+
+        // A label a filter rule puts on mail stays.
+        fake.labels.borrow_mut().push(Label { id: "$label:news".into(), name: "news".into() });
+        let labeled = SORT
+            .replace(r#"{"type":"move","value":"Work","mailboxId":"work"}"#, r#"{"type":"add_label","value":"news"}"#);
+        with_rules(&fake, &[&labeled]);
+        assert_eq!(refused(&fake, K::DeleteLabel, json!({ "label_id": "$label:news" })), LABEL_IN_FILTER);
+        let forged = AiChange::DeleteLabel { label_id: "$label:news".into(), name: "news".into() };
+        assert_eq!(message_of(&changes::apply(&fake, &fake, &forged).result), LABEL_IN_FILTER);
+    }
+
+    #[test]
+    fn a_rule_is_moved_only_while_the_order_is_as_suggested() {
+        let fake = Fake::new();
+        with_rules(&fake, &[SORT, STARS]);
+        let down = suggest(&fake, K::MoveFilter, json!({ "rule_id": "a1", "position": 2 }));
+        let AiChange::MoveFilter { rule_id, order, from, position, .. } = &down else { panic!("{down:?}") };
+        assert_eq!((rule_id.as_str(), order.clone(), *from, *position), ("a1", vec!["a1".into(), "b2".into()], 1, 2));
+        assert_eq!(changes::risk(&down), AiRisk::Change);
+        assert!(calls(&fake).is_empty());
+        let applied = changes::apply(&fake, &fake, &down);
+        assert_eq!(ids_now(&fake), ["b2", "a1"]);
+        // Tried again: it is there already.
+        let before = calls(&fake).len();
+        assert!(!changes::apply(&fake, &fake, &down).result.unwrap().can_undo);
+        assert_eq!(calls(&fake).len(), before);
+        changes::undo(&fake, applied.undo.as_ref().unwrap()).unwrap();
+        assert_eq!(ids_now(&fake), ["a1", "b2"]);
+
+        assert_eq!(refused(&fake, K::MoveFilter, json!({ "rule_id": "a1", "position": 1 })), SAME_PLACE);
+        for bad in [0, 3] {
+            let said = refused(&fake, K::MoveFilter, json!({ "rule_id": "a1", "position": bad }));
+            assert_eq!(said, "the argument 'position' must be between 1 and 2");
+        }
+        assert_eq!(refused(&fake, K::MoveFilter, json!({ "rule_id": "a1" })), "the argument 'position' is missing");
+        assert_eq!(refused(&fake, K::MoveFilter, json!({ "rule_id": "zz", "position": 1 })), NO_RULE);
+        // A rule added since the suggestion: the order is not the one shown.
+        with_rules(&fake, &[SORT, STARS, FORWARDS]);
+        assert_eq!(message_of(&changes::apply(&fake, &fake, &down).result), CHANGED);
+        // Nor is a rule that sends or deletes moved at all.
+        assert_eq!(refused(&fake, K::MoveFilter, json!({ "rule_id": "f1", "position": 1 })), NOT_SAFE_NOW);
+    }
+
+    #[test]
+    fn a_stopping_rule_is_not_moved_past_an_unsafe_one() {
+        let fake = Fake::new();
+        let stopper = SORT.replace("\"stopProcessing\":false", "\"stopProcessing\":true");
+        let forwards_on = FORWARDS.replace("\"enabled\":false", "\"enabled\":true");
+        with_rules(&fake, &[&stopper, &forwards_on, STARS]);
+        for position in [2, 3] {
+            let said = refused(&fake, K::MoveFilter, json!({ "rule_id": "a1", "position": position }));
+            assert_eq!(said, MOVE_OPENS, "{position}");
+        }
+        // Moved earlier, a safe rule only passes the rules that now see less.
+        suggest(&fake, K::MoveFilter, json!({ "rule_id": "b2", "position": 1 }));
+        // With the unsafe rule off, the stopper may go later ...
+        with_rules(&fake, &[&stopper, FORWARDS, STARS]);
+        let down = suggest(&fake, K::MoveFilter, json!({ "rule_id": "a1", "position": 3 }));
+        // ... unless it was switched on meanwhile: checked again at the tap.
+        with_rules(&fake, &[&stopper, &forwards_on, STARS]);
+        assert_eq!(message_of(&changes::apply(&fake, &fake, &down).result), MOVE_OPENS);
+        // A stopper that does not stop (off) may pass it.
+        let off = stopper.replace("\"enabled\":true", "\"enabled\":false");
+        with_rules(&fake, &[&off, &forwards_on, STARS]);
+        suggest(&fake, K::MoveFilter, json!({ "rule_id": "a1", "position": 3 }));
+        assert!(calls(&fake).is_empty());
+    }
+
+    #[test]
+    fn a_rule_is_removed_only_by_its_own_tap_and_never_one_that_shields() {
+        let fake = Fake::new();
+        with_rules(&fake, &[SORT, STARS]);
+        let remove = suggest(&fake, K::RemoveFilter, json!({ "rule_id": "b2" }));
+        assert_eq!(remove, AiChange::RemoveFilter { rule_id: "b2".into(), rule_json: json_of(&rule(STARS)) });
+        assert_eq!(changes::risk(&remove), AiRisk::Confirm);
+        assert!(!changes::automatic(&remove, AiRisk::Change));
+        let applied = changes::apply(&fake, &fake, &remove);
+        assert_eq!(ids_now(&fake), ["a1"]);
+        // Gone already: nothing more is written.
+        let before = calls(&fake).len();
+        assert!(!changes::apply(&fake, &fake, &remove).result.unwrap().can_undo);
+        assert_eq!(calls(&fake).len(), before);
+        changes::undo(&fake, applied.undo.as_ref().unwrap()).unwrap();
+        assert_eq!(ids_now(&fake), ["a1", "b2"]);
+
+        // Changed since the suggestion: not removed.
+        fake.filters.borrow_mut().as_mut().unwrap().rules[1].name = "Renamed".into();
+        assert_eq!(message_of(&changes::apply(&fake, &fake, &remove).result), CHANGED);
+
+        let stopper = SORT.replace("\"stopProcessing\":false", "\"stopProcessing\":true");
+        let forwards_on = FORWARDS.replace("\"enabled\":false", "\"enabled\":true");
+        with_rules(&fake, &[&stopper, &forwards_on, TRASHES]);
+        assert_eq!(refused(&fake, K::RemoveFilter, json!({ "rule_id": "a1" })), OPENS_LATER);
+        for id in ["f1", "t1"] {
+            assert_eq!(refused(&fake, K::RemoveFilter, json!({ "rule_id": id })), NOT_SAFE_NOW);
+        }
+        let forged = AiChange::RemoveFilter { rule_id: "f1".into(), rule_json: forwards_on.clone() };
+        assert_eq!(message_of(&changes::apply(&fake, &fake, &forged).result), NOT_SAFE_NOW);
+        // The part another tool wrote counts as unsafe too.
+        with_rules(&fake, &[&stopper]);
+        fake.filters.borrow_mut().as_mut().unwrap().external = true;
+        assert_eq!(refused(&fake, K::RemoveFilter, json!({ "rule_id": "a1" })), OPENS_LATER);
+        fake.filters.borrow_mut().as_mut().unwrap().blocked = Some(BLOCKED_OPAQUE);
+        assert_eq!(refused(&fake, K::RemoveFilter, json!({ "rule_id": "a1" })), BLOCKED_OPAQUE);
+        assert_eq!(refused(&fake, K::MoveFilter, json!({ "rule_id": "a1", "position": 1 })), BLOCKED_OPAQUE);
     }
 
     #[test]

@@ -706,6 +706,13 @@ fn tool_name(kind: AiToolKind) -> &'static str {
         AiToolKind::MarkFolderRead => "suggest marking a folder read",
         AiToolKind::NotSpam => "suggest marking not spam",
         AiToolKind::DeleteForever => "suggest deleting for good",
+        AiToolKind::RenameFolder => "suggest renaming a folder",
+        AiToolKind::MoveFolder => "suggest moving a folder",
+        AiToolKind::DeleteFolder => "suggest deleting a folder",
+        AiToolKind::FolderNotifications => "suggest folder notifications",
+        AiToolKind::DeleteLabel => "suggest deleting a label",
+        AiToolKind::MoveFilter => "suggest moving a filter rule",
+        AiToolKind::RemoveFilter => "suggest removing a filter rule",
     }
 }
 
@@ -950,6 +957,39 @@ pub fn proposal_text(n: usize, proposal: &AiProposal) -> String {
             ),
             None,
         ),
+        AiChange::RenameFolder { mailbox_id, before, name, .. } => {
+            (format!("rename the folder {} to \"{}\"", named(before, mailbox_id), line(name)), None)
+        }
+        AiChange::MoveFolder { mailbox_id, name, from_parent_name, parent_name, .. } => {
+            let place = |p: &str| if p.is_empty() { "the top level".to_string() } else { format!("\"{}\"", line(p)) };
+            (
+                format!(
+                    "move the folder {} from {} to {}",
+                    named(name, mailbox_id),
+                    place(from_parent_name),
+                    place(parent_name)
+                ),
+                None,
+            )
+        }
+        AiChange::DeleteFolder { mailbox_id, name, .. } => {
+            (format!("DELETE the empty folder {} (Undo makes an empty one again)", named(name, mailbox_id)), None)
+        }
+        AiChange::FolderNotify { mailbox_id, name, on } => (
+            format!(
+                "switch new-mail notifications {} for the folder {}",
+                if *on { "on" } else { "off" },
+                named(name, mailbox_id)
+            ),
+            None,
+        ),
+        AiChange::DeleteLabel { label_id, name } => {
+            (format!("DELETE the label {} from the list (messages keep it on the server)", named(name, label_id)), None)
+        }
+        AiChange::MoveFilter { rule_json, from, position, .. } => {
+            (format!("move the filter rule {} from place {from} to place {position}", line(rule_json)), None)
+        }
+        AiChange::RemoveFilter { rule_json, .. } => (format!("REMOVE the filter rule {}", line(rule_json)), None),
         AiChange::DeleteEvent { event_id, recurrence_id, series, fields, role, guests, .. } => {
             let which = match (recurrence_id, series) {
                 (Some(rid), _) => format!("the occurrence {} of ", line(rid)),
@@ -1027,6 +1067,9 @@ pub fn proposal_text(n: usize, proposal: &AiProposal) -> String {
             | AiChange::MarkFolderRead { .. }
             | AiChange::NotSpam { .. }
             | AiChange::DeleteForever { .. }
+            | AiChange::DeleteFolder { .. }
+            | AiChange::DeleteLabel { .. }
+            | AiChange::RemoveFilter { .. }
     ) {
         out.push_str("\n  Careful: only done when you say yes to this one suggestion.");
     } else if matches!(proposal.change, AiChange::DeleteEvent { .. }) {

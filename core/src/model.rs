@@ -982,6 +982,20 @@ pub enum AiToolKind {
     NotSpam,
     /// Suggests deleting messages in the Trash or Junk for good; done only on the user's tap.
     DeleteForever,
+    /// Suggests renaming a folder the user made.
+    RenameFolder,
+    /// Suggests moving a folder the user made into another folder or to the top level.
+    MoveFolder,
+    /// Suggests deleting an empty folder the user made; done only on the user's tap.
+    DeleteFolder,
+    /// Suggests switching new-mail notifications for a folder on or off (on this device).
+    FolderNotifications,
+    /// Suggests taking a label off the user's list; done only on the user's tap.
+    DeleteLabel,
+    /// Suggests moving one filter rule to another place in the order.
+    MoveFilter,
+    /// Suggests removing one filter rule; done only on the user's tap.
+    RemoveFilter,
 }
 
 /// A tool the model is using now. `detail` is plain text of at most 80 characters (the query, a subject,
@@ -1245,6 +1259,66 @@ pub enum AiChange {
     /// Done only by its own tap: never automatic, never in a batch, and it cannot be undone.
     DeleteForever {
         messages: Vec<AiMessageRef>,
+    },
+    /// A folder the user made renamed from `before` to `name`; `parent_name` is the folder it is in
+    /// (empty: the top level). Never automatic; its Undo renames it back while it still has `name`.
+    RenameFolder {
+        mailbox_id: String,
+        before: String,
+        name: String,
+        parent_name: String,
+    },
+    /// A folder the user made (`name`) moved from `from_parent_id` into `parent_id` (None: the top
+    /// level; the names are empty there). Never automatic; its Undo moves it back while it is still
+    /// where the change put it.
+    MoveFolder {
+        mailbox_id: String,
+        name: String,
+        from_parent_id: Option<String>,
+        from_parent_name: String,
+        parent_id: Option<String>,
+        parent_name: String,
+    },
+    /// An empty folder the user made (no mail, no folders inside, named by no filter rule) deleted.
+    /// Done only by its own tap: never automatic, never in a batch. Its Undo makes an empty folder of
+    /// the same name in the same place again (a new folder: its notification choice is not kept).
+    DeleteFolder {
+        mailbox_id: String,
+        name: String,
+        parent_id: Option<String>,
+        /// Empty at the top level.
+        parent_name: String,
+    },
+    /// New mail in the folder notifies (`on`) or not, on this device only (as the folder's bell in
+    /// the app). Never for the Inbox (it always notifies) and never on for Drafts, Sent, Trash or
+    /// Junk. Never automatic; its Undo switches it back.
+    FolderNotify {
+        mailbox_id: String,
+        /// The folder's path from the top level.
+        name: String,
+        on: bool,
+    },
+    /// A label taken off the user's list in the app. Messages that carry it keep it on the server;
+    /// the app no longer shows it. Done only by its own tap; its Undo puts it back on the list.
+    DeleteLabel {
+        label_id: String,
+        name: String,
+    },
+    /// Rule `rule_id` (shown whole as `rule_json`) moved from place `from` to place `position`
+    /// (both counted from 1). `order` is the ids of all rules as they were when suggested: it must
+    /// still be so when applied. Never automatic; its Undo puts the filters back as they were.
+    MoveFilter {
+        rule_id: String,
+        rule_json: String,
+        order: Vec<String>,
+        from: u32,
+        position: u32,
+    },
+    /// Rule `rule_id` (shown whole as `rule_json`) removed from the filters. Done only by its own
+    /// tap; its Undo puts the filters back as they were, while they are as the removal left them.
+    RemoveFilter {
+        rule_id: String,
+        rule_json: String,
     },
 }
 

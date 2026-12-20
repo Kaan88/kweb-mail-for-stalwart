@@ -164,6 +164,8 @@ fn the_model_searches_reads_and_answers_and_what_it_read_is_framed_and_escaped()
         "delete_contact",
         "not_spam",
         "delete_forever",
+        "delete_folder",
+        "delete_label",
     ];
     let contact_tools = ["find_contacts", "add_contact", "change_contact", "delete_contact"];
     assert!(!offered.iter().any(|t| ((t.contains("send") || t.contains("delete")) && !tap_only.contains(&t.as_str()))

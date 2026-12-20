@@ -182,6 +182,31 @@ pub trait Writer {
     fn remove_new_contact(&self, _id: &str, _fields: &AiContactFields) -> Result<()> {
         Err(Error::invalid("contacts cannot be changed here"))
     }
+    /// Renames a folder from `from` to `to`, only while it is still named `from`; already `to` is done.
+    fn rename_folder(&self, _id: &str, _from: &str, _to: &str) -> Result<()> {
+        Err(Error::invalid("folders cannot be changed here"))
+    }
+    /// Moves a folder from the parent `from` into `to` (None: the top level), only while it is still
+    /// in `from`; already in `to` is done.
+    fn move_folder(&self, _id: &str, _from: Option<&str>, _to: Option<&str>) -> Result<()> {
+        Err(Error::invalid("folders cannot be changed here"))
+    }
+    /// Deletes a folder without its mail: refused while it holds mail or folders.
+    fn delete_folder(&self, _id: &str) -> Result<()> {
+        Err(Error::invalid("folders cannot be changed here"))
+    }
+    /// Switches new-mail notifications of a folder on or off, as the folder's bell in the app does.
+    fn set_folder_notify(&self, _id: &str, _on: bool) -> Result<()> {
+        Err(Error::invalid("folders cannot be changed here"))
+    }
+    /// Takes a label off the user's list, as the app's own delete does (mail keeps the keyword).
+    fn delete_label(&self, _id: &str) -> Result<()> {
+        Err(Error::invalid("labels cannot be changed here"))
+    }
+    /// Puts a label back on the list, only while no label has its id or its name.
+    fn restore_label(&self, _label: &crate::model::Label) -> Result<()> {
+        Err(Error::invalid("labels cannot be changed here"))
+    }
 }
 
 /// The scripts as the server has them: the one it runs and the filters' own.
@@ -308,6 +333,33 @@ pub enum Undo {
     RecreateContact {
         raw: String,
     },
+    /// A folder renamed back from `from` to `to`, only while it is still named `from`.
+    FolderName {
+        id: String,
+        from: String,
+        to: String,
+    },
+    /// A folder moved back from the parent `from` to `to` (None: the top level), only while it is
+    /// still in `from`.
+    FolderParent {
+        id: String,
+        from: Option<String>,
+        to: Option<String>,
+    },
+    /// A deleted empty folder made again, empty, with its name in its place (a new id).
+    RecreateFolder {
+        name: String,
+        parent_id: Option<String>,
+    },
+    /// A folder's notifications switched back to `on`.
+    FolderNotify {
+        id: String,
+        on: bool,
+    },
+    /// A label put back on the list.
+    RestoreLabel {
+        label: crate::model::Label,
+    },
 }
 
 /// More messages than this in one change and its card warns ([`AiRisk::Confirm`]).
@@ -372,7 +424,14 @@ pub fn propose(reader: &dyn Reader, env: &Env<'_>, kind: AiToolKind, args: &serd
         | AiToolKind::SetAway
         | AiToolKind::EndAway
         | AiToolKind::CreateLabel
-        | AiToolKind::CreateFolder => return abilities::propose(&look, env, kind, args),
+        | AiToolKind::CreateFolder
+        | AiToolKind::RenameFolder
+        | AiToolKind::MoveFolder
+        | AiToolKind::DeleteFolder
+        | AiToolKind::FolderNotifications
+        | AiToolKind::DeleteLabel
+        | AiToolKind::MoveFilter
+        | AiToolKind::RemoveFilter => return abilities::propose(&look, env, kind, args),
         AiToolKind::MarkTask | AiToolKind::ChangeTaskDue | AiToolKind::DeleteTask => {
             return tasks::propose(&look, env, kind, args)
         }
@@ -904,6 +963,11 @@ pub fn undo(writer: &dyn Writer, undo: &Undo) -> Result<()> {
         Undo::NewContact { id, fields } => writer.remove_new_contact(id, fields),
         Undo::ContactRestore { id, props, after } => writer.restore_contact(id, props, after),
         Undo::RecreateContact { raw } => writer.recreate_contact(raw).map(|_| ()),
+        Undo::FolderName { id, from, to } => writer.rename_folder(id, from, to),
+        Undo::FolderParent { id, from, to } => writer.move_folder(id, from.as_deref(), to.as_deref()),
+        Undo::RecreateFolder { name, parent_id } => writer.create_folder(name, parent_id.as_deref()).map(|_| ()),
+        Undo::FolderNotify { id, on } => writer.set_folder_notify(id, *on),
+        Undo::RestoreLabel { label } => writer.restore_label(label),
         Undo::Unblock { before, after, previous_active, filters_id, away_was_on } => {
             mail_acts::unblock_rules(writer, before, after)?;
             match filters_id {
@@ -946,6 +1010,10 @@ pub fn may_retry(undo: &Undo) -> bool {
             | Undo::NewContact { .. }
             | Undo::ContactRestore { .. }
             | Undo::RecreateContact { .. }
+            | Undo::FolderName { .. }
+            | Undo::FolderParent { .. }
+            | Undo::FolderNotify { .. }
+            | Undo::RestoreLabel { .. }
     )
 }
 

@@ -44,6 +44,9 @@ use crate::{
 /// The longest one tool, an apply or an undo waits for the mail server.
 const TOOL_BUDGET: Duration = Duration::from_secs(30);
 
+const FOLDER_GONE: &str = "that folder is no longer there";
+const FOLDER_CHANGED: &str = "the folder changed since; change it in the folder settings";
+
 /// What the id of a card of a sparkle run starts with (`sparkle~<run id>:<number>`). A chat is never
 /// given an id that starts with it, so the two lists of cards never hold the same id.
 pub(super) const RUN_CARD: &str = "sparkle~";
@@ -678,6 +681,67 @@ impl Writer for CoreWriter<'_> {
         self.check()?;
         // Without its mail: a folder that holds mail or folders now is refused by the server's check.
         self.core.delete_mailbox(id.to_string(), false)
+    }
+
+    fn rename_folder(&self, id: &str, from: &str, to: &str) -> Result<()> {
+        let account_id = self.check()?;
+        let folder = self.core.store.get_mailbox(account_id, id)?.ok_or_else(|| Error::invalid(FOLDER_GONE))?;
+        if folder.name == to {
+            return Ok(());
+        }
+        if folder.name != from {
+            return Err(Error::invalid(FOLDER_CHANGED));
+        }
+        // The app's own path: a folder with a role is refused there too.
+        self.core.rename_mailbox(id.to_string(), to.to_string())
+    }
+
+    fn move_folder(&self, id: &str, from: Option<&str>, to: Option<&str>) -> Result<()> {
+        let account_id = self.check()?;
+        let folder = self.core.store.get_mailbox(account_id, id)?.ok_or_else(|| Error::invalid(FOLDER_GONE))?;
+        if folder.parent_id.as_deref() == to {
+            return Ok(());
+        }
+        if folder.parent_id.as_deref() != from {
+            return Err(Error::invalid(FOLDER_CHANGED));
+        }
+        self.core.move_mailbox(id.to_string(), to.map(str::to_string))
+    }
+
+    fn delete_folder(&self, id: &str) -> Result<()> {
+        self.check()?;
+        // Never with its mail: the core asks the server and refuses a folder that holds mail or
+        // folders now, and one with a role.
+        self.core.delete_mailbox(id.to_string(), false)
+    }
+
+    fn set_folder_notify(&self, id: &str, on: bool) -> Result<()> {
+        self.check()?;
+        // The folder bell's own path, so the notification rules hold as for the user's switch.
+        self.core.set_mailbox_notify(id.to_string(), on)
+    }
+
+    fn delete_label(&self, id: &str) -> Result<()> {
+        self.check()?;
+        self.core.delete_label(id.to_string())
+    }
+
+    fn restore_label(&self, label: &Label) -> Result<()> {
+        let account_id = self.check()?;
+        let lower = label.name.to_lowercase();
+        if self.core.label_list(account_id)?.iter().any(|l| l.id == label.id || l.name.to_lowercase() == lower) {
+            return Err(Error::invalid("there is a label with that name again, so it is left as it is"));
+        }
+        let mut kept = self.core.kept_labels(account_id)?;
+        if !kept.iter().any(|l| l.id == label.id) {
+            kept.push(label.clone());
+            self.core.write_json(account_id, crate::labels::LABELS_KEY, &kept)?;
+        }
+        let mut hidden = self.core.hidden_labels(account_id)?;
+        if hidden.remove(&label.id) {
+            self.core.write_json(account_id, crate::labels::HIDDEN_KEY, &hidden)?;
+        }
+        Ok(())
     }
 
     fn save_chat_draft(&self, spec: &crate::assistant::drafts::DraftSpec) -> Result<crate::model::Draft> {
