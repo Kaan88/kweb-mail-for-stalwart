@@ -1147,6 +1147,14 @@ The "process death" item of the two outside audits. Decided without asking:
 - A kept event or contact form is at most 50,000 characters (was 200,000).
 - Not tested (no Robolectric, and `SendingViewModel` needs a core): the `ScreenStores` round trip, `AppViewModel.restored` (its account check is `RouteCodec.decodeStack`, which is tested), and the sending bar's Undo. They need a device or a refactor.
 
+### Upstream release issues (2026-12-20, branch `claude/project-thread-qg4fft`)
+
+- `.github/workflows/upstream-releases.yml` runs daily at 05:23 UTC and by hand (with a dry-run switch). `.github/scripts/upstream_releases.py` (standard library only, tests beside it, run first in the job) reads the projects from `.github/upstream-releases.json`: Stalwart (`stalwartlabs/stalwart`), Bulwark (`bulwarkmail/webmail`) and Bulwark Mobile (`bulwarkmail/native`). For each published release above `checked_up_to` it opens one issue, "Upstream release: <name> <version>", labelled `upstream-release` (made when missing), with the release's name, tag, date, page, a checklist of what the app uses, and the notes as plain text in a code fence, cut at 6,000 characters. Drafts, pre-releases and tags that are not version numbers (Bulwark Mobile's `Beta`) are skipped; at most 5 issues per project per run, oldest first.
+- No duplicates: every issue of the repository, open or closed, is read first; a release counts as done when an issue carries its marker comment (`<!-- upstream-release: owner/repo@tag -->`) or has its title. Closing the issue after the check is enough; it is never opened again.
+- Release text is data: it reaches the issue only inside the fence (no mention pings anyone, no reference links) or as a code span, the page address is kept only when it is the project's own release page, and nothing from a release reaches the shell. Token: the job's `GITHUB_TOKEN` with `contents: read` and `issues: write`; one run at a time.
+- Seeded (decided without asking): Stalwart 1.3.1 (checked 2026-12-20), Bulwark 1.24.0 (1.23.0 and 1.24.0 were being checked the same day), Bulwark Mobile 0.1.97 (checked 2026-12-09), so the first run opens one issue, Bulwark Mobile 0.1.98, if it is a published release. Raise `checked_up_to` only to skip releases without an issue.
+- Checked: the unit tests; a dry run against this repository's own releases over the real API (0.3.6 and 0.3.7 above a 0.3.5 baseline, the `-fdroid` pre-releases skipped); a dry run on the three projects' real tags as files, because this session's proxy refuses their API. Not checked: a run in Actions (a scheduled or manual run needs the file on `main`) and a real issue being opened.
+
 ## Owner's open list
 
 Moved here from CLAUDE.md on 2026-12-20. Take an item out when it is done (and say in its section above how).
