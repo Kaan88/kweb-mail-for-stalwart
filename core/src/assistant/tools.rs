@@ -17,7 +17,7 @@ use chrono_tz::Tz;
 use serde_json::{json, Value};
 
 use super::{
-    abilities, changes, prompts,
+    abilities, changes, mail_acts, prompts,
     request::{self, Limits},
     wire::{ToolCall, ToolSpec},
 };
@@ -26,7 +26,8 @@ use crate::{
     jmap::local_unix as unix,
     model::{
         Address, AddressBook, Agenda, AiActionMode, AiChange, AiLink, AiRisk, AiStep, AiToolKind, AwayMessage,
-        Calendar, Contact, EventDetail, Label, Mailbox, MessageBody, MessageHeader, Occurrence, SearchResult,
+        Calendar, Contact, EventDetail, IdentityDetail, Label, Mailbox, MaskedAddresses, MessageBody, MessageHeader,
+        Occurrence, ScheduledSend, SearchFilter, SearchResult,
     },
     Error, Result,
 };
@@ -36,7 +37,9 @@ pub trait Reader {
     fn folders(&self) -> Result<Vec<Mailbox>>;
     /// The newest messages of a folder, from the cache.
     fn list(&self, mailbox_id: &str, limit: u32) -> Result<Vec<MessageHeader>>;
-    fn search(&self, query: &str, mailbox_id: Option<&str>, limit: u32) -> Result<SearchResult>;
+    /// Searches for `query` (it may be blank when `narrow` narrows), newest first, as the app's
+    /// own search does.
+    fn search(&self, query: &str, narrow: &SearchFilter, limit: u32) -> Result<SearchResult>;
     /// Cache only.
     fn header(&self, id: &str) -> Result<Option<MessageHeader>>;
     fn body(&self, id: &str) -> Result<MessageBody>;
@@ -94,6 +97,23 @@ pub trait Reader {
     fn chat_added(&self) -> Vec<String> {
         Vec::new()
     }
+    /// The messages the server holds back until their time, soonest first (not the ones that wait
+    /// out the undo window of a send).
+    fn scheduled_sends(&self) -> Result<Vec<ScheduledSend>> {
+        Err(Error::invalid("the scheduled messages cannot be read here"))
+    }
+    /// The senders whose remote pictures load without a tap, lower case.
+    fn trusted_senders(&self) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+    /// The addresses the user sends as, as the server has them now (this account only).
+    fn identities(&self) -> Result<Vec<IdentityDetail>> {
+        Err(Error::invalid("the sending addresses cannot be read here"))
+    }
+    /// The masked addresses of this account and the server's limit. Not offered is Invalid.
+    fn masked_addresses(&self) -> Result<MaskedAddresses> {
+        Err(Error::invalid("masked addresses are not offered here"))
+    }
 }
 
 /// What a run knows beside the mail: the phone's IANA zone, the time (Unix seconds), whether
@@ -148,7 +168,7 @@ const SUGGESTED: &str = "Suggested to the user as a card; nothing was changed. I
 const LEFT_OUT: &str = "[Part of this message was left out to fit.]";
 
 /// The closed list: every tool there is, by the name the model uses.
-const TOOLS: [(&str, AiToolKind); 42] = [
+const TOOLS: [(&str, AiToolKind); 63] = [
     ("search_mail", AiToolKind::SearchMail),
     ("list_messages", AiToolKind::ListMessages),
     ("read_message", AiToolKind::ReadMessage),
@@ -191,6 +211,27 @@ const TOOLS: [(&str, AiToolKind); 42] = [
     ("add_contact", AiToolKind::AddContact),
     ("change_contact", AiToolKind::ChangeContact),
     ("delete_contact", AiToolKind::DeleteContact),
+    ("mark_folder_read", AiToolKind::MarkFolderRead),
+    ("not_spam", AiToolKind::NotSpam),
+    ("delete_forever", AiToolKind::DeleteForever),
+    ("rename_folder", AiToolKind::RenameFolder),
+    ("move_folder", AiToolKind::MoveFolder),
+    ("delete_folder", AiToolKind::DeleteFolder),
+    ("folder_notifications", AiToolKind::FolderNotifications),
+    ("delete_label", AiToolKind::DeleteLabel),
+    ("move_filter_rule", AiToolKind::MoveFilter),
+    ("remove_filter_rule", AiToolKind::RemoveFilter),
+    ("list_scheduled", AiToolKind::ListScheduled),
+    ("cancel_scheduled", AiToolKind::CancelScheduled),
+    ("list_trusted_senders", AiToolKind::ListTrustedSenders),
+    ("trust_sender", AiToolKind::TrustSender),
+    ("untrust_sender", AiToolKind::UntrustSender),
+    ("list_sending_addresses", AiToolKind::ListSendingAddresses),
+    ("change_sending_address", AiToolKind::ChangeSendingAddress),
+    ("list_masked_addresses", AiToolKind::ListMaskedAddresses),
+    ("create_masked_address", AiToolKind::CreateMaskedAddress),
+    ("change_masked_address", AiToolKind::ChangeMaskedAddress),
+    ("delete_masked_address", AiToolKind::DeleteMaskedAddress),
 ];
 
 /// The tools offered: read and ui always, change tools only with AskFirst.
@@ -230,7 +271,11 @@ pub fn risk_of(kind: AiToolKind) -> AiRisk {
         | AiToolKind::ReadEvent
         | AiToolKind::ListFilters
         | AiToolKind::FindContacts
-        | AiToolKind::ReadAway => AiRisk::Read,
+        | AiToolKind::ReadAway
+        | AiToolKind::ListScheduled
+        | AiToolKind::ListTrustedSenders
+        | AiToolKind::ListSendingAddresses
+        | AiToolKind::ListMaskedAddresses => AiRisk::Read,
         AiToolKind::OpenMessage | AiToolKind::DraftReply => AiRisk::Ui,
         AiToolKind::Archive
         | AiToolKind::Move
@@ -258,17 +303,38 @@ pub fn risk_of(kind: AiToolKind) -> AiRisk {
         | AiToolKind::SaveDraft
         | AiToolKind::AddContact
         | AiToolKind::ChangeContact
-        | AiToolKind::DeleteContact => AiRisk::Change,
+        | AiToolKind::DeleteContact
+        | AiToolKind::MarkFolderRead
+        | AiToolKind::NotSpam
+        | AiToolKind::DeleteForever
+        | AiToolKind::RenameFolder
+        | AiToolKind::MoveFolder
+        | AiToolKind::DeleteFolder
+        | AiToolKind::FolderNotifications
+        | AiToolKind::DeleteLabel
+        | AiToolKind::MoveFilter
+        | AiToolKind::RemoveFilter
+        | AiToolKind::CancelScheduled
+        | AiToolKind::TrustSender
+        | AiToolKind::UntrustSender
+        | AiToolKind::ChangeSendingAddress
+        | AiToolKind::CreateMaskedAddress
+        | AiToolKind::ChangeMaskedAddress
+        | AiToolKind::DeleteMaskedAddress => AiRisk::Change,
     }
 }
 
 fn description(kind: AiToolKind) -> &'static str {
     match kind {
         AiToolKind::SearchMail => {
-            "Searches the user's mail for words (sender, subject, text). Gives the newest matches, one line each \
-             with the message id and the thread id."
+            "Searches the user's mail for words (sender, subject, text), narrowed if asked by a folder, the \
+             sender, unread mail, mail with files and local dates. Words may be left out when something else \
+             narrows (such as all unread mail from Ann). Gives the newest matches, one line each with the \
+             message id and the thread id."
         }
-        AiToolKind::ListMessages => "Lists the newest messages of one folder, one line each.",
+        AiToolKind::ListMessages => {
+            "Lists the newest messages of one folder, one line each; with unread_only true only the unread ones."
+        }
         AiToolKind::ReadMessage => {
             "Gives one message: sender, recipients, date, subject and text. A long text comes in parts: the \
              result then says which offset to ask for next. When older messages of the same conversation are \
@@ -321,12 +387,15 @@ fn description(kind: AiToolKind) -> &'static str {
              The user sees a card and decides; nothing is changed until the user approves it."
         }
         AiToolKind::AddTask => {
-            "Suggests a new task (a to-do) with a title and, if there is one, a due date or time. It does not \
-             repeat. The user sees a card and decides; nothing is added until the user approves it."
+            "Suggests a new task (a to-do) with a title and, if there is one, a due date or time. With a due \
+             date it may repeat and have up to 3 reminders. The user sees a card and decides; nothing is added \
+             until the user approves it."
         }
         AiToolKind::AddEvent => {
-            "Suggests a new calendar entry or task. Nobody is invited and it does not repeat. The user sees a \
-             card and decides; nothing is added until the user approves it."
+            "Suggests a new calendar entry or task. Nobody is invited. It may repeat (daily, weekly on chosen \
+             days, monthly or yearly; every n; until a date or a number of times) and have up to 3 reminders. \
+             The user sees a card and decides; nothing is added until the user approves it, and one that \
+             repeats always waits for the user's tap."
         }
         AiToolKind::ListFilters => {
             "Lists the user's mail filter rules (applied to new mail on the server) with their ids, names, \
@@ -437,6 +506,104 @@ fn description(kind: AiToolKind) -> &'static str {
             "Suggests deleting one task (by its id from list_tasks). The user sees a card that says the task \
              is deleted, and it is done only if the user taps it. Repeating tasks cannot be deleted."
         }
+        AiToolKind::MarkFolderRead => {
+            "Suggests marking every unread message of one folder (by its id from list_folders) read, as the \
+             folder's own Mark all read does. The user sees a card with the folder and how many are unread; it \
+             is done only if the user taps it."
+        }
+        AiToolKind::NotSpam => {
+            "Suggests marking messages in Junk as not spam: they go back to the Inbox and the server learns \
+             from it. Only mail in Junk. Done only when the user taps the card."
+        }
+        AiToolKind::DeleteForever => {
+            "Suggests deleting messages for good, at most 20 at a time, and only messages that are already in \
+             the Trash or Junk (suggest move_to_trash first for any other). It cannot be undone. Done only when \
+             the user taps the card that says so."
+        }
+        AiToolKind::RenameFolder => {
+            "Suggests renaming one folder the user made (by its id from list_folders). Folders with a role \
+             (Inbox, Sent, Drafts, Trash, Junk, Archive) cannot be renamed. The user sees a card and decides."
+        }
+        AiToolKind::MoveFolder => {
+            "Suggests moving one folder the user made (by its id from list_folders) into another folder, or to \
+             the top level when parent_id is left out. Folders with a role cannot be moved, and nothing goes \
+             into Trash, Junk or Drafts. The user sees a card and decides."
+        }
+        AiToolKind::DeleteFolder => {
+            "Suggests deleting one empty folder the user made (by its id from list_folders): no mail and no \
+             folders inside, and no filter rule puts mail into it. Folders with a role cannot be deleted. The \
+             user sees a card that says the folder is deleted, and it is done only if the user taps it."
+        }
+        AiToolKind::FolderNotifications => {
+            "Suggests switching new-mail notifications on this phone on or off for one folder (by its id from \
+             list_folders, which says which folders notify). The Inbox always notifies; Drafts, Sent, Trash and \
+             Junk never do. The user sees a card and decides."
+        }
+        AiToolKind::DeleteLabel => {
+            "Suggests taking one label (by its id from list_labels) off the user's list in the app. Messages \
+             that carry it keep it on the server. Not for a label a filter rule puts on mail. The user sees a \
+             card that says so, and it is done only if the user taps it."
+        }
+        AiToolKind::MoveFilter => {
+            "Suggests moving one filter rule (by its id from list_filters) to another place in the order \
+             (position 1 is applied first). Rules that forward, reject, discard or delete cannot be moved, nor \
+             a rule that stops later ones past such a rule. The user sees a card and decides."
+        }
+        AiToolKind::RemoveFilter => {
+            "Suggests removing one filter rule (by its id from list_filters). Rules that forward, reject, \
+             discard or delete cannot be removed by the assistant, nor a rule that keeps mail from such a rule. \
+             The user sees a card that says the rule is removed, and it is done only if the user taps it."
+        }
+        AiToolKind::ListScheduled => {
+            "Lists the messages the user scheduled to be sent later, with their ids, the local date and time \
+             each is sent, the recipients and the subject. Read only."
+        }
+        AiToolKind::CancelScheduled => {
+            "Suggests taking one scheduled message (by its id from list_scheduled) back: it is not sent and is \
+             a draft in Drafts again. Done only when the user taps the card. Nothing can be scheduled or sent \
+             again from here; the user does that from Drafts."
+        }
+        AiToolKind::ListTrustedSenders => {
+            "Lists the senders the user trusts with pictures: remote pictures in their mail load without a tap. \
+             Read only."
+        }
+        AiToolKind::TrustSender => {
+            "Suggests trusting the sender of one message with pictures: remote pictures in their mail load \
+             without a tap from now on (which tells the sender when it is opened). Not for mail in Junk or the \
+             Trash, or encrypted mail. Done only when the user taps the card."
+        }
+        AiToolKind::UntrustSender => {
+            "Suggests no longer trusting a sender (an address from list_trusted_senders) with pictures: they \
+             wait for a tap again. The user sees a card and decides."
+        }
+        AiToolKind::ListSendingAddresses => {
+            "Lists the addresses the user sends mail as, with their ids, display names, reply-to addresses \
+             and signatures (a long signature is only counted). Read only."
+        }
+        AiToolKind::ChangeSendingAddress => {
+            "Suggests changing one sending address (by its id from list_sending_addresses): its display name, \
+             its reply-to or its signature; what is left out stays. Its address cannot change, and none is \
+             added or deleted. A reply-to can only be one of the user's own addresses; a signature cannot \
+             hold links. Nothing is sent. The user sees the old and new values on a card and decides."
+        }
+        AiToolKind::ListMaskedAddresses => {
+            "Lists the user's masked addresses (addresses the server made up that deliver to the user and \
+             only receive), with their ids, notes, sites and whether each is on. Read only."
+        }
+        AiToolKind::CreateMaskedAddress => {
+            "Suggests a new masked address; the server makes up the address. Give a note of what it is for \
+             and, if it is for one site, the site. The user sees a card and decides; it cannot be undone \
+             afterwards (only deleted)."
+        }
+        AiToolKind::ChangeMaskedAddress => {
+            "Suggests changing one masked address (by its id from list_masked_addresses): its note, or \
+             switching it off (mail to it is turned away) or on. The user sees a card and decides."
+        }
+        AiToolKind::DeleteMaskedAddress => {
+            "Suggests deleting one masked address (by its id from list_masked_addresses) for good: mail to it \
+             is turned away and the address cannot be made again. The user sees a card that says so, and it \
+             is done only if the user taps it. Switching it off with change_masked_address can be undone."
+        }
     }
 }
 
@@ -454,15 +621,21 @@ fn schema(kind: AiToolKind) -> Value {
     let (properties, required): (Value, &[&str]) = match kind {
         AiToolKind::SearchMail => (
             json!({
-                "query": text("The words to look for."),
+                "query": text("The words to look for. May be left out when another argument narrows the search."),
                 "folder_id": text("Search only this folder (an id from list_folders). Leave out to search all mail."),
+                "from": text("Only mail whose sender's name or address has these whole words, such as ann or example.org."),
+                "unread_only": flag("true: only mail not read yet."),
+                "has_attachment": flag("true: only mail with a file attached."),
+                "after": text("Only mail that arrived on or after this local date, such as 2026-11-12."),
+                "before": text("Only mail that arrived before this local date (that day itself not included)."),
                 "limit": { "type": "integer", "minimum": 1, "maximum": 100, "description": "How many, 20 if left out; at most 100." },
             }),
-            &["query"],
+            &[],
         ),
         AiToolKind::ListMessages => (
             json!({
                 "folder_id": text("The id of a folder, from list_folders."),
+                "unread_only": flag("true: only the unread messages of the folder."),
                 "limit": { "type": "integer", "minimum": 1, "maximum": 30, "description": "How many, 20 if left out." },
             }),
             &["folder_id"],
@@ -483,7 +656,46 @@ fn schema(kind: AiToolKind) -> Value {
         | AiToolKind::ListLabels
         | AiToolKind::ListFilters
         | AiToolKind::ReadAway
-        | AiToolKind::EndAway => (json!({}), &[]),
+        | AiToolKind::EndAway
+        | AiToolKind::ListScheduled
+        | AiToolKind::ListTrustedSenders
+        | AiToolKind::ListSendingAddresses
+        | AiToolKind::ListMaskedAddresses => (json!({}), &[]),
+        AiToolKind::CancelScheduled => (
+            json!({ "scheduled_id": text("The id of the scheduled message, from list_scheduled.") }),
+            &["scheduled_id"],
+        ),
+        AiToolKind::TrustSender => (json!({ "message_id": message }), &["message_id"]),
+        AiToolKind::UntrustSender => {
+            (json!({ "sender": text("The sender's mail address, from list_trusted_senders.") }), &["sender"])
+        }
+        AiToolKind::ChangeSendingAddress => (
+            json!({
+                "sender_id": text("The id of the sending address, from list_sending_addresses."),
+                "name": text("The new display name. Left out: unchanged."),
+                "reply_to": text("The new reply-to: one or more of the user's own addresses, separated by commas; empty for none. Left out: unchanged."),
+                "signature": text("The new signature, plain text without links; empty for none. Left out: unchanged."),
+            }),
+            &["sender_id"],
+        ),
+        AiToolKind::CreateMaskedAddress => (
+            json!({
+                "description": text("A note of what the address is for."),
+                "for_domain": text("The site it is for, such as example.com. Leave out if none."),
+            }),
+            &[],
+        ),
+        AiToolKind::ChangeMaskedAddress => (
+            json!({
+                "masked_id": text("The id of the masked address, from list_masked_addresses."),
+                "description": text("The new note; empty for none. Left out: unchanged."),
+                "enabled": flag("true: switch it on. false: switch it off (mail to it is turned away). Left out: unchanged."),
+            }),
+            &["masked_id"],
+        ),
+        AiToolKind::DeleteMaskedAddress => {
+            (json!({ "masked_id": text("The id of the masked address, from list_masked_addresses.") }), &["masked_id"])
+        }
         AiToolKind::AddFilter | AiToolKind::ChangeFilter => return filter_schema(kind),
         AiToolKind::ToggleFilter => (
             json!({
@@ -570,7 +782,19 @@ fn schema(kind: AiToolKind) -> Value {
             }),
             &["event_id", "answer"],
         ),
-        AiToolKind::ReportSpam | AiToolKind::MoveToTrash => (json!({ "message_ids": ids }), &["message_ids"]),
+        AiToolKind::ReportSpam | AiToolKind::MoveToTrash | AiToolKind::NotSpam => {
+            (json!({ "message_ids": ids }), &["message_ids"])
+        }
+        AiToolKind::DeleteForever => {
+            let mut few = ids.clone();
+            few["maxItems"] = json!(mail_acts::DESTROY_MOST);
+            few["description"] =
+                json!("Ids of messages in the Trash or Junk, as a search, a list or a conversation gave them.");
+            (json!({ "message_ids": few }), &["message_ids"])
+        }
+        AiToolKind::MarkFolderRead => {
+            (json!({ "folder_id": text("The id of the folder, from list_folders.") }), &["folder_id"])
+        }
         AiToolKind::BlockSender | AiToolKind::Unsubscribe => (json!({ "message_id": message }), &["message_id"]),
         AiToolKind::ChangeEvent => (
             json!({
@@ -593,6 +817,43 @@ fn schema(kind: AiToolKind) -> Value {
             }),
             &["event_id"],
         ),
+        AiToolKind::RenameFolder => (
+            json!({
+                "folder_id": text("The id of the folder, from list_folders."),
+                "name": text("The new name."),
+            }),
+            &["folder_id", "name"],
+        ),
+        AiToolKind::MoveFolder => (
+            json!({
+                "folder_id": text("The id of the folder to move, from list_folders."),
+                "parent_id": text("The id of the folder to put it in, from list_folders. The top level if left out."),
+            }),
+            &["folder_id"],
+        ),
+        AiToolKind::DeleteFolder => {
+            (json!({ "folder_id": text("The id of the folder, from list_folders.") }), &["folder_id"])
+        }
+        AiToolKind::FolderNotifications => (
+            json!({
+                "folder_id": text("The id of the folder, from list_folders."),
+                "on": flag("true: new mail in it notifies. false: it does not."),
+            }),
+            &["folder_id", "on"],
+        ),
+        AiToolKind::DeleteLabel => {
+            (json!({ "label_id": text("The id of the label, from list_labels.") }), &["label_id"])
+        }
+        AiToolKind::MoveFilter => (
+            json!({
+                "rule_id": text("The id of the rule, from list_filters."),
+                "position": { "type": "integer", "minimum": 1, "description": "Its new place in the order, counted from 1 (the first rule applied)." },
+            }),
+            &["rule_id", "position"],
+        ),
+        AiToolKind::RemoveFilter => {
+            (json!({ "rule_id": text("The id of the rule, from list_filters.") }), &["rule_id"])
+        }
         AiToolKind::CreateFolder => (
             json!({
                 "name": text("The name of the new folder."),
@@ -633,6 +894,8 @@ fn schema(kind: AiToolKind) -> Value {
                 "due": text("When it is due: a local date such as 2026-11-12 or a date and time such as 2026-11-12T10:00:00. Leave out for a task without a date."),
                 "description": text("Notes."),
                 "calendar_id": text("The id of a calendar, from list_events. The user's default if left out."),
+                "repeat": repeat_schema(),
+                "reminders": reminders_schema(),
             }),
             &["title"],
         ),
@@ -678,6 +941,8 @@ fn schema(kind: AiToolKind) -> Value {
                 "description": text("Notes."),
                 "calendar_id": text("The id of a calendar, from list_events. The user's default if left out."),
                 "is_task": flag("A task (a to-do with a due time) and not an event."),
+                "repeat": repeat_schema(),
+                "reminders": reminders_schema(),
             }),
             &["title", "start"],
         ),
@@ -689,6 +954,36 @@ fn schema(kind: AiToolKind) -> Value {
         schema["required"] = json!(required);
     }
     schema
+}
+
+/// How a new entry repeats (add_event, add_task).
+fn repeat_schema() -> Value {
+    json!({
+        "type": "object",
+        "description": "How it repeats. Leave out for one that does not repeat.",
+        "properties": {
+            "frequency": { "type": "string", "enum": ["daily", "weekly", "monthly", "yearly"] },
+            "interval": { "type": "integer", "minimum": 1, "maximum": 99, "description": "Every n days, weeks, months or years; 1 if left out." },
+            "weekdays": {
+                "type": "array",
+                "items": { "type": "string", "enum": ["mo", "tu", "we", "th", "fr", "sa", "su"] },
+                "description": "Only for weekly: the days of the week. The day of the start if left out.",
+            },
+            "until": { "type": "string", "description": "The last day it happens, a local date such as 2026-12-31. Not with count." },
+            "count": { "type": "integer", "minimum": 1, "maximum": 999, "description": "How many times it happens. Not with until." },
+        },
+        "required": ["frequency"],
+    })
+}
+
+/// The reminders of a new entry (add_event, add_task).
+fn reminders_schema() -> Value {
+    json!({
+        "type": "array",
+        "items": { "type": "integer", "minimum": 0, "maximum": 40320 },
+        "maxItems": changes::REMINDERS,
+        "description": "Reminders, each as minutes before the start (a task: before it is due); 0 is at the start. None if left out.",
+    })
 }
 
 /// The arguments of add_filter and change_filter.
@@ -765,7 +1060,10 @@ pub fn describe(call: &ToolCall) -> Option<AiStep> {
 fn detail_of(kind: AiToolKind, args: &Value) -> String {
     let text = |key: &str| args.get(key).and_then(Value::as_str).unwrap_or("").to_string();
     let raw = match kind {
-        AiToolKind::SearchMail => text("query"),
+        AiToolKind::SearchMail => match text("query") {
+            query if query.trim().is_empty() => text("from"),
+            query => query,
+        },
         AiToolKind::ListMessages => text("folder_id"),
         AiToolKind::ReadMessage | AiToolKind::OpenMessage | AiToolKind::DraftReply => text("message_id"),
         AiToolKind::ReadThread => text("thread_id"),
@@ -773,11 +1071,27 @@ fn detail_of(kind: AiToolKind, args: &Value) -> String {
         | AiToolKind::ListLabels
         | AiToolKind::ListFilters
         | AiToolKind::ReadAway
-        | AiToolKind::EndAway => String::new(),
+        | AiToolKind::EndAway
+        | AiToolKind::ListScheduled
+        | AiToolKind::ListTrustedSenders
+        | AiToolKind::ListSendingAddresses
+        | AiToolKind::ListMaskedAddresses => String::new(),
+        AiToolKind::CancelScheduled => text("scheduled_id"),
+        AiToolKind::TrustSender => text("message_id"),
+        AiToolKind::UntrustSender => text("sender"),
+        AiToolKind::ChangeSendingAddress => text("sender_id"),
+        AiToolKind::CreateMaskedAddress => match text("description") {
+            note if note.is_empty() => text("for_domain"),
+            note => note,
+        },
+        AiToolKind::ChangeMaskedAddress | AiToolKind::DeleteMaskedAddress => text("masked_id"),
         AiToolKind::AddFilter | AiToolKind::ChangeFilter | AiToolKind::CreateLabel | AiToolKind::CreateFolder => {
             text("name")
         }
-        AiToolKind::ToggleFilter => text("rule_id"),
+        AiToolKind::ToggleFilter | AiToolKind::MoveFilter | AiToolKind::RemoveFilter => text("rule_id"),
+        AiToolKind::RenameFolder => text("name"),
+        AiToolKind::MoveFolder | AiToolKind::DeleteFolder | AiToolKind::FolderNotifications => text("folder_id"),
+        AiToolKind::DeleteLabel => text("label_id"),
         AiToolKind::FindContacts => text("query"),
         AiToolKind::SaveDraft => match text("subject") {
             subject if subject.is_empty() => text("kind"),
@@ -791,7 +1105,8 @@ fn detail_of(kind: AiToolKind, args: &Value) -> String {
         AiToolKind::MarkTask | AiToolKind::ChangeTaskDue | AiToolKind::DeleteTask => text("task_id"),
         AiToolKind::ChangeEvent | AiToolKind::DeleteEvent | AiToolKind::AnswerInvitation => text("event_id"),
         AiToolKind::BlockSender | AiToolKind::Unsubscribe => text("message_id"),
-        AiToolKind::ReportSpam | AiToolKind::MoveToTrash => {
+        AiToolKind::MarkFolderRead => text("folder_id"),
+        AiToolKind::ReportSpam | AiToolKind::MoveToTrash | AiToolKind::NotSpam | AiToolKind::DeleteForever => {
             match args.get("message_ids").and_then(Value::as_array).map_or(0, Vec::len) {
                 1 => "1 message".to_string(),
                 n => format!("{n} messages"),
@@ -850,6 +1165,10 @@ fn act(look: &Look<'_>, env: &Env<'_>, kind: AiToolKind, args: &Value) -> Result
         AiToolKind::ListFilters => list_filters(look)?,
         AiToolKind::ReadAway => read_away(look, zone)?,
         AiToolKind::FindContacts => super::people::find(look, args)?,
+        AiToolKind::ListScheduled => super::scheduled::list(look, zone)?,
+        AiToolKind::ListTrustedSenders => super::pictures::list(look)?,
+        AiToolKind::ListSendingAddresses => super::senders::list_senders(look)?,
+        AiToolKind::ListMaskedAddresses => super::senders::list_masked(look, zone)?,
         AiToolKind::OpenMessage => {
             let message = known_message(look, args)?;
             return Ok(Outcome::Link(AiLink::Message { message }, SHOWN.into()));
@@ -891,7 +1210,24 @@ fn act(look: &Look<'_>, env: &Env<'_>, kind: AiToolKind, args: &Value) -> Result
         | AiToolKind::SaveDraft
         | AiToolKind::AddContact
         | AiToolKind::ChangeContact
-        | AiToolKind::DeleteContact => {
+        | AiToolKind::DeleteContact
+        | AiToolKind::MarkFolderRead
+        | AiToolKind::NotSpam
+        | AiToolKind::DeleteForever
+        | AiToolKind::RenameFolder
+        | AiToolKind::MoveFolder
+        | AiToolKind::DeleteFolder
+        | AiToolKind::FolderNotifications
+        | AiToolKind::DeleteLabel
+        | AiToolKind::MoveFilter
+        | AiToolKind::RemoveFilter
+        | AiToolKind::CancelScheduled
+        | AiToolKind::TrustSender
+        | AiToolKind::UntrustSender
+        | AiToolKind::ChangeSendingAddress
+        | AiToolKind::CreateMaskedAddress
+        | AiToolKind::ChangeMaskedAddress
+        | AiToolKind::DeleteMaskedAddress => {
             if env.actions != AiActionMode::AskFirst {
                 return Err(Error::invalid(ACTIONS_OFF));
             }
@@ -924,8 +1260,8 @@ impl Look<'_> {
     fn list(&self, mailbox_id: &str, limit: u32) -> Result<Vec<MessageHeader>> {
         fixed(self.0.list(mailbox_id, limit), "that folder could not be read")
     }
-    fn search(&self, query: &str, mailbox_id: Option<&str>, limit: u32) -> Result<SearchResult> {
-        fixed(self.0.search(query, mailbox_id, limit), "the search did not work")
+    fn search(&self, query: &str, narrow: &SearchFilter, limit: u32) -> Result<SearchResult> {
+        fixed(self.0.search(query, narrow, limit), "the search did not work")
     }
     pub(super) fn header(&self, id: &str) -> Result<Option<MessageHeader>> {
         fixed(self.0.header(id), "that message could not be looked up")
@@ -989,6 +1325,18 @@ impl Look<'_> {
     }
     pub(super) fn chat_added(&self) -> Vec<String> {
         self.0.chat_added()
+    }
+    pub(super) fn scheduled_sends(&self) -> Result<Vec<ScheduledSend>> {
+        fixed(self.0.scheduled_sends(), "the scheduled messages could not be read")
+    }
+    pub(super) fn trusted_senders(&self) -> Result<Vec<String>> {
+        fixed(self.0.trusted_senders(), "the trusted senders could not be read")
+    }
+    pub(super) fn identities(&self) -> Result<Vec<IdentityDetail>> {
+        fixed(self.0.identities(), "the sending addresses could not be read")
+    }
+    pub(super) fn masked_addresses(&self) -> Result<MaskedAddresses> {
+        fixed(self.0.masked_addresses(), super::senders::NOT_OFFERED)
     }
 }
 
@@ -1143,20 +1491,62 @@ fn count_line(n: usize, what: &str) -> String {
 
 // ---- the read tools ----
 
-fn search_mail(look: &Look<'_>, zone: Tz, args: &Value) -> Result<Vec<String>> {
-    let query = text_arg(args, "query")?.unwrap_or("").trim();
-    if query.is_empty() {
-        return Err(Error::invalid("the argument 'query' is missing"));
-    }
-    if chars(query) > QUERY_CHARS {
-        return Err(Error::invalid("the search words are too long"));
-    }
+/// What narrows a search besides its words: a folder, a sender, unread, a file, local dates.
+/// `after` takes mail from the start of that day on, `before` mail up to the start of that day.
+fn search_filter(look: &Look<'_>, zone: Tz, args: &Value) -> Result<SearchFilter> {
     let folder = optional_id(args, "folder_id")?;
     if let Some(id) = &folder {
         known_folder(look, id)?;
     }
+    let from = match text_arg(args, "from")?.map(str::trim) {
+        Some(from) if chars(from) > QUERY_CHARS => return Err(Error::invalid("the argument 'from' is too long")),
+        Some(from) if !from.is_empty() => {
+            if !from.chars().any(char::is_alphanumeric) {
+                return Err(Error::invalid("the argument 'from' must hold a word of a name or an address"));
+            }
+            Some(from.to_string())
+        }
+        _ => None,
+    };
+    let day = |key: &str| -> Result<Option<i64>> {
+        match text_arg(args, key)? {
+            Some(text) if !text.trim().is_empty() => {
+                Ok(Some(unix(date_arg(text, key)?.and_time(NaiveTime::MIN), zone)))
+            }
+            _ => Ok(None),
+        }
+    };
+    let (after_secs, before_secs) = (day("after")?, day("before")?);
+    if let (Some(after), Some(before)) = (after_secs, before_secs) {
+        if before <= after {
+            return Err(Error::invalid("'before' must be a later day than 'after'"));
+        }
+    }
+    Ok(SearchFilter {
+        mailbox_ids: folder.into_iter().collect(),
+        from,
+        has_attachment: bool_arg(args, "has_attachment")?.unwrap_or(false),
+        after_secs,
+        unread_only: bool_arg(args, "unread_only")?.unwrap_or(false),
+        before_secs,
+    })
+}
+
+fn search_mail(look: &Look<'_>, zone: Tz, args: &Value) -> Result<Vec<String>> {
+    let query = text_arg(args, "query")?.unwrap_or("").trim();
+    if chars(query) > QUERY_CHARS {
+        return Err(Error::invalid("the search words are too long"));
+    }
+    let narrow = search_filter(look, zone, args)?;
+    // Words, or a condition besides the folder: "unread mail from Ann" needs no words.
+    if query.is_empty() && !narrow.narrows() {
+        return Err(Error::invalid(
+            "give the words to look for in 'query', or at least one of from, unread_only, has_attachment, after and \
+             before",
+        ));
+    }
     let limit = limit_arg(args, 20, 100)?;
-    let found = look.search(query, folder.as_deref(), limit)?;
+    let found = look.search(query, &narrow, limit)?;
     let shown: Vec<&MessageHeader> = found.messages.iter().take(limit as usize).collect();
     let mut lines = vec![count_line(shown.len(), "found")];
     if found.messages.len() > shown.len() {
@@ -1182,9 +1572,22 @@ fn search_mail(look: &Look<'_>, zone: Tz, args: &Value) -> Result<Vec<String>> {
 fn list_messages(look: &Look<'_>, zone: Tz, args: &Value) -> Result<Vec<String>> {
     let folder = known_folder(look, &id_arg(args, "folder_id")?)?;
     let limit = limit_arg(args, 20, 30)?;
-    let found = look.list(&folder.id, limit)?;
+    // Unread only is the app's own search with the folder and unread and no words: the phone
+    // keeps only the newest mail of a folder, the server has all of it.
+    let unread_only = bool_arg(args, "unread_only")?.unwrap_or(false);
+    let (found, from_cache) = match unread_only {
+        true => {
+            let narrow = SearchFilter { mailbox_ids: vec![folder.id.clone()], unread_only: true, ..Default::default() };
+            let found = look.search("", &narrow, limit)?;
+            (found.messages, found.from_cache)
+        }
+        false => (look.list(&folder.id, limit)?, false),
+    };
     let shown: Vec<&MessageHeader> = found.iter().take(limit as usize).collect();
-    let mut lines = vec![count_line(shown.len(), "in this folder")];
+    let mut lines = vec![count_line(shown.len(), if unread_only { "unread in this folder" } else { "in this folder" })];
+    if from_cache {
+        lines.push("The server could not be reached: these are only the unread messages kept on the phone.".into());
+    }
     lines.extend(shown.into_iter().map(|h| message_line(h, zone, true, LINE_TEXT_CHARS)));
     Ok(lines)
 }
@@ -1311,6 +1714,9 @@ fn list_folders(look: &Look<'_>) -> Result<Vec<String>> {
             line.push_str(&format!(" | parent={}", field(parent, ID_CHARS)));
         }
         line.push_str(&format!(" | unread={} | total={}", f.unread_emails, f.total_emails));
+        if f.notify {
+            line.push_str(" | notifies");
+        }
         lines.push(line);
     }
     Ok(lines)
@@ -1767,6 +2173,8 @@ pub(crate) mod fake {
         Restore(String),
         Spam(Vec<String>, bool),
         Trash(Vec<String>),
+        MarkFolderRead(String),
+        Destroy(Vec<String>),
         Answer(String, String),
         Unsubscribe(String, Option<String>, Option<String>),
         Draft(super::super::drafts::DraftSpec),
@@ -1775,6 +2183,19 @@ pub(crate) mod fake {
         ChangeContact(String),
         DeleteContact(String),
         RecreateContact(String),
+        RenameFolder(String, String),
+        MoveFolder(String, Option<String>),
+        DeleteFolder(String),
+        FolderNotify(String, bool),
+        DeleteLabel(String),
+        RestoreLabel(String),
+        CancelScheduled(String),
+        /// An address trusted (true) or taken off (false).
+        Trust(String, bool),
+        SaveIdentity(String, crate::model::AiIdentityFields),
+        NewMasked(String, String),
+        ChangeMasked(String, bool, Option<String>),
+        DeleteMasked(String),
     }
 
     /// How the reader fails, when it is to fail.
@@ -1836,6 +2257,46 @@ pub(crate) mod fake {
         pub added: RefCell<Vec<String>>,
         /// The next contact write fails after it was done (its answer lost).
         pub lose_answer: Cell<bool>,
+        /// The searches asked for: the words and what narrowed them.
+        pub searches: RefCell<Vec<(String, SearchFilter)>>,
+        /// The messages the server holds back (none).
+        pub scheduled: RefCell<Vec<crate::model::ScheduledSend>>,
+        /// The senders trusted with pictures (none).
+        pub trusted: RefCell<Vec<String>>,
+        /// The sending addresses: `i1` (me@example.test, the default) and `i2` (work).
+        pub identities: RefCell<Vec<IdentityDetail>>,
+        /// The masked addresses (`mk1`); None: the server offers none.
+        pub masked: RefCell<Option<Vec<crate::model::MaskedAddress>>>,
+        pub masked_limit: Cell<Option<u32>>,
+    }
+
+    pub(crate) fn identity(id: &str, email: &str, name: &str, signature: &str, is_default: bool) -> IdentityDetail {
+        IdentityDetail {
+            id: id.into(),
+            name: name.into(),
+            email: email.into(),
+            reply_to: String::new(),
+            signature: signature.into(),
+            is_default,
+            may_delete: true,
+        }
+    }
+
+    pub(crate) fn masked_address(
+        id: &str,
+        email: &str,
+        description: &str,
+        enabled: bool,
+    ) -> crate::model::MaskedAddress {
+        crate::model::MaskedAddress {
+            id: id.into(),
+            email: email.into(),
+            description: description.into(),
+            for_domain: "shop.test".into(),
+            enabled,
+            created_at: Some(1_794_000_000),
+            expires_at: None,
+        }
     }
 
     pub(crate) fn zoe() -> Contact {
@@ -1934,6 +2395,15 @@ pub(crate) mod fake {
                 about: RefCell::new(None),
                 added: RefCell::new(Vec::new()),
                 lose_answer: Cell::new(false),
+                searches: RefCell::new(Vec::new()),
+                scheduled: RefCell::new(Vec::new()),
+                trusted: RefCell::new(Vec::new()),
+                identities: RefCell::new(vec![
+                    identity("i1", "me@example.test", "Me", "-- \nMe", true),
+                    identity("i2", "work@example.test", "Me at work", "", false),
+                ]),
+                masked: RefCell::new(Some(vec![masked_address("mk1", "shop.x1@mask.test", "Shop", true)])),
+                masked_limit: Cell::new(None),
                 away: RefCell::new(AwayMessage {
                     is_enabled: false,
                     from: None,
@@ -1998,13 +2468,21 @@ pub(crate) mod fake {
                 .cloned()
                 .collect())
         }
-        fn search(&self, query: &str, mailbox_id: Option<&str>, limit: u32) -> Result<SearchResult> {
+        fn search(&self, query: &str, narrow: &SearchFilter, limit: u32) -> Result<SearchResult> {
             self.up()?;
+            self.searches.borrow_mut().push((query.to_string(), narrow.clone()));
             let mail = self.mail.borrow();
             let messages = mail
                 .iter()
                 .filter(|m| m.subject.contains(query) || m.preview.contains(query))
-                .filter(|m| mailbox_id.is_none_or(|f| m.mailbox_ids.iter().any(|x| x == f)))
+                .filter(|m| {
+                    narrow.mailbox_ids.is_empty() || m.mailbox_ids.iter().any(|x| narrow.mailbox_ids.contains(x))
+                })
+                .filter(|m| narrow.sender_matches(&m.from_name, &m.from_email))
+                .filter(|m| !narrow.unread_only || m.is_unread)
+                .filter(|m| !narrow.has_attachment || m.has_attachment)
+                .filter(|m| narrow.after_secs.is_none_or(|a| m.received_at >= a))
+                .filter(|m| narrow.before_secs.is_none_or(|b| m.received_at < b))
                 .take(limit as usize)
                 .cloned()
                 .collect();
@@ -2086,6 +2564,23 @@ pub(crate) mod fake {
         fn chat_added(&self) -> Vec<String> {
             self.added.borrow().clone()
         }
+        fn scheduled_sends(&self) -> Result<Vec<crate::model::ScheduledSend>> {
+            self.up()?;
+            Ok(self.scheduled.borrow().clone())
+        }
+        fn trusted_senders(&self) -> Result<Vec<String>> {
+            self.up()?;
+            Ok(self.trusted.borrow().clone())
+        }
+        fn identities(&self) -> Result<Vec<IdentityDetail>> {
+            self.up()?;
+            Ok(self.identities.borrow().clone())
+        }
+        fn masked_addresses(&self) -> Result<MaskedAddresses> {
+            self.up()?;
+            let list = self.masked.borrow().clone().ok_or_else(|| Error::invalid("server: unknown method"))?;
+            Ok(MaskedAddresses { addresses: list, limit: self.masked_limit.get() })
+        }
         fn contact(&self, id: &str) -> Result<Contact> {
             self.up()?;
             let found = self.contacts.borrow().iter().find(|(i, _)| i == id).map(|(_, c)| c.clone());
@@ -2165,6 +2660,57 @@ pub(crate) mod fake {
     }
 
     impl Writer for Fake {
+        fn identities_now(&self) -> Result<Vec<IdentityDetail>> {
+            self.up()?;
+            Ok(self.identities.borrow().clone())
+        }
+        fn save_identity(&self, id: &str, fields: &crate::model::AiIdentityFields) -> Result<()> {
+            self.up()?;
+            self.calls.borrow_mut().push(Call::SaveIdentity(id.into(), fields.clone()));
+            let mut list = self.identities.borrow_mut();
+            let found = list.iter_mut().find(|i| i.id == id).ok_or_else(|| Error::invalid("server: gone"))?;
+            found.name = fields.name.clone();
+            found.reply_to = fields.reply_to.clone();
+            found.signature = fields.signature.clone();
+            Ok(())
+        }
+        fn masked_now(&self) -> Result<MaskedAddresses> {
+            Reader::masked_addresses(self)
+        }
+        fn create_masked_address(&self, description: &str, for_domain: &str) -> Result<String> {
+            self.up()?;
+            if self.fail_write.get() {
+                return Err(Error::invalid("server: overQuota 3 of 3"));
+            }
+            self.calls.borrow_mut().push(Call::NewMasked(description.into(), for_domain.into()));
+            let mut masked = self.masked.borrow_mut();
+            let list = masked.as_mut().ok_or_else(|| Error::invalid("server: unknown method"))?;
+            let n = list.len() + 1;
+            let mut new = masked_address(&format!("mk{n}"), &format!("x{n}@mask.test"), description, true);
+            new.for_domain = for_domain.into();
+            list.insert(0, new);
+            Ok(format!("x{n}@mask.test"))
+        }
+        fn update_masked_address(&self, id: &str, enabled: bool, description: Option<&str>) -> Result<()> {
+            self.up()?;
+            self.calls.borrow_mut().push(Call::ChangeMasked(id.into(), enabled, description.map(str::to_string)));
+            let mut masked = self.masked.borrow_mut();
+            let list = masked.as_mut().ok_or_else(|| Error::invalid("server: unknown method"))?;
+            let found = list.iter_mut().find(|m| m.id == id).ok_or_else(|| Error::invalid("server: gone"))?;
+            found.enabled = enabled;
+            if let Some(note) = description {
+                found.description = note.into();
+            }
+            Ok(())
+        }
+        fn delete_masked_address(&self, id: &str) -> Result<()> {
+            self.up()?;
+            self.calls.borrow_mut().push(Call::DeleteMasked(id.into()));
+            if let Some(list) = self.masked.borrow_mut().as_mut() {
+                list.retain(|m| m.id != id);
+            }
+            Ok(())
+        }
         fn submit_all(&self, actions: &[Action]) -> Result<()> {
             self.calls.borrow_mut().push(Call::Submit(actions.to_vec()));
             for action in actions {
@@ -2362,6 +2908,25 @@ pub(crate) mod fake {
             for id in ids {
                 self.edit(id, |m| m.mailbox_ids = vec!["bin".into()]);
             }
+            Ok(())
+        }
+        fn mark_folder_read(&self, mailbox_id: &str) -> Result<Vec<String>> {
+            self.calls.borrow_mut().push(Call::MarkFolderRead(mailbox_id.to_string()));
+            let mut marked = Vec::new();
+            for m in self.mail.borrow_mut().iter_mut() {
+                if m.is_unread && m.mailbox_ids.iter().any(|f| f == mailbox_id) {
+                    m.is_unread = false;
+                    marked.push(m.id.clone());
+                }
+            }
+            if let Some(f) = self.folders.borrow_mut().iter_mut().find(|f| f.id == mailbox_id) {
+                f.unread_emails = 0;
+            }
+            Ok(marked)
+        }
+        fn destroy_messages(&self, ids: &[String]) -> Result<()> {
+            self.calls.borrow_mut().push(Call::Destroy(ids.to_vec()));
+            self.mail.borrow_mut().retain(|m| !ids.contains(&m.id));
             Ok(())
         }
         fn respond_to_event(&self, id: &str, answer: &str, expect: Option<&str>) -> Result<()> {
@@ -2640,6 +3205,80 @@ pub(crate) mod fake {
             self.folders.borrow_mut().retain(|f| f.id != id);
             Ok(())
         }
+        fn rename_folder(&self, id: &str, from: &str, to: &str) -> Result<()> {
+            let mut folders = self.folders.borrow_mut();
+            let folder = folders.iter_mut().find(|f| f.id == id).ok_or_else(|| Error::invalid("gone"))?;
+            if folder.name == to {
+                return Ok(());
+            }
+            if folder.name != from {
+                return Err(Error::invalid("the folder changed since"));
+            }
+            folder.name = to.to_string();
+            self.calls.borrow_mut().push(Call::RenameFolder(id.to_string(), to.to_string()));
+            Ok(())
+        }
+        fn move_folder(&self, id: &str, from: Option<&str>, to: Option<&str>) -> Result<()> {
+            let mut folders = self.folders.borrow_mut();
+            let folder = folders.iter_mut().find(|f| f.id == id).ok_or_else(|| Error::invalid("gone"))?;
+            if folder.parent_id.as_deref() == to {
+                return Ok(());
+            }
+            if folder.parent_id.as_deref() != from {
+                return Err(Error::invalid("the folder changed since"));
+            }
+            folder.parent_id = to.map(str::to_string);
+            self.calls.borrow_mut().push(Call::MoveFolder(id.to_string(), to.map(str::to_string)));
+            Ok(())
+        }
+        fn delete_folder(&self, id: &str) -> Result<()> {
+            let held = self.mail.borrow().iter().any(|m| m.mailbox_ids.iter().any(|f| f == id));
+            if held || self.folders.borrow().iter().any(|f| f.parent_id.as_deref() == Some(id)) {
+                return Err(Error::invalid("the folder holds mail or folders"));
+            }
+            self.calls.borrow_mut().push(Call::DeleteFolder(id.to_string()));
+            self.folders.borrow_mut().retain(|f| f.id != id);
+            Ok(())
+        }
+        fn set_folder_notify(&self, id: &str, on: bool) -> Result<()> {
+            let mut folders = self.folders.borrow_mut();
+            let folder = folders.iter_mut().find(|f| f.id == id).ok_or_else(|| Error::invalid("gone"))?;
+            folder.notify = on;
+            self.calls.borrow_mut().push(Call::FolderNotify(id.to_string(), on));
+            Ok(())
+        }
+        fn delete_label(&self, id: &str) -> Result<()> {
+            self.calls.borrow_mut().push(Call::DeleteLabel(id.to_string()));
+            self.labels.borrow_mut().retain(|l| l.id != id);
+            Ok(())
+        }
+        fn restore_label(&self, label: &Label) -> Result<()> {
+            let lower = label.name.to_lowercase();
+            if self.labels.borrow().iter().any(|l| l.id == label.id || l.name.to_lowercase() == lower) {
+                return Err(Error::invalid("there is such a label again"));
+            }
+            self.calls.borrow_mut().push(Call::RestoreLabel(label.id.clone()));
+            self.labels.borrow_mut().push(label.clone());
+            Ok(())
+        }
+        fn cancel_scheduled(&self, id: &str) -> Result<()> {
+            if self.fail_write.get() {
+                return Err(Error::temporary("offline"));
+            }
+            self.calls.borrow_mut().push(Call::CancelScheduled(id.to_string()));
+            self.scheduled.borrow_mut().retain(|s| s.id != id);
+            Ok(())
+        }
+        fn trust_sender(&self, address: &str) -> Result<()> {
+            self.calls.borrow_mut().push(Call::Trust(address.to_string(), true));
+            self.trusted.borrow_mut().push(address.to_string());
+            Ok(())
+        }
+        fn untrust_sender(&self, address: &str) -> Result<()> {
+            self.calls.borrow_mut().push(Call::Trust(address.to_string(), false));
+            self.trusted.borrow_mut().retain(|t| t != address);
+            Ok(())
+        }
     }
 }
 
@@ -2684,7 +3323,7 @@ mod tests {
         }
     }
 
-    const ALL: [AiToolKind; 42] = [
+    const ALL: [AiToolKind; 63] = [
         AiToolKind::SearchMail,
         AiToolKind::ListMessages,
         AiToolKind::ReadMessage,
@@ -2727,26 +3366,64 @@ mod tests {
         AiToolKind::AddContact,
         AiToolKind::ChangeContact,
         AiToolKind::DeleteContact,
+        AiToolKind::MarkFolderRead,
+        AiToolKind::NotSpam,
+        AiToolKind::DeleteForever,
+        AiToolKind::RenameFolder,
+        AiToolKind::MoveFolder,
+        AiToolKind::DeleteFolder,
+        AiToolKind::FolderNotifications,
+        AiToolKind::DeleteLabel,
+        AiToolKind::MoveFilter,
+        AiToolKind::RemoveFilter,
+        AiToolKind::ListScheduled,
+        AiToolKind::CancelScheduled,
+        AiToolKind::ListTrustedSenders,
+        AiToolKind::TrustSender,
+        AiToolKind::UntrustSender,
+        AiToolKind::ListSendingAddresses,
+        AiToolKind::ChangeSendingAddress,
+        AiToolKind::ListMaskedAddresses,
+        AiToolKind::CreateMaskedAddress,
+        AiToolKind::ChangeMaskedAddress,
+        AiToolKind::DeleteMaskedAddress,
     ];
 
     #[test]
     fn the_registry_is_closed() {
         let offered = specs(AiActionMode::AskFirst);
         let kinds: Vec<AiToolKind> = offered.iter().map(|s| kind_of(s.name).expect("a tool")).collect();
-        assert_eq!(kinds, ALL, "the names are exactly the forty-two kinds, once each");
+        assert_eq!(kinds, ALL, "the names are exactly the sixty-three kinds, once each");
         for spec in &offered {
             let kind = kind_of(spec.name).unwrap();
             assert_ne!(risk_of(kind), AiRisk::Confirm, "{}", spec.name);
             // Deleting is a card done only on the user's own tap (owner, 2026-12-06): the named
             // exceptions only, each tested where it is built.
-            let tap_only =
-                ["delete_task", "delete_event", "report_spam", "move_to_trash", "block_sender", "delete_contact"];
+            let tap_only = [
+                "delete_task",
+                "delete_event",
+                "report_spam",
+                "move_to_trash",
+                "block_sender",
+                "delete_contact",
+                "not_spam",
+                "delete_forever",
+                "delete_folder",
+                "delete_label",
+                "remove_filter_rule",
+                "delete_masked_address",
+            ];
             // Contacts are reached through their own tools (stage 5), each a card on the user's tap.
             let contact_tools = ["find_contacts", "add_contact", "change_contact", "delete_contact"];
+            // A sender is not a send: the trusted senders' tools only name one.
+            let name = spec.name.replace("sender", "");
+            // The addresses the user sends as (M14): listed, and changed on a tap; nothing is sent.
+            let sender_tools = ["list_sending_addresses", "change_sending_address"];
             for word in ["send", "delete", "destroy", "spam", "contact", "trash", "junk", "forward", "remove"] {
-                let allowed =
-                    tap_only.contains(&spec.name) || (word == "contact" && contact_tools.contains(&spec.name));
-                assert!(allowed || !spec.name.contains(word), "{} must not be a tool", spec.name);
+                let allowed = tap_only.contains(&spec.name)
+                    || (word == "contact" && contact_tools.contains(&spec.name))
+                    || (word == "send" && sender_tools.contains(&spec.name));
+                assert!(allowed || !name.contains(word), "{} must not be a tool", spec.name);
             }
             assert_eq!(spec.schema["type"], "object", "{}", spec.name);
             assert!(spec.schema["properties"].is_object(), "{}", spec.name);
@@ -2780,7 +3457,7 @@ mod tests {
     #[test]
     fn off_offers_and_runs_no_change_tool() {
         let offered = specs(AiActionMode::Off);
-        assert_eq!(offered.len(), 15);
+        assert_eq!(offered.len(), 19);
         assert!(offered.iter().all(|s| matches!(risk_of(kind_of(s.name).unwrap()), AiRisk::Read | AiRisk::Ui)));
         let fake = Fake::with_mail(2);
         let calls = [
@@ -2809,7 +3486,7 @@ mod tests {
         assert!(matches!(none.outcome, Outcome::Error(e) if e == "there is no such tool"));
         assert!(describe(&call("send_mail", json!({}))).is_none());
 
-        assert_eq!(error(&fake, "search_mail", json!({})), "the argument 'query' is missing");
+        assert!(error(&fake, "search_mail", json!({})).starts_with("give the words to look for in 'query'"));
         assert_eq!(error(&fake, "search_mail", json!({ "query": 7 })), "the argument 'query' must be text");
         assert_eq!(error(&fake, "search_mail", json!({ "query": "x".repeat(301) })), "the search words are too long");
         assert_eq!(
@@ -3166,6 +3843,59 @@ mod tests {
         assert_eq!(text(&fake, "list_messages", json!({ "folder_id": "work" })), "No messages in this folder.");
         fake.edit("m3", |m| m.mailbox_ids = vec!["work".into()]);
         assert_eq!(text(&fake, "search_mail", json!({ "query": "Subject", "folder_id": "work" })).lines().count(), 2);
+    }
+
+    #[test]
+    fn a_search_is_narrowed_by_sender_unread_files_and_local_days() {
+        let fake = Fake::with_mail(4);
+        fake.edit("m2", |m| {
+            m.from_name = "Bo".into();
+            m.from_email = "bo@example.org".into();
+            m.is_unread = false;
+            m.has_attachment = true;
+        });
+        // 2026-11-07 00:20 in Istanbul is m1; m3 a day earlier.
+        fake.edit("m3", |m| m.received_at -= 86_400);
+        let ids = |args: Value| -> Vec<String> {
+            text(&fake, "search_mail", args)
+                .lines()
+                .skip(1)
+                .map(|l| l.split(" | ").next().unwrap().trim_start_matches("id=").to_string())
+                .collect()
+        };
+        // No words: the conditions alone are the search.
+        assert_eq!(ids(json!({ "from": "bo" })), ["m2"]);
+        assert_eq!(ids(json!({ "unread_only": true })), ["m1", "m3", "m4"]);
+        assert_eq!(ids(json!({ "has_attachment": true, "query": "Subject" })), ["m2"]);
+        assert_eq!(ids(json!({ "before": "2026-11-07" })), ["m3"]);
+        assert_eq!(ids(json!({ "after": "2026-11-07", "unread_only": "true" })), ["m1", "m4"]);
+        let (_, narrow) = fake.searches.borrow().last().cloned().unwrap();
+        // Local midnight in Istanbul (UTC+3) of 2026-11-07.
+        assert_eq!(narrow.after_secs, Some(1_794_000_000 - 20 * 60));
+        assert_eq!((narrow.before_secs, narrow.unread_only, narrow.has_attachment), (None, true, false));
+        assert_eq!(ids(json!({ "after": "2026-11-06", "before": "2026-11-07", "folder_id": "in" })), ["m3"]);
+        assert_eq!(fake.searches.borrow().last().unwrap().1.mailbox_ids, ["in"]);
+
+        // Nothing to look for, or what cannot be a date, a sender or a folder: a sentence.
+        assert!(error(&fake, "search_mail", json!({})).contains("give the words"));
+        assert!(error(&fake, "search_mail", json!({ "folder_id": "in" })).contains("give the words"));
+        assert!(error(&fake, "search_mail", json!({ "after": "7 November" })).contains("must be a date"));
+        assert!(
+            error(&fake, "search_mail", json!({ "after": "2026-11-08", "before": "2026-11-08" })).contains("later day")
+        );
+        assert!(error(&fake, "search_mail", json!({ "from": " @ " })).contains("a word"));
+        assert_eq!(error(&fake, "search_mail", json!({ "unread_only": true, "folder_id": "gone" })), NO_FOLDER);
+        assert!(error(&fake, "search_mail", json!({ "unread_only": 1 })).contains("true or false"));
+
+        // A folder's unread mail only, asked of the server's search.
+        let unread = text(&fake, "list_messages", json!({ "folder_id": "in", "unread_only": true }));
+        assert!(unread.starts_with("3 messages unread in this folder"), "{unread}");
+        assert!(!unread.contains("id=m2 "));
+        let (words, narrow) = fake.searches.borrow().last().cloned().unwrap();
+        assert_eq!((words.as_str(), narrow.mailbox_ids, narrow.unread_only), ("", vec!["in".to_string()], true));
+        fake.from_cache.set(true);
+        assert!(text(&fake, "list_messages", json!({ "folder_id": "in", "unread_only": true }))
+            .contains("only the unread messages kept on the phone"));
     }
 
     #[test]

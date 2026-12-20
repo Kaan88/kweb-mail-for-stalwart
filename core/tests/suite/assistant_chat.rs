@@ -155,9 +155,25 @@ fn the_model_searches_reads_and_answers_and_what_it_read_is_framed_and_escaped()
     assert!(offered.iter().any(|t| t == "search_mail") && offered.iter().any(|t| t == "archive"));
     // Deleting, reporting and blocking are only the tap-only cards named here (owner, 2026-12-06); nothing
     // sends, and contacts are reached only through their own tools (stage 5).
-    let tap_only = ["delete_task", "delete_event", "report_spam", "move_to_trash", "block_sender", "delete_contact"];
+    let tap_only = [
+        "delete_task",
+        "delete_event",
+        "report_spam",
+        "move_to_trash",
+        "block_sender",
+        "delete_contact",
+        "not_spam",
+        "delete_forever",
+        "delete_folder",
+        "delete_label",
+        "delete_masked_address",
+    ];
     let contact_tools = ["find_contacts", "add_contact", "change_contact", "delete_contact"];
-    assert!(!offered.iter().any(|t| ((t.contains("send") || t.contains("delete")) && !tap_only.contains(&t.as_str()))
+    // A sender is not a send: the trusted senders' tools only name one. The addresses the user
+    // sends as are listed and changed on a tap (M14); nothing is sent.
+    let sender_tools = ["list_sending_addresses", "change_sending_address"];
+    let sends = |t: &str| t.replace("sender", "").contains("send") && !sender_tools.contains(&t);
+    assert!(!offered.iter().any(|t| ((sends(t) || t.contains("delete")) && !tap_only.contains(&t.as_str()))
         || (t.contains("contact") && !contact_tools.contains(&t.as_str()))));
     // The key went to the service it was entered for and is in no request body.
     assert!(rig.ai.seen().iter().all(|s| !s.body.to_string().contains(KEY)));
@@ -1819,6 +1835,47 @@ fn spam_and_trash_are_tap_only_and_put_back() {
 }
 
 #[test]
+fn not_spam_deleting_for_good_and_a_folder_marked_read_are_done_on_their_own_tap() {
+    let rig = ready();
+    let id = rig.mail("Win a prize", "Click here.");
+    rig.core.report_spam(vec![id.clone()], true).unwrap();
+    settle(&rig);
+    assert_eq!(rig.server.roles_of(&id), ["junk"]);
+    let back = one_tool(&rig, "not_spam", json!({"message_ids": [id]})).proposals[0].clone();
+    assert_eq!(back.risk, AiRisk::Confirm);
+    rig.core.ai_apply(back.id.clone()).unwrap();
+    settle(&rig);
+    assert_eq!(rig.server.roles_of(&id), ["inbox"]);
+    rig.core.ai_undo(back.id).unwrap();
+    settle(&rig);
+    assert_eq!(rig.server.roles_of(&id), ["junk"]);
+
+    // Mail outside the Trash and Junk is no card; in Junk it is deleted for good on its own tap only.
+    let other = rig.mail("Hello", "Hi.");
+    assert!(one_tool(&rig, "delete_forever", json!({"message_ids": [other]})).proposals.is_empty());
+    let gone = one_tool(&rig, "delete_forever", json!({"message_ids": [id]})).proposals[0].clone();
+    assert_eq!(gone.risk, AiRisk::Confirm);
+    let batch = rig.core.ai_apply_all(vec![gone.id.clone()]).unwrap();
+    assert!(batch.applied.is_empty() && batch.failed[0].message.contains("one at a time"));
+    assert!(rig.server.exists(&id), "nothing before the tap");
+    assert!(!rig.core.ai_apply(gone.id.clone()).unwrap().can_undo);
+    settle(&rig);
+    assert!(!rig.server.exists(&id) && rig.server.exists(&other));
+
+    // The Inbox marked read on a tap, and exactly that mail unread again with the Undo.
+    let inbox = inbox_id(&rig);
+    let card = one_tool(&rig, "mark_folder_read", json!({"folder_id": inbox})).proposals[0].clone();
+    assert!(matches!(&card.change, AiChange::MarkFolderRead { unread, .. } if *unread >= 1));
+    assert!(!rig.server.is_read(&other), "nothing before the tap");
+    assert!(rig.core.ai_apply(card.id.clone()).unwrap().can_undo);
+    settle(&rig);
+    assert!(rig.server.is_read(&other));
+    rig.core.ai_undo(card.id).unwrap();
+    settle(&rig);
+    assert!(!rig.server.is_read(&other));
+}
+
+#[test]
 fn an_invitation_is_answered_on_a_tap_and_the_reply_goes_to_the_organiser() {
     let rig = ready();
     let mut invite = with_guests(an_event("Their party"), false);
@@ -2245,4 +2302,73 @@ hQEMA
         assert!(turn.proposals.is_empty(), "{id}");
         assert!(result_of(&rig, "c1").contains("encrypted"));
     }
+}
+
+// ---- scheduled sends and trusted senders (M14) ------------------------------------------------
+
+#[test]
+fn a_scheduled_message_is_taken_back_only_by_its_own_tap_and_never_sent() {
+    let rig = ready();
+    rig.sync();
+    let mut draft = rig.core.new_draft(kweb_core::model::DraftKind::New, "UTC".into()).unwrap();
+    draft.to = vec![kweb_core::model::Address { name: "Bo".into(), email: "bo@example.test".into() }];
+    draft.subject = "Next hour".into();
+    draft.body = "Hello Bo".into();
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as i64 + 3600;
+    let held = rig.core.schedule_send(draft, at).unwrap();
+
+    one_tool(&rig, "list_scheduled", json!({}));
+    let listed = result_of(&rig, "c1");
+    assert!(
+        listed.contains(&held.id) && listed.contains("Next hour") && listed.contains("bo@example.test"),
+        "{listed}"
+    );
+
+    let card = one_tool(&rig, "cancel_scheduled", json!({"scheduled_id": held.id})).proposals[0].clone();
+    assert_eq!(card.risk, AiRisk::Confirm);
+    assert!(matches!(&card.change, AiChange::CancelScheduled { id, send_at, .. } if *id == held.id && *send_at == at));
+    // Suggested is not done, and a batch does not do it.
+    let batch = rig.core.ai_apply_all(vec![card.id.clone()]).unwrap();
+    assert!(batch.applied.is_empty() && batch.failed[0].message.contains("one at a time"));
+    assert_eq!(rig.server.held().len(), 1);
+
+    let applied = rig.core.ai_apply(card.id.clone()).unwrap();
+    assert!(!applied.can_undo);
+    assert!(rig.server.held().is_empty());
+    assert_eq!(rig.server.cancelled().len(), 1);
+    rig.server.release_held();
+    rig.sync();
+    assert!(rig.server.submissions().is_empty(), "nothing leaves");
+    assert!(rig.core.scheduled_sends().unwrap().is_empty());
+    assert_eq!(refused(rig.core.ai_undo(card.id)), "this can no longer be undone");
+}
+
+#[test]
+fn a_sender_is_trusted_with_pictures_by_its_own_tap_and_taken_off_again() {
+    let rig = ready();
+    let id = rig.mail("Newsletter", "Pictures inside.");
+    let trust = one_tool(&rig, "trust_sender", json!({"message_id": id})).proposals[0].clone();
+    assert_eq!(trust.risk, AiRisk::Confirm);
+    assert!(matches!(&trust.change, AiChange::TrustSender { address, .. } if address == "maria@example.test"));
+    assert!(rig.core.remote_allowed_senders().unwrap().is_empty(), "suggested is not done");
+    let batch = rig.core.ai_apply_all(vec![trust.id.clone()]).unwrap();
+    assert!(batch.applied.is_empty());
+
+    assert!(rig.core.ai_apply(trust.id.clone()).unwrap().can_undo);
+    assert_eq!(rig.core.remote_allowed_senders().unwrap(), ["maria@example.test"]);
+    // Its own account only: a shared account and S/MIME content still never load.
+    assert!(rig.core.remote_pictures_for("maria@example.test".into(), None, false).unwrap());
+    assert!(!rig.core.remote_pictures_for("maria@example.test".into(), Some("other".into()), false).unwrap());
+    assert!(!rig.core.remote_pictures_for("maria@example.test".into(), None, true).unwrap());
+
+    rig.ai.queue(vec![asks(&[("c9", "list_trusted_senders", json!({}))]), answers("Done.")]);
+    say(&rig, "who is trusted?").unwrap();
+    let listed = result_of(&rig, "c9");
+    assert!(listed.contains("maria@example.test"), "{listed}");
+    let untrust = one_tool(&rig, "untrust_sender", json!({"sender": "maria@example.test"})).proposals[0].clone();
+    assert_eq!(untrust.risk, AiRisk::Change);
+    rig.core.ai_apply(untrust.id.clone()).unwrap();
+    assert!(rig.core.remote_allowed_senders().unwrap().is_empty());
+    rig.core.ai_undo(untrust.id).unwrap();
+    assert_eq!(rig.core.remote_allowed_senders().unwrap(), ["maria@example.test"]);
 }

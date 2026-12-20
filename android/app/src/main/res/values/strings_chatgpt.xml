@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- M14: Sign in with ChatGPT for the assistant. -->
+    <string name="chatgpt_sign_in">Sign in with ChatGPT</string>
+    <string name="chatgpt_sign_in_detail">Use your ChatGPT Plus or Pro plan, without an API key</string>
+    <string name="chatgpt_sign_in_again">Sign in to ChatGPT again</string>
+    <string name="chatgpt_waiting">Finish the sign-in in the browser…</string>
+    <string name="chatgpt_waiting_cancel">Stop the sign-in</string>
+    <string name="chatgpt_waiting_title">Signing in to ChatGPT</string>
+    <string name="chatgpt_waiting_text">kweb mail waits for the browser to come back.</string>
+    <string name="chatgpt_no_browser">No browser could open the sign-in page.</string>
+    <string name="chatgpt_sign_in_failed">The sign-in to ChatGPT did not finish.</string>
+    <string name="chatgpt_signed_in">Signed in to ChatGPT. Pick a model, then save.</string>
+    <string name="chatgpt_account">ChatGPT account</string>
+    <string name="chatgpt_account_unknown">Signed in</string>
+    <string name="chatgpt_usage">Manage ChatGPT usage</string>
+    <string name="chatgpt_sign_out">Sign out of ChatGPT</string>
+    <string name="chatgpt_sign_out_text">You are signed out at OpenAI too, and your agreement to send mail to this service is removed. Other services are not changed.</string>
+    <string name="chatgpt_note">Requests go to OpenAI and count against your ChatGPT plan, shared with your other apps that use it.</string>
+</resources>

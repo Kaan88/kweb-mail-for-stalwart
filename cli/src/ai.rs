@@ -86,6 +86,18 @@ pub fn run(core: &Core, what: Ai, env_key: Option<String>) -> Result<(), String>
             println!("{}", status_text(&stored));
             Ok(())
         }
+        Ai::ChatGpt { service } => {
+            let url = core.ai_chatgpt_begin().map_err(|e| e.to_string())?;
+            println!("Open this address to sign in to ChatGPT:\n{url}");
+            crate::commands::offer_browser(&url);
+            println!("Waiting for the browser (up to 15 minutes)...");
+            let after = core.ai_chatgpt_finish(service.unwrap_or_default()).map_err(|e| e.to_string())?;
+            println!(
+                "Signed in to ChatGPT. Pick a model with `kweb ai models`, then `kweb ai set`.\n{}",
+                status_text(&after)
+            );
+            Ok(())
+        }
         Ai::Remove { service } => {
             let after = core.ai_service_remove(service).map_err(|e| e.to_string())?;
             println!("Removed, with its key and consent.\n{}", services_text(&after));
@@ -691,6 +703,27 @@ fn tool_name(kind: AiToolKind) -> &'static str {
         AiToolKind::AddContact => "suggest a new contact",
         AiToolKind::ChangeContact => "suggest changing a contact",
         AiToolKind::DeleteContact => "suggest deleting a contact",
+        AiToolKind::MarkFolderRead => "suggest marking a folder read",
+        AiToolKind::NotSpam => "suggest marking not spam",
+        AiToolKind::DeleteForever => "suggest deleting for good",
+        AiToolKind::RenameFolder => "suggest renaming a folder",
+        AiToolKind::MoveFolder => "suggest moving a folder",
+        AiToolKind::DeleteFolder => "suggest deleting a folder",
+        AiToolKind::FolderNotifications => "suggest folder notifications",
+        AiToolKind::DeleteLabel => "suggest deleting a label",
+        AiToolKind::MoveFilter => "suggest moving a filter rule",
+        AiToolKind::RemoveFilter => "suggest removing a filter rule",
+        AiToolKind::ListScheduled => "list scheduled messages",
+        AiToolKind::CancelScheduled => "suggest taking a scheduled message back",
+        AiToolKind::ListTrustedSenders => "list trusted senders",
+        AiToolKind::TrustSender => "suggest trusting a sender with pictures",
+        AiToolKind::UntrustSender => "suggest no longer trusting a sender",
+        AiToolKind::ListSendingAddresses => "list sending addresses",
+        AiToolKind::ChangeSendingAddress => "suggest changing a sending address",
+        AiToolKind::ListMaskedAddresses => "list masked addresses",
+        AiToolKind::CreateMaskedAddress => "suggest a masked address",
+        AiToolKind::ChangeMaskedAddress => "suggest changing a masked address",
+        AiToolKind::DeleteMaskedAddress => "suggest deleting a masked address",
     }
 }
 
@@ -861,7 +894,10 @@ pub fn proposal_text(n: usize, proposal: &AiProposal) -> String {
         | AiChange::ReportSpam { .. }
         | AiChange::BlockSender { .. }
         | AiChange::Unsubscribe { .. }
-        | AiChange::MoveToTrash { .. } => (String::new(), None),
+        | AiChange::MoveToTrash { .. }
+        | AiChange::MarkFolderRead { .. }
+        | AiChange::NotSpam { .. }
+        | AiChange::DeleteForever { .. } => (String::new(), None),
         AiChange::SaveDraft { reply_to, reply_all, to, cc, subject, text, .. } => {
             let who = |list: &[kweb_core::model::AiRecipient]| {
                 list.iter()
@@ -932,6 +968,81 @@ pub fn proposal_text(n: usize, proposal: &AiProposal) -> String {
             ),
             None,
         ),
+        AiChange::RenameFolder { mailbox_id, before, name, .. } => {
+            (format!("rename the folder {} to \"{}\"", named(before, mailbox_id), line(name)), None)
+        }
+        AiChange::MoveFolder { mailbox_id, name, from_parent_name, parent_name, .. } => {
+            let place = |p: &str| if p.is_empty() { "the top level".to_string() } else { format!("\"{}\"", line(p)) };
+            (
+                format!(
+                    "move the folder {} from {} to {}",
+                    named(name, mailbox_id),
+                    place(from_parent_name),
+                    place(parent_name)
+                ),
+                None,
+            )
+        }
+        AiChange::DeleteFolder { mailbox_id, name, .. } => {
+            (format!("DELETE the empty folder {} (Undo makes an empty one again)", named(name, mailbox_id)), None)
+        }
+        AiChange::FolderNotify { mailbox_id, name, on } => (
+            format!(
+                "switch new-mail notifications {} for the folder {}",
+                if *on { "on" } else { "off" },
+                named(name, mailbox_id)
+            ),
+            None,
+        ),
+        AiChange::DeleteLabel { label_id, name } => {
+            (format!("DELETE the label {} from the list (messages keep it on the server)", named(name, label_id)), None)
+        }
+        AiChange::MoveFilter { rule_json, from, position, .. } => {
+            (format!("move the filter rule {} from place {from} to place {position}", line(rule_json)), None)
+        }
+        AiChange::RemoveFilter { rule_json, .. } => (format!("REMOVE the filter rule {}", line(rule_json)), None),
+        AiChange::ChangeSendingAddress { identity_id, email, before, after } => (
+            format!(
+                "change the sending address {} ({}): name \"{}\", reply-to \"{}\", signature \"{}\"\n  was: name \"{}\", reply-to \"{}\", signature \"{}\"",
+                line(email),
+                line(identity_id),
+                line(&after.name),
+                line(&after.reply_to),
+                line(&after.signature),
+                line(&before.name),
+                line(&before.reply_to),
+                line(&before.signature)
+            ),
+            None,
+        ),
+        AiChange::CreateMaskedAddress { description, for_domain } => (
+            format!(
+                "make a new masked address, note \"{}\", site \"{}\" (cannot be undone, only deleted)",
+                line(description),
+                line(for_domain)
+            ),
+            None,
+        ),
+        AiChange::ChangeMaskedAddress { masked_id, email, before, after } => (
+            format!(
+                "change the masked address {} ({}): note \"{}\", {} (was \"{}\", {})",
+                line(email),
+                line(masked_id),
+                line(&after.description),
+                if after.enabled { "on" } else { "off" },
+                line(&before.description),
+                if before.enabled { "on" } else { "off" }
+            ),
+            None,
+        ),
+        AiChange::DeleteMaskedAddress { masked_id, email, .. } => (
+            format!(
+                "DELETE the masked address {} ({}) for good: mail to it is turned away",
+                line(email),
+                line(masked_id)
+            ),
+            None,
+        ),
         AiChange::DeleteEvent { event_id, recurrence_id, series, fields, role, guests, .. } => {
             let which = match (recurrence_id, series) {
                 (Some(rid), _) => format!("the occurrence {} of ", line(rid)),
@@ -949,6 +1060,22 @@ pub fn proposal_text(n: usize, proposal: &AiProposal) -> String {
                 _ => String::new(),
             };
             (format!("DELETE {which}the event {} at {}{told}", named(&fields.title, event_id), fields.start), None)
+        }
+        AiChange::CancelScheduled { id, subject, to, send_at } => (
+            format!(
+                "TAKE BACK the scheduled message [{}] \"{}\" to {}, due at {send_at}: not sent, back to Drafts",
+                line(id),
+                line(subject),
+                line(&to.join(", "))
+            ),
+            None,
+        ),
+        AiChange::TrustSender { address, messages } => (
+            format!("TRUST {} with pictures: they load without a tap, which tells the sender", line(address)),
+            Some(messages),
+        ),
+        AiChange::UntrustSender { address } => {
+            (format!("stop trusting {} with pictures: they wait for a tap again", line(address)), None)
         }
     };
     let (title, messages) = match &proposal.change {
@@ -985,6 +1112,16 @@ pub fn proposal_text(n: usize, proposal: &AiProposal) -> String {
             (format!("LEAVE the list: sends {how}"), Some(messages))
         }
         AiChange::MoveToTrash { messages } => (format!("MOVE {} to the Trash", count(messages)), Some(messages)),
+        AiChange::MarkFolderRead { mailbox_id, mailbox_name, unread } => (
+            format!("mark every unread message of {} read ({unread} unread now)", named(mailbox_name, mailbox_id)),
+            None,
+        ),
+        AiChange::NotSpam { messages } => {
+            (format!("mark {} as NOT spam (back to the Inbox)", count(messages)), Some(messages))
+        }
+        AiChange::DeleteForever { messages } => {
+            (format!("DELETE {} FOR GOOD; this cannot be undone", count(messages)), Some(messages))
+        }
         _ => (title, messages),
     };
     let mut out = format!("Suggestion {n}: {title}");
@@ -996,6 +1133,18 @@ pub fn proposal_text(n: usize, proposal: &AiProposal) -> String {
             | AiChange::Unsubscribe { .. }
             | AiChange::MoveToTrash { .. }
             | AiChange::DeleteContact { .. }
+            | AiChange::MarkFolderRead { .. }
+            | AiChange::NotSpam { .. }
+            | AiChange::DeleteForever { .. }
+            | AiChange::DeleteFolder { .. }
+            | AiChange::DeleteLabel { .. }
+            | AiChange::RemoveFilter { .. }
+            | AiChange::CancelScheduled { .. }
+            | AiChange::TrustSender { .. }
+            | AiChange::ChangeSendingAddress { .. }
+            | AiChange::CreateMaskedAddress { .. }
+            | AiChange::ChangeMaskedAddress { .. }
+            | AiChange::DeleteMaskedAddress { .. }
     ) {
         out.push_str("\n  Careful: only done when you say yes to this one suggestion.");
     } else if matches!(proposal.change, AiChange::DeleteEvent { .. }) {
@@ -1179,6 +1328,8 @@ mod tests {
 
     fn current() -> AiSettings {
         AiSettings {
+            chatgpt: false,
+            chatgpt_account: String::new(),
             enabled: false,
             service_id: String::new(),
             service_name: String::new(),
@@ -1364,6 +1515,7 @@ mod tests {
             has_key: active,
             consented: active,
             active,
+            chatgpt: false,
         };
         let s = AiSettings { services: vec![entry("openai", "Work", true), entry("s1", "Home", false)], ..current() };
         let text = services_text(&s);

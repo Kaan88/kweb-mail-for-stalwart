@@ -157,6 +157,7 @@ Usage:
                               left out; all are off until switched on
   kweb ai use <service-id>    make that service the one in use (its own consent goes with it)
   kweb ai remove <service-id> remove that service with its key and consent
+  kweb ai chatgpt [service-id] sign in with ChatGPT (a new service, or again for that one)
   kweb ai models [service-id] list the models of the service (the one in use, or that one);
                               uses $KWEB_AI_KEY if set, else the service's stored key
   kweb ai summary <message-id>
@@ -294,6 +295,10 @@ pub enum Ai {
     /// Removes the service with its key and consent.
     Remove {
         service: String,
+    },
+    /// Signs in with ChatGPT: a new service, or again for the ChatGPT service named.
+    ChatGpt {
+        service: Option<String>,
     },
     Summary {
         id: String,
@@ -940,13 +945,18 @@ fn ai(rest: &[String]) -> Result<Ai, String> {
             },
             "use" => one_arg("ai use", "service-id", rest).map(|service| Ai::Use { service }),
             "remove" => one_arg("ai remove", "service-id", rest).map(|service| Ai::Remove { service }),
+            "chatgpt" => match rest {
+                [] => Ok(Ai::ChatGpt { service: None }),
+                [one] => Ok(Ai::ChatGpt { service: Some(one.clone()) }),
+                [_, extra, ..] => Err(format!("unexpected argument '{extra}'")),
+            },
             other => Err(format!("ai takes {AI_COMMANDS}, not '{other}'")),
         },
     }
 }
 
 const AI_COMMANDS: &str =
-    "status, services, set, use, remove, models, summary, ideas, found, explain, chat-consent or chat";
+    "status, services, set, use, remove, chatgpt, models, summary, ideas, found, explain, chat-consent or chat";
 
 /// A message id, or `--text` and the words after it as one text (so quotes are optional).
 fn ai_chat(rest: &[String]) -> Result<Ai, String> {

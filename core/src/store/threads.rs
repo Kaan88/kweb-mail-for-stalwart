@@ -225,6 +225,7 @@ impl Store {
                    AND (?5 = 0 OR m.has_attachment = 1)
                    AND (?6 IS NULL OR m.received_at >= ?6)
                    AND (?7 = 0 OR m.is_unread = 1)
+                   AND (?8 IS NULL OR m.received_at < ?8)
                  ORDER BY m.received_at DESC, m.id DESC LIMIT ?4"
             );
             query_headers(
@@ -237,7 +238,8 @@ impl Store {
                     sql_limit,
                     narrow.has_attachment,
                     after,
-                    narrow.unread_only
+                    narrow.unread_only,
+                    narrow.before_secs
                 ],
                 account_id,
             )

@@ -372,6 +372,9 @@ impl Connection {
         if let Some(after) = narrow.after_secs {
             conditions.push(email::query::Filter::after(after).into());
         }
+        if let Some(before) = narrow.before_secs {
+            conditions.push(email::query::Filter::before(before).into());
+        }
         if narrow.unread_only {
             conditions.push(email::query::Filter::not_keyword("$seen").into());
         }

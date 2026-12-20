@@ -324,6 +324,43 @@
     <string name="chat_detail_cc">Cc</string>
     <string name="chat_detail_mail">Mail</string>
     <string name="chat_detail_phone">Phone</string>
+    <!-- Folder, label and filter-order cards (M14) -->
+    <string name="chat_rename_folder_q">Rename the folder “%1$s”?</string>
+    <string name="chat_move_folder_q">Move the folder “%1$s”?</string>
+    <string name="chat_delete_folder_q">Delete the folder “%1$s”?</string>
+    <string name="chat_folder_notify_on_q">Notify about new mail in “%1$s”?</string>
+    <string name="chat_folder_notify_off_q">Stop notifying about new mail in “%1$s”?</string>
+    <string name="chat_delete_label_q">Delete the label “%1$s”?</string>
+    <string name="chat_move_filter_q">Move the filter rule “%1$s”?</string>
+    <string name="chat_remove_filter_q">Remove the filter rule “%1$s”?</string>
+    <string name="chat_folder_renamed">Renamed the folder “%1$s”</string>
+    <string name="chat_folder_moved">Moved the folder “%1$s”</string>
+    <string name="chat_folder_deleted">Deleted the folder “%1$s”</string>
+    <string name="chat_folder_notify_on_done">New mail in “%1$s” notifies now</string>
+    <string name="chat_folder_notify_off_done">New mail in “%1$s” no longer notifies</string>
+    <string name="chat_label_deleted">Deleted the label “%1$s”</string>
+    <string name="chat_filter_moved">Moved the filter rule “%1$s”</string>
+    <string name="chat_filter_removed">Removed the filter rule “%1$s”</string>
+    <string name="chat_detail_position">Place</string>
+    <string name="chat_rule_position">%1$d of %2$d</string>
+    <string name="chat_delete_folder_warning">This deletes the empty folder. Undo makes an empty folder with this name again, as a new folder: its notification choice is not kept. It is done only when you tap Approve on this card.</string>
+    <string name="chat_delete_label_warning">This takes the label off your list in the app. Messages that carry it keep it on the server. It is done only when you tap Approve on this card.</string>
+    <string name="chat_remove_filter_warning">This removes the rule from your filters. It is done only when you tap Approve on this card.</string>
+    <!-- Sending addresses and masked addresses -->
+    <string name="chat_step_addresses">Looking at your addresses</string>
+    <string name="chat_change_sender_q">Change the sending address %1$s?</string>
+    <string name="chat_sender_changed">Changed the sending address %1$s</string>
+    <string name="chat_signature_warning">The new signature goes under every new mail you write from this address. It is changed only when you tap Approve on this card.</string>
+    <string name="chat_new_masked_q">Make a new masked address?</string>
+    <string name="chat_masked_created">Made a new masked address</string>
+    <string name="chat_new_masked_warning">Undo cannot take a new masked address back. When you no longer need it, delete it under Masked addresses in the settings.</string>
+    <string name="chat_change_masked_q">Change the masked address %1$s?</string>
+    <string name="chat_masked_changed">Changed the masked address %1$s</string>
+    <string name="chat_delete_masked_q">Delete the masked address %1$s?</string>
+    <string name="chat_masked_deleted">Deleted the masked address %1$s</string>
+    <string name="chat_delete_masked_warning">Mail to this address is turned away from then on. This cannot be undone, and the same address cannot be made again. It is done only when you tap Approve on this card.</string>
+    <string name="chat_detail_signature">Signature</string>
+    <string name="chat_detail_site">Site</string>
     <!-- A draft card: never taken for a sent mail -->
     <string name="chat_draft_badge">Draft — not sent</string>
     <string name="chat_draft_note">Save draft puts it in your Drafts. Nothing is sent: only you can send it, from Compose.</string>
@@ -343,4 +380,35 @@
     <string name="chat_draft_subject_long">The subject must be one line of at most 300 characters.</string>
     <string name="chat_draft_no_text">Write the message.</string>
     <string name="chat_draft_text_long">The message is too long: at most 12,000 characters.</string>
+    <string name="chat_mark_folder_read_q">Mark everything in “%1$s” read?</string>
+    <string name="chat_folder_marked_read">Marked everything in “%1$s” read</string>
+    <string name="chat_mark_folder_warning">Every unread message in this folder is marked read, older mail on the server too. Undo marks only the mail kept on the phone unread again. Done only when you tap Approve.</string>
+    <plurals name="chat_folder_unread">
+        <item quantity="one">%d message is unread now</item>
+        <item quantity="other">%d messages are unread now</item>
+    </plurals>
+    <plurals name="chat_not_spam_q">
+        <item quantity="one">Mark %d message as not spam?</item>
+        <item quantity="other">Mark %d messages as not spam?</item>
+    </plurals>
+    <plurals name="chat_not_spam_done">
+        <item quantity="one">Marked %d message as not spam</item>
+        <item quantity="other">Marked %d messages as not spam</item>
+    </plurals>
+    <plurals name="chat_not_spam_warning">
+        <item quantity="one">It goes back to the Inbox and the server learns from it. Done only when you tap Approve.</item>
+        <item quantity="other">They go back to the Inbox and the server learns from them. Done only when you tap Approve.</item>
+    </plurals>
+    <plurals name="chat_delete_forever_q">
+        <item quantity="one">Delete %d message for good?</item>
+        <item quantity="other">Delete %d messages for good?</item>
+    </plurals>
+    <plurals name="chat_delete_forever_done">
+        <item quantity="one">Deleted %d message for good</item>
+        <item quantity="other">Deleted %d messages for good</item>
+    </plurals>
+    <plurals name="chat_delete_forever_warning">
+        <item quantity="one">%d message is deleted for good. This cannot be undone. Done only when you tap Approve.</item>
+        <item quantity="other">%d messages are deleted for good. This cannot be undone. Done only when you tap Approve.</item>
+    </plurals>
 </resources>

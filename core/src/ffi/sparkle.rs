@@ -195,7 +195,7 @@ impl Core {
         let settings = assistant::load(&self.store, &*self.secrets, &account_id)?;
         logic::check_sparkle(&settings, &task)?;
         let prep = self.sparkle_prepare(&account_id, &task)?;
-        let endpoint = assistant::endpoint(&settings, &*self.secrets)?;
+        let endpoint = self.ai_endpoint(&settings)?;
         let host = assistant::settings::host_label(&assistant::settings::check_base_url(&settings.base_url)?);
         let reader = CoreReader { core: self, account_id: account_id.clone(), about: None, added: Vec::new() };
 
@@ -753,11 +753,21 @@ impl Reader for NoJunk<'_> {
         }
         Ok(self.inner.list(mailbox_id, limit)?.into_iter().filter(|m| self.shown(m)).collect())
     }
-    fn search(&self, query: &str, mailbox_id: Option<&str>, limit: u32) -> Result<crate::model::SearchResult> {
-        if mailbox_id.is_some_and(|id| self.hidden.contains(id)) {
-            return Ok(crate::model::SearchResult { messages: Vec::new(), from_cache: false });
+    fn search(
+        &self,
+        query: &str,
+        narrow: &crate::model::SearchFilter,
+        limit: u32,
+    ) -> Result<crate::model::SearchResult> {
+        // Folders asked for that are all hidden: nothing; hidden ones among others are left out.
+        let mut narrow = narrow.clone();
+        if !narrow.mailbox_ids.is_empty() {
+            narrow.mailbox_ids.retain(|id| !self.hidden.contains(id));
+            if narrow.mailbox_ids.is_empty() {
+                return Ok(crate::model::SearchResult { messages: Vec::new(), from_cache: false });
+            }
         }
-        let mut found = self.inner.search(query, mailbox_id, limit)?;
+        let mut found = self.inner.search(query, &narrow, limit)?;
         found.messages.retain(|m| self.shown(m));
         Ok(found)
     }
@@ -799,4 +809,7 @@ fn one_at_a_time(change: &crate::model::AiChange) -> bool {
         || crate::assistant::mail_acts::is_own(change)
         || crate::assistant::drafts::one_at_a_time(change)
         || crate::assistant::people::one_at_a_time(change)
+        || crate::assistant::scheduled::one_at_a_time(change)
+        || crate::assistant::pictures::one_at_a_time(change)
+        || crate::assistant::senders::one_at_a_time(change)
 }

@@ -15,15 +15,20 @@ pub mod abilities;
 pub mod catchup;
 pub mod changes;
 pub mod chat;
+pub mod chatgpt;
 pub mod drafts;
 pub mod events;
 pub mod insights;
 pub mod mail_acts;
 pub mod models;
 pub mod people;
+pub mod pictures;
 pub mod prompts;
 pub mod provider;
 pub mod request;
+pub mod responses;
+pub mod scheduled;
+pub mod senders;
 pub mod settings;
 pub mod sparkle;
 pub mod sse;
@@ -88,6 +93,10 @@ fn no_such_service() -> Error {
 fn view(stored: &Stored, service_id: &str, secrets: &dyn SecretStore) -> Result<AiSettings> {
     let mut s = stored.view(service_id);
     s.has_key = !s.service_id.is_empty() && stored_key(secrets, &s.service_id)?.is_some();
+    if s.chatgpt {
+        s.chatgpt_account =
+            chatgpt::stored(secrets, &key_name(&s.service_id))?.and_then(|g| g.email).unwrap_or_default();
+    }
     for entry in &mut s.services {
         entry.has_key = stored_key(secrets, &entry.id)?.is_some();
     }
@@ -172,6 +181,14 @@ pub fn save(
     if let Some(k) = &key {
         settings::check_key(k)?;
     }
+    // A ChatGPT sign-in keeps OpenAI's address and its grant: neither is the caller's to change.
+    let signed_in = !adds && stored.profile(&new.service_id).is_some_and(|p| p.chatgpt);
+    if signed_in {
+        if key.is_some() {
+            return Err(Error::invalid("a ChatGPT sign-in has no key to enter; sign in to ChatGPT again instead"));
+        }
+        new.base_url = chatgpt::API.to_string();
+    }
     stored.enabled = new.enabled;
     stored.allow_summaries = new.allow_summaries;
     stored.allow_drafts = new.allow_drafts;
@@ -219,6 +236,7 @@ pub fn save(
         tools_unsupported: before.tools_unsupported && same_service,
         // What the service listed; it says for which address, so a new one simply finds nothing.
         levels: before.levels,
+        chatgpt: signed_in,
     };
     match stored.profile_mut(&id) {
         Some(p) => *p = profile,
@@ -436,15 +454,86 @@ pub fn note_tools(
     write(store, account_id, &stored)
 }
 
-/// Where requests go: the settings, and the key of their service if there is one.
+/// Where requests go: the settings, and the key of their service if there is one. For a ChatGPT
+/// sign-in the address is OpenAI's whatever is stored, and the key is left out: the caller puts in
+/// a fresh access token with [`chatgpt::access`] (it may have to be refreshed over the network).
 pub fn endpoint(s: &AiSettings, secrets: &dyn SecretStore) -> Result<Endpoint> {
+    if s.chatgpt {
+        return Ok(Endpoint {
+            base_url: chatgpt::API.to_string(),
+            model: s.model.clone(),
+            effort: s.effort,
+            key: None,
+            responses: true,
+        });
+    }
     settings::check_base_url(&s.base_url)?;
     Ok(Endpoint {
         base_url: s.base_url.clone(),
         model: s.model.clone(),
         effort: s.effort,
         key: stored_key(secrets, &s.service_id)?,
+        responses: false,
     })
+}
+
+/// Stores a ChatGPT sign-in's grant: for `service_id` (empty: a new service, named "ChatGPT",
+/// with no model yet and nothing agreed to), which becomes the one in use. Signing in again to a
+/// service keeps its model and consent: the address does not change. A `service_id` that is not a
+/// ChatGPT sign-in is `Error::Invalid`. Local.
+pub fn signed_in(
+    store: &Store,
+    secrets: &dyn SecretStore,
+    account_id: &str,
+    service_id: &str,
+    grant: &chatgpt::Grant,
+) -> Result<AiSettings> {
+    let _guard = lock_settings();
+    let mut stored = read(store, secrets, account_id)?;
+    let id = if service_id.is_empty() {
+        let id = stored.new_id().ok_or_else(|| {
+            Error::invalid(format!("there are already {MAX_SERVICES} services; remove one before adding another"))
+        })?;
+        stored.services.push(Profile {
+            id: id.clone(),
+            name: "ChatGPT".into(),
+            base_url: chatgpt::API.into(),
+            chatgpt: true,
+            ..Profile::default()
+        });
+        id
+    } else {
+        match stored.profile(service_id) {
+            Some(p) if p.chatgpt => service_id.to_string(),
+            Some(_) => return Err(Error::invalid("this service is not a ChatGPT sign-in")),
+            None => return Err(no_such_service()),
+        }
+    };
+    secrets.set(key_name(&id), grant.to_json()).map_err(|_| key_store_error())?;
+    stored.active = id.clone();
+    write(store, account_id, &stored)?;
+    view(&stored, &id, secrets)
+}
+
+/// The ChatGPT grants of every stored service (to end them at OpenAI before a reset), or of
+/// `service_id` alone. Local.
+pub fn chatgpt_grants(
+    store: &Store,
+    secrets: &dyn SecretStore,
+    account_id: &str,
+    service_id: Option<&str>,
+) -> Result<Vec<chatgpt::Grant>> {
+    let stored = read(store, secrets, account_id)?;
+    let mut grants = Vec::new();
+    for p in stored.services.iter().filter(|p| p.chatgpt && service_id.is_none_or(|id| id == p.id)) {
+        grants.extend(chatgpt::stored(secrets, &key_name(&p.id))?);
+    }
+    Ok(grants)
+}
+
+/// Whether the stored service `service_id` is a ChatGPT sign-in. Local.
+pub fn is_chatgpt(store: &Store, secrets: &dyn SecretStore, account_id: &str, service_id: &str) -> Result<bool> {
+    Ok(read(store, secrets, account_id)?.profile(service_id).is_some_and(|p| p.chatgpt))
 }
 
 /// How many stops for runs that were not running are remembered.
@@ -589,6 +678,60 @@ mod tests {
     /// `s` as the stored service `id`.
     fn as_service(s: AiSettings, id: &str) -> AiSettings {
         AiSettings { service_id: id.into(), ..s }
+    }
+
+    fn grant(email: &str) -> chatgpt::Grant {
+        chatgpt::Grant {
+            client_id: "issued".into(),
+            access: "tok-a".into(),
+            refresh: "tok-r".into(),
+            id_token: None,
+            expires_at: i64::MAX / 2,
+            scope: "openid chatgpt.tokens.use.direct".into(),
+            email: Some(email.into()),
+            token_url: "https://auth.openai.com/oauth/token".into(),
+            revoke_url: None,
+        }
+    }
+
+    #[test]
+    fn a_chatgpt_sign_in_is_a_service_whose_address_and_grant_a_save_cannot_change() {
+        let (store, secrets) = rig();
+        let first = signed_in(&store, &secrets, "a", "", &grant("me@example.org")).unwrap();
+        assert!(first.chatgpt && first.has_key);
+        assert_eq!(first.base_url, chatgpt::API);
+        assert_eq!((first.service_name.as_str(), first.model.as_str()), ("ChatGPT", ""));
+        assert_eq!(first.chatgpt_account, "me@example.org");
+        assert!(!first.consented);
+        let id = first.service_id.clone();
+        // A save picks the model and agrees; the address stays OpenAI's whatever the caller sends.
+        let picked =
+            AiSettings { model: "gpt-x".into(), base_url: "https://elsewhere.example/v1".into(), ..first.clone() };
+        let saved = save(&store, &secrets, "a", picked.clone(), None).unwrap();
+        assert_eq!(saved.base_url, chatgpt::API);
+        assert!(saved.chatgpt && saved.has_key);
+        let agreed = save(&store, &secrets, "a", AiSettings { consented: true, ..saved }, None).unwrap();
+        assert!(agreed.consented);
+        // No key can be typed over the grant, nor removed with a blank one.
+        assert!(save(&store, &secrets, "a", agreed.clone(), Some("sk-1".into())).is_err());
+        assert!(save(&store, &secrets, "a", agreed.clone(), Some(String::new())).is_err());
+        // The endpoint is the Responses API at OpenAI, the token put in by the caller.
+        let ep = endpoint(&agreed, &secrets).unwrap();
+        assert!(ep.responses && ep.key.is_none());
+        assert_eq!(ep.base_url, chatgpt::API);
+        // Signing in again keeps the model and the consent, and replaces the grant.
+        let again = signed_in(&store, &secrets, "a", &id, &grant("me@example.org")).unwrap();
+        assert!(again.consented && again.model == "gpt-x");
+        // A service with a key is never made a ChatGPT one, and a save never makes one.
+        let keyed = save(&store, &secrets, "a", on(), Some("sk-1".into())).unwrap();
+        assert!(!keyed.chatgpt);
+        assert!(signed_in(&store, &secrets, "a", &keyed.service_id, &grant("x@y")).is_err());
+        let new = save(&store, &secrets, "a", AiSettings { chatgpt: true, ..on() }, None).unwrap();
+        assert!(!new.chatgpt);
+        // Removing it removes the grant with it, as every other key.
+        assert_eq!(chatgpt_grants(&store, &secrets, "a", Some(&id)).unwrap().len(), 1);
+        remove(&store, &secrets, "a", &id).unwrap();
+        assert_eq!(key(&secrets, &key_name(&id)), None);
     }
 
     fn listed(model: &str, efforts: &[AiEffort]) -> AiModelList {

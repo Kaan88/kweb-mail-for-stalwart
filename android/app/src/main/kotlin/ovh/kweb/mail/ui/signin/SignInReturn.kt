@@ -21,6 +21,9 @@ object SignInReturn {
     /** Must match the scheme of [SignInReturnActivity]'s intent filter in the manifest. */
     const val REDIRECT_URI = "ovh.kweb.mail:/oauth/callback"
 
+    /** Where a ChatGPT sign-in's loopback page sends the browser (the core's `chatgpt::RETURN_URL`): it only brings the app back. */
+    const val CHATGPT_RETURN = "ovh.kweb.mail:/oauth/chatgpt"
+
     private val urls = Channel<String>(Channel.CONFLATED)
     private val counter = AtomicLong(0)
 
@@ -71,7 +74,8 @@ object SignInReturn {
 class SignInReturnActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        intent?.data?.let { SignInReturn.deliver(it.toString()) }
+        // A ChatGPT sign-in finishes in the core (its loopback listener has the code); this link carries nothing.
+        intent?.data?.toString()?.takeUnless { it.startsWith(SignInReturn.CHATGPT_RETURN) }?.let { SignInReturn.deliver(it) }
         startActivity(
             Intent(this, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),

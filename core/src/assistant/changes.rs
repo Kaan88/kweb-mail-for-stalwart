@@ -15,7 +15,7 @@ use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime};
 use serde_json::Value;
 
 use super::{
-    abilities, drafts, events, mail_acts, people, prompts, tasks,
+    abilities, drafts, events, mail_acts, people, pictures, prompts, scheduled, senders, tasks,
     tools::{
         bool_arg, check_id, id_arg, int_arg, optional_id, text_arg, zone_of, Env, Look, Reader, ACTIONS_OFF,
         MESSAGES_PER_CHANGE, NO_FOLDER, NO_MESSAGE,
@@ -25,7 +25,7 @@ use crate::{
     compose::rules,
     model::{
         Action, Address, AiActionMode, AiApplied, AiChange, AiContactFields, AiMessageRef, AiRisk, AiToolKind,
-        AwayMessage, Calendar, EventInput, Mailbox, MessageHeader,
+        AwayMessage, Calendar, EventInput, Frequency, Mailbox, MessageHeader, RepeatRule,
     },
     Error, Result,
 };
@@ -110,6 +110,17 @@ pub trait Writer {
     fn report_spam(&self, ids: &[String], is_spam: bool) -> Result<()>;
     /// Moves the messages to the Trash (never destroys one).
     fn move_to_trash(&self, ids: &[String]) -> Result<()>;
+    /// Marks every unread message of the folder read, as the folder's own "Mark all read" does,
+    /// and returns the ids of the ones the phone kept: an Undo marks exactly those unread again.
+    fn mark_folder_read(&self, _mailbox_id: &str) -> Result<Vec<String>> {
+        Err(Error::invalid("mail cannot be changed here"))
+    }
+    /// Deletes these messages for good: at most [`mail_acts::DESTROY_MOST`], and only while each
+    /// is in the Trash or Junk and nowhere else. The one way the assistant deletes mail; it is
+    /// never part of `submit_all`.
+    fn destroy_messages(&self, _ids: &[String]) -> Result<()> {
+        Err(Error::invalid("mail cannot be deleted here"))
+    }
     /// Answers an invitation; the server sends the reply to the organiser. With `expect`, only
     /// while the user's answer is still that one.
     fn respond_to_event(&self, id: &str, answer: &str, expect: Option<&str>) -> Result<()>;
@@ -170,6 +181,69 @@ pub trait Writer {
     /// Deletes a contact the chat made, only while it still shows `fields`.
     fn remove_new_contact(&self, _id: &str, _fields: &AiContactFields) -> Result<()> {
         Err(Error::invalid("contacts cannot be changed here"))
+    }
+    /// Renames a folder from `from` to `to`, only while it is still named `from`; already `to` is done.
+    fn rename_folder(&self, _id: &str, _from: &str, _to: &str) -> Result<()> {
+        Err(Error::invalid("folders cannot be changed here"))
+    }
+    /// Moves a folder from the parent `from` into `to` (None: the top level), only while it is still
+    /// in `from`; already in `to` is done.
+    fn move_folder(&self, _id: &str, _from: Option<&str>, _to: Option<&str>) -> Result<()> {
+        Err(Error::invalid("folders cannot be changed here"))
+    }
+    /// Deletes a folder without its mail: refused while it holds mail or folders.
+    fn delete_folder(&self, _id: &str) -> Result<()> {
+        Err(Error::invalid("folders cannot be changed here"))
+    }
+    /// Switches new-mail notifications of a folder on or off, as the folder's bell in the app does.
+    fn set_folder_notify(&self, _id: &str, _on: bool) -> Result<()> {
+        Err(Error::invalid("folders cannot be changed here"))
+    }
+    /// Takes a label off the user's list, as the app's own delete does (mail keeps the keyword).
+    fn delete_label(&self, _id: &str) -> Result<()> {
+        Err(Error::invalid("labels cannot be changed here"))
+    }
+    /// Puts a label back on the list, only while no label has its id or its name.
+    fn restore_label(&self, _label: &crate::model::Label) -> Result<()> {
+        Err(Error::invalid("labels cannot be changed here"))
+    }
+    /// Takes a scheduled message back through the app's own cancel: not sent, a draft in Drafts
+    /// again. Never sends anything.
+    fn cancel_scheduled(&self, _id: &str) -> Result<()> {
+        Err(Error::invalid("scheduled messages cannot be changed here"))
+    }
+    /// Lets remote pictures in mail from `address` load without a tap (the user's own account).
+    fn trust_sender(&self, _address: &str) -> Result<()> {
+        Err(Error::invalid("the trusted senders cannot be changed here"))
+    }
+    /// Takes `address` off the trusted senders.
+    fn untrust_sender(&self, _address: &str) -> Result<()> {
+        Err(Error::invalid("the trusted senders cannot be changed here"))
+    }
+    /// The addresses the user sends as, as the server has them now (`senders` checks them).
+    fn identities_now(&self) -> Result<Vec<crate::model::IdentityDetail>> {
+        Err(Error::invalid("sending addresses cannot be changed here"))
+    }
+    /// Writes the name, reply-to and signature of the sending address `id` as given; the server
+    /// keeps what does not differ. Never its address.
+    fn save_identity(&self, _id: &str, _fields: &crate::model::AiIdentityFields) -> Result<()> {
+        Err(Error::invalid("sending addresses cannot be changed here"))
+    }
+    /// The masked addresses as the server has them now.
+    fn masked_now(&self) -> Result<crate::model::MaskedAddresses> {
+        Err(Error::invalid("masked addresses cannot be changed here"))
+    }
+    /// Has the server make a masked address with this note and site; returns the address.
+    fn create_masked_address(&self, _description: &str, _for_domain: &str) -> Result<String> {
+        Err(Error::invalid("masked addresses cannot be changed here"))
+    }
+    /// Switches a masked address on or off and, with `description`, changes its note.
+    fn update_masked_address(&self, _id: &str, _enabled: bool, _description: Option<&str>) -> Result<()> {
+        Err(Error::invalid("masked addresses cannot be changed here"))
+    }
+    /// Deletes a masked address for good.
+    fn delete_masked_address(&self, _id: &str) -> Result<()> {
+        Err(Error::invalid("masked addresses cannot be changed here"))
     }
 }
 
@@ -256,6 +330,10 @@ pub enum Undo {
         ids: Vec<String>,
         back: Vec<Action>,
     },
+    /// Messages the chat marked not spam, reported as spam again (back into Junk).
+    Spam {
+        ids: Vec<String>,
+    },
     /// A block rule taken out again (the filters as they were), and the filters stopped again when
     /// they did not run before.
     Unblock {
@@ -293,6 +371,53 @@ pub enum Undo {
     RecreateContact {
         raw: String,
     },
+    /// A folder renamed back from `from` to `to`, only while it is still named `from`.
+    FolderName {
+        id: String,
+        from: String,
+        to: String,
+    },
+    /// A folder moved back from the parent `from` to `to` (None: the top level), only while it is
+    /// still in `from`.
+    FolderParent {
+        id: String,
+        from: Option<String>,
+        to: Option<String>,
+    },
+    /// A deleted empty folder made again, empty, with its name in its place (a new id).
+    RecreateFolder {
+        name: String,
+        parent_id: Option<String>,
+    },
+    /// A folder's notifications switched back to `on`.
+    FolderNotify {
+        id: String,
+        on: bool,
+    },
+    /// A label put back on the list.
+    RestoreLabel {
+        label: crate::model::Label,
+    },
+    /// A sender trusted with pictures again.
+    Trust {
+        address: String,
+    },
+    /// A sender the chat trusted taken off the list again.
+    Untrust {
+        address: String,
+    },
+    /// A sending address set back to `before`, only while it still shows `after`.
+    IdentityRestore {
+        id: String,
+        before: crate::model::AiIdentityFields,
+        after: crate::model::AiIdentityFields,
+    },
+    /// A masked address set back to `before`, only while it still shows `after`.
+    MaskedRestore {
+        id: String,
+        before: crate::model::AiMaskedFields,
+        after: crate::model::AiMaskedFields,
+    },
 }
 
 /// More messages than this in one change and its card warns ([`AiRisk::Confirm`]).
@@ -320,6 +445,24 @@ const NO_CALENDAR: &str = "there is no such calendar; use an id from list_events
 const READ_ONLY: &str = "that calendar cannot be added to";
 const NO_WRITABLE: &str = "the user has no calendar that can be added to";
 const BAD_START: &str = "the argument 'start' must be a local date and time such as 2026-11-12T10:00:00";
+/// The most reminders of a new entry, and how long before its start one may be (four weeks).
+pub(super) const REMINDERS: usize = 3;
+const MOST_REMINDER: u64 = 40_320;
+/// The most of a repeat: every this many days, weeks, months or years; this many times.
+const MOST_INTERVAL: u64 = 99;
+const MOST_COUNT: u64 = 999;
+const WEEKDAYS: [&str; 7] = ["mo", "tu", "we", "th", "fr", "sa", "su"];
+const BAD_REPEAT: &str = "the argument 'repeat' must be an object with a frequency";
+const BAD_FREQUENCY: &str = "the repeat's 'frequency' must be daily, weekly, monthly or yearly";
+const BAD_INTERVAL: &str = "the repeat's 'interval' must be between 1 and 99";
+const BAD_WEEKDAYS: &str = "the repeat's 'weekdays' must be a list of mo, tu, we, th, fr, sa, su";
+const WEEKDAYS_WEEKLY: &str = "weekdays can only be given for a weekly repeat";
+const BAD_UNTIL: &str = "the repeat's 'until' must be a local date such as 2026-12-31, on or after the start";
+const BAD_COUNT: &str = "the repeat's 'count' must be between 1 and 999";
+const UNTIL_OR_COUNT: &str = "a repeat ends on a date or after a number of times, not both";
+const BAD_REMINDERS: &str =
+    "the argument 'reminders' must be a list of at most 3 numbers of minutes before the start, each at most 40320";
+const UNDATED: &str = "a task without a due date cannot repeat or have reminders";
 const NOT_A_CHANGE: &str = "that tool suggests no change";
 const GONE: &str = "one of these messages is no longer there";
 
@@ -357,7 +500,14 @@ pub fn propose(reader: &dyn Reader, env: &Env<'_>, kind: AiToolKind, args: &serd
         | AiToolKind::SetAway
         | AiToolKind::EndAway
         | AiToolKind::CreateLabel
-        | AiToolKind::CreateFolder => return abilities::propose(&look, env, kind, args),
+        | AiToolKind::CreateFolder
+        | AiToolKind::RenameFolder
+        | AiToolKind::MoveFolder
+        | AiToolKind::DeleteFolder
+        | AiToolKind::FolderNotifications
+        | AiToolKind::DeleteLabel
+        | AiToolKind::MoveFilter
+        | AiToolKind::RemoveFilter => return abilities::propose(&look, env, kind, args),
         AiToolKind::MarkTask | AiToolKind::ChangeTaskDue | AiToolKind::DeleteTask => {
             return tasks::propose(&look, env, kind, args)
         }
@@ -366,11 +516,22 @@ pub fn propose(reader: &dyn Reader, env: &Env<'_>, kind: AiToolKind, args: &serd
         | AiToolKind::ReportSpam
         | AiToolKind::BlockSender
         | AiToolKind::Unsubscribe
-        | AiToolKind::MoveToTrash => return mail_acts::propose(&look, env, kind, args),
+        | AiToolKind::MoveToTrash
+        | AiToolKind::MarkFolderRead
+        | AiToolKind::NotSpam
+        | AiToolKind::DeleteForever => return mail_acts::propose(&look, env, kind, args),
         AiToolKind::SaveDraft => return drafts::propose(&look, env, args),
         AiToolKind::AddContact | AiToolKind::ChangeContact | AiToolKind::DeleteContact => {
             return people::propose(&look, kind, args)
         }
+        AiToolKind::CancelScheduled => return scheduled::propose(&look, args),
+        AiToolKind::TrustSender | AiToolKind::UntrustSender => {
+            return pictures::propose(&look, kind == AiToolKind::UntrustSender, args)
+        }
+        AiToolKind::ChangeSendingAddress
+        | AiToolKind::CreateMaskedAddress
+        | AiToolKind::ChangeMaskedAddress
+        | AiToolKind::DeleteMaskedAddress => return senders::propose(&look, kind, args),
         _ => return refuse(NOT_A_CHANGE),
     }
     let ids = ids_arg(args)?;
@@ -540,6 +701,8 @@ fn new_event(look: &Look<'_>, env: &Env<'_>, args: &Value) -> Result<AiChange> {
         (false, true) => minutes.map_or(1, |m| m.div_ceil(1_440)) * 86_400,
         (false, false) => minutes.unwrap_or(60) * 60,
     };
+    let repeat = repeat_arg(args, start.date())?;
+    let alert_minutes = reminders_arg(args)?;
     let calendars = look.calendars()?;
     let calendar = calendar_for(&calendars, optional_id(args, "calendar_id")?.as_deref())?;
     Ok(AiChange::AddEvent {
@@ -553,15 +716,15 @@ fn new_event(look: &Look<'_>, env: &Env<'_>, args: &Value) -> Result<AiChange> {
             duration_secs,
             all_day,
             is_task,
-            repeat: None,
-            alert_minutes: Vec::new(),
+            repeat,
+            alert_minutes,
         },
         calendar_name: calendar.name.clone(),
     })
 }
 
-/// A new task: a title, a due date or time if there is one, no repeat, nobody invited, in a
-/// calendar the user may write to. The same change as an event with `is_task`, so it is applied,
+/// A new task: a title, a due date or time if there is one (and with one, perhaps a repeat and
+/// reminders), nobody invited, in a calendar the user may write to. The same change as an event with `is_task`, so it is applied,
 /// taken back and (in a chat the user switched to automatic) done by the same path.
 fn new_task(look: &Look<'_>, env: &Env<'_>, args: &Value) -> Result<AiChange> {
     zone_of(env.zone)?;
@@ -586,6 +749,11 @@ fn new_task(look: &Look<'_>, env: &Env<'_>, args: &Value) -> Result<AiChange> {
             }
         },
     };
+    let (repeat, alert_minutes) = match parse_start(&start) {
+        Some((due, _)) => (repeat_arg(args, due.date())?, reminders_arg(args)?),
+        None if has_arg(args, "repeat") || has_arg(args, "reminders") => return refuse(UNDATED),
+        None => (None, Vec::new()),
+    };
     let calendars = look.calendars()?;
     let calendar = calendar_for(&calendars, optional_id(args, "calendar_id")?.as_deref())?;
     Ok(AiChange::AddEvent {
@@ -599,11 +767,145 @@ fn new_task(look: &Look<'_>, env: &Env<'_>, args: &Value) -> Result<AiChange> {
             duration_secs: 0,
             all_day,
             is_task: true,
-            repeat: None,
-            alert_minutes: Vec::new(),
+            repeat,
+            alert_minutes,
         },
         calendar_name: calendar.name.clone(),
     })
+}
+
+/// An argument that is given (not left out, not null).
+fn has_arg(args: &Value, key: &str) -> bool {
+    !matches!(args.get(key), None | Some(Value::Null))
+}
+
+/// The repeat of a new entry whose first day is `first`: None when it is left out.
+fn repeat_arg(args: &Value, first: NaiveDate) -> Result<Option<RepeatRule>> {
+    let repeat = match args.get("repeat") {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::Object(repeat)) => Value::Object(repeat.clone()),
+        Some(_) => return refuse(BAD_REPEAT),
+    };
+    let frequency = match text_arg(&repeat, "frequency").map_err(|_| Error::invalid(BAD_FREQUENCY))? {
+        None => return refuse(BAD_REPEAT),
+        Some(text) => match text.trim().to_ascii_lowercase().as_str() {
+            "daily" => Frequency::Daily,
+            "weekly" => Frequency::Weekly,
+            "monthly" => Frequency::Monthly,
+            "yearly" => Frequency::Yearly,
+            _ => return refuse(BAD_FREQUENCY),
+        },
+    };
+    let interval = int_arg(&repeat, "interval").map_err(|_| Error::invalid(BAD_INTERVAL))?.unwrap_or(1);
+    if !(1..=MOST_INTERVAL).contains(&interval) {
+        return refuse(BAD_INTERVAL);
+    }
+    let by_day = match repeat.get("weekdays") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(days)) => {
+            let mut named = Vec::new();
+            for day in days {
+                let day = day.as_str().map(|d| d.trim().to_ascii_lowercase()).unwrap_or_default();
+                let Some(at) = WEEKDAYS.iter().position(|w| *w == day) else { return refuse(BAD_WEEKDAYS) };
+                named.push(at);
+            }
+            named.sort_unstable();
+            named.dedup();
+            named.into_iter().map(|at| WEEKDAYS[at].to_string()).collect()
+        }
+        Some(_) => return refuse(BAD_WEEKDAYS),
+    };
+    let until = match text_arg(&repeat, "until").map_err(|_| Error::invalid(BAD_UNTIL))? {
+        None => None,
+        Some(text) if text.trim().is_empty() => None,
+        Some(text) => match parse_start(text.trim()) {
+            Some((at, true)) => Some(at.date().format("%Y-%m-%d").to_string()),
+            _ => return refuse(BAD_UNTIL),
+        },
+    };
+    let count = int_arg(&repeat, "count").map_err(|_| Error::invalid(BAD_COUNT))?;
+    if count.is_some_and(|c| !(1..=MOST_COUNT).contains(&c)) {
+        return refuse(BAD_COUNT);
+    }
+    let rule = RepeatRule { frequency, interval: interval as u32, by_day, until, count: count.map(|c| c as u32) };
+    repeat_fits(&rule, first)?;
+    Ok(Some(rule))
+}
+
+/// Whether a repeat is one a card can show and the calendar takes, for an entry whose first day
+/// is `first`. Checked when it is suggested and again at the tap.
+fn repeat_fits(rule: &RepeatRule, first: NaiveDate) -> Result<()> {
+    if !(1..=MOST_INTERVAL).contains(&u64::from(rule.interval)) {
+        return refuse(BAD_INTERVAL);
+    }
+    if rule.by_day.iter().any(|d| !WEEKDAYS.contains(&d.as_str())) {
+        return refuse(BAD_WEEKDAYS);
+    }
+    if !rule.by_day.is_empty() && rule.frequency != Frequency::Weekly {
+        return refuse(WEEKDAYS_WEEKLY);
+    }
+    if let Some(until) = &rule.until {
+        match parse_start(until) {
+            Some((at, true)) if at.date() >= first => {}
+            _ => return refuse(BAD_UNTIL),
+        }
+    }
+    if rule.count.is_some_and(|c| !(1..=MOST_COUNT).contains(&u64::from(c))) {
+        return refuse(BAD_COUNT);
+    }
+    if rule.until.is_some() && rule.count.is_some() {
+        return refuse(UNTIL_OR_COUNT);
+    }
+    Ok(())
+}
+
+/// The reminders of a new entry, minutes before its start, soonest last, each once.
+fn reminders_arg(args: &Value) -> Result<Vec<u32>> {
+    let list = match args.get("reminders") {
+        None | Some(Value::Null) => return Ok(Vec::new()),
+        Some(Value::Array(list)) if list.len() <= 4 * REMINDERS => list,
+        Some(_) => return refuse(BAD_REMINDERS),
+    };
+    let mut minutes = Vec::new();
+    for item in list {
+        let one = json_minutes(item).ok_or_else(|| Error::invalid(BAD_REMINDERS))?;
+        if !minutes.contains(&one) {
+            minutes.push(one);
+        }
+    }
+    minutes.sort_unstable_by(|a, b| b.cmp(a));
+    reminders_fit(&minutes)?;
+    Ok(minutes)
+}
+
+fn json_minutes(item: &Value) -> Option<u32> {
+    let n = int_arg(&serde_json::json!({ "m": item }), "m").ok()??;
+    (n <= MOST_REMINDER).then_some(n as u32)
+}
+
+/// At most three reminders, each once, none further ahead than four weeks.
+fn reminders_fit(minutes: &[u32]) -> Result<()> {
+    let distinct: HashSet<&u32> = minutes.iter().collect();
+    if minutes.len() > REMINDERS
+        || distinct.len() != minutes.len()
+        || minutes.iter().any(|m| u64::from(*m) > MOST_REMINDER)
+    {
+        return refuse(BAD_REMINDERS);
+    }
+    Ok(())
+}
+
+/// What the card of a new entry promised beyond its time and calendar: a repeat and reminders
+/// as a suggestion can make them, and neither on a task without a due date.
+fn extras_fit(input: &EventInput) -> Result<()> {
+    if input.repeat.is_none() && input.alert_minutes.is_empty() {
+        return Ok(());
+    }
+    let Some((start, _)) = parse_start(&input.start) else { return refuse(UNDATED) };
+    if let Some(rule) = &input.repeat {
+        repeat_fits(rule, start.date())?;
+    }
+    reminders_fit(&input.alert_minutes)
 }
 
 fn messages_of(change: &AiChange) -> &[AiMessageRef] {
@@ -637,6 +939,15 @@ pub fn risk(change: &AiChange) -> AiRisk {
     if people::is_own(change) {
         return people::risk(change);
     }
+    if scheduled::is_own(change) {
+        return scheduled::risk(change);
+    }
+    if pictures::is_own(change) {
+        return pictures::risk(change);
+    }
+    if senders::is_own(change) {
+        return senders::risk(change);
+    }
     if messages_of(change).len() > CONFIRM_ABOVE {
         AiRisk::Confirm
     } else {
@@ -651,8 +962,9 @@ pub fn risk(change: &AiChange) -> AiRisk {
 ///
 /// A new calendar entry is named too (owner), a new task included (`add_task` makes the same
 /// `AddEvent` with `is_task`): it is made in the user's own calendar, has no
-/// participants (so saving mails no invitation: `EventInput` has no way to name any), does not
-/// repeat, and its Undo deletes it again. Anything in a shared calendar is not a change of the
+/// participants (so saving mails no invitation: `EventInput` has no way to name any), and its
+/// Undo deletes it again. One that repeats is not named: it always waits for the user's tap
+/// (M14), since it fills the calendar far ahead. Reminders alone do not change that. Anything in a shared calendar is not a change of the
 /// chat at all. Marking a task, a new due time and deleting a task (`tasks`) are changes of the
 /// chat that always ask (owner, 2026-12-06: task titles can come from invitations); a new kind
 /// asks until it is named here.
@@ -660,17 +972,21 @@ pub fn risk(change: &AiChange) -> AiRisk {
 /// A filter rule, the away message, a new label and a new folder (`abilities`) are never named
 /// (owner, 2026-12-06): they change what happens to mail still to come, or what others receive.
 /// Neither is a draft nor any change of a contact (`drafts`, `people`; owner, 2026-12-06).
+/// Nor taking a scheduled message back or a change of the trusted senders (`scheduled`,
+/// `pictures`; M14): the first is a Confirm card, and pictures tell a sender the mail was opened.
+/// Nor any change of a sending address or a masked address (`senders`; M14): what others receive
+/// from the user, and where their replies go, is never changed without a tap.
 pub fn automatic(change: &AiChange, risk: AiRisk) -> bool {
     risk == AiRisk::Change
-        && matches!(
-            change,
+        && match change {
             AiChange::MarkRead { .. }
-                | AiChange::Star { .. }
-                | AiChange::Tag { .. }
-                | AiChange::Archive { .. }
-                | AiChange::Move { .. }
-                | AiChange::AddEvent { .. }
-        )
+            | AiChange::Star { .. }
+            | AiChange::Tag { .. }
+            | AiChange::Archive { .. }
+            | AiChange::Move { .. } => true,
+            AiChange::AddEvent { input, .. } => input.repeat.is_none(),
+            _ => false,
+        }
 }
 
 /// The one mail action a change means for one message; None for a tag and a calendar entry.
@@ -754,6 +1070,15 @@ pub fn apply(reader: &dyn Reader, writer: &dyn Writer, change: &AiChange) -> App
     if people::is_own(change) {
         return people::apply(&Look(reader), writer, change);
     }
+    if scheduled::is_own(change) {
+        return scheduled::apply(&Look(reader), writer, change);
+    }
+    if pictures::is_own(change) {
+        return pictures::apply(&Look(reader), writer, change);
+    }
+    if senders::is_own(change) {
+        return senders::apply(writer, change);
+    }
     // The inverse is complete before anything is done.
     match plan(&Look(reader), change) {
         Err(e) => Applied { result: Err(e), undo: None },
@@ -783,10 +1108,9 @@ pub fn apply(reader: &dyn Reader, writer: &dyn Writer, change: &AiChange) -> App
 
 fn plan(look: &Look<'_>, change: &AiChange) -> Result<Plan> {
     if let AiChange::AddEvent { input, .. } = change {
-        // The card promised an entry that does not repeat, in a calendar that is still there.
-        if input.repeat.is_some() {
-            return refuse(NOT_A_CHANGE);
-        }
+        // The card promised a repeat and reminders a suggestion can make, in a calendar that is
+        // still there.
+        extras_fit(input)?;
         calendar_for(&look.calendars()?, Some(&input.calendar_id))?;
         return Ok(Plan::Event(input.clone()));
     }
@@ -880,11 +1204,21 @@ pub fn undo(writer: &dyn Writer, undo: &Undo) -> Result<()> {
             writer.report_spam(ids, false)?;
             writer.submit_all(back)
         }
+        Undo::Spam { ids } => writer.report_spam(ids, true),
         Undo::Answer { id, answer, expect } => writer.respond_to_event(id, answer, Some(expect)),
         Undo::Draft { saved } => writer.discard_chat_draft(saved),
         Undo::NewContact { id, fields } => writer.remove_new_contact(id, fields),
         Undo::ContactRestore { id, props, after } => writer.restore_contact(id, props, after),
         Undo::RecreateContact { raw } => writer.recreate_contact(raw).map(|_| ()),
+        Undo::FolderName { id, from, to } => writer.rename_folder(id, from, to),
+        Undo::FolderParent { id, from, to } => writer.move_folder(id, from.as_deref(), to.as_deref()),
+        Undo::RecreateFolder { name, parent_id } => writer.create_folder(name, parent_id.as_deref()).map(|_| ()),
+        Undo::FolderNotify { id, on } => writer.set_folder_notify(id, *on),
+        Undo::RestoreLabel { label } => writer.restore_label(label),
+        Undo::Trust { address } => writer.trust_sender(address),
+        Undo::Untrust { address } => writer.untrust_sender(address),
+        Undo::IdentityRestore { id, before, after } => senders::undo_identity(writer, id, before, after),
+        Undo::MaskedRestore { id, before, after } => senders::undo_masked(writer, id, before, after),
         Undo::Unblock { before, after, previous_active, filters_id, away_was_on } => {
             mail_acts::unblock_rules(writer, before, after)?;
             match filters_id {
@@ -927,6 +1261,14 @@ pub fn may_retry(undo: &Undo) -> bool {
             | Undo::NewContact { .. }
             | Undo::ContactRestore { .. }
             | Undo::RecreateContact { .. }
+            | Undo::FolderName { .. }
+            | Undo::FolderParent { .. }
+            | Undo::FolderNotify { .. }
+            | Undo::RestoreLabel { .. }
+            | Undo::Trust { .. }
+            | Undo::Untrust { .. }
+            | Undo::IdentityRestore { .. }
+            | Undo::MaskedRestore { .. }
     )
 }
 
@@ -1514,18 +1856,119 @@ mod tests {
         assert_eq!(record, Some(Undo::Event { id: "ev-new".into() }));
         undo(&fake, &record.unwrap()).unwrap();
         assert_eq!(submitted(&fake)[1], Call::DeleteEvent("ev-new".into()));
-        // A record that repeats is not what a card can show: it is not saved.
-        let mut odd = input.clone();
-        odd.repeat = Some(crate::model::RepeatRule {
-            frequency: crate::model::Frequency::Daily,
-            interval: 1,
-            by_day: vec![],
-            until: None,
-            count: None,
-        });
-        let applied = apply(&fake, &fake, &AiChange::AddEvent { input: odd, calendar_name: "Home".into() });
-        assert!(applied.result.is_err() && applied.undo.is_none());
+        // A record whose repeat or reminders a suggestion cannot make is not saved.
+        let rule = RepeatRule { frequency: Frequency::Monthly, interval: 1, by_day: vec![], until: None, count: None };
+        let odd_rules = [
+            RepeatRule { by_day: vec!["mo".into()], ..rule.clone() },
+            RepeatRule { interval: 0, ..rule.clone() },
+            RepeatRule { until: Some("2026-11-19".into()), ..rule.clone() },
+            RepeatRule { until: Some("2026-12-31".into()), count: Some(3), ..rule.clone() },
+            RepeatRule { count: Some(0), ..rule.clone() },
+        ];
+        for odd_rule in odd_rules {
+            let odd = EventInput { repeat: Some(odd_rule.clone()), ..input.clone() };
+            let applied = apply(&fake, &fake, &AiChange::AddEvent { input: odd, calendar_name: "Home".into() });
+            assert!(applied.result.is_err() && applied.undo.is_none(), "{odd_rule:?}");
+        }
+        for odd_alerts in [vec![5, 10, 15, 20], vec![5, 5], vec![40_321]] {
+            let odd = EventInput { alert_minutes: odd_alerts.clone(), ..input.clone() };
+            let applied = apply(&fake, &fake, &AiChange::AddEvent { input: odd, calendar_name: "Home".into() });
+            assert!(applied.result.is_err() && applied.undo.is_none(), "{odd_alerts:?}");
+        }
+        let undated = EventInput {
+            start: String::new(),
+            is_task: true,
+            duration_secs: 0,
+            alert_minutes: vec![5],
+            ..input.clone()
+        };
+        assert!(apply(&fake, &fake, &AiChange::AddEvent { input: undated, calendar_name: "Home".into() })
+            .result
+            .is_err());
         assert_eq!(submitted(&fake).len(), 2);
+        // One the card could show is saved as it is.
+        let fine = EventInput { repeat: Some(rule), alert_minutes: vec![60, 0], ..input.clone() };
+        let applied = apply(&fake, &fake, &AiChange::AddEvent { input: fine.clone(), calendar_name: "Home".into() });
+        assert!(applied.result.is_ok());
+        assert_eq!(submitted(&fake)[2], Call::SaveEvent(fine));
+    }
+
+    #[test]
+    fn a_new_entry_repeats_and_reminds_as_asked() {
+        let fake = Fake::new();
+        let lunch = |extra: Value| {
+            let mut args = json!({ "title": "Lunch", "start": "2026-11-20T12:00:00" });
+            for (key, value) in extra.as_object().unwrap() {
+                args[key] = value.clone();
+            }
+            args
+        };
+        let (input, _) = event(
+            &fake,
+            lunch(json!({
+                "repeat": { "frequency": "Weekly", "interval": 2, "weekdays": ["fr", "MO", "fr"], "until": "2027-03-01" },
+                "reminders": [15, 60, 15, 0],
+            })),
+        );
+        assert_eq!(
+            input.repeat,
+            Some(RepeatRule {
+                frequency: Frequency::Weekly,
+                interval: 2,
+                by_day: vec!["mo".into(), "fr".into()],
+                until: Some("2027-03-01".into()),
+                count: None,
+            })
+        );
+        assert_eq!(input.alert_minutes, vec![60, 15, 0]);
+        let (input, _) = event(&fake, lunch(json!({ "repeat": { "frequency": "yearly", "count": 5 } })));
+        assert_eq!(
+            input.repeat,
+            Some(RepeatRule { frequency: Frequency::Yearly, interval: 1, by_day: vec![], until: None, count: Some(5) })
+        );
+        assert!(input.alert_minutes.is_empty());
+        // Left out or null: none.
+        let (input, _) = event(&fake, lunch(json!({ "repeat": null, "reminders": null })));
+        assert_eq!((input.repeat, input.alert_minutes), (None, vec![]));
+
+        let bad = |extra: Value| refused(&fake, AiToolKind::AddEvent, lunch(extra));
+        assert_eq!(bad(json!({ "repeat": "weekly" })), BAD_REPEAT);
+        assert_eq!(bad(json!({ "repeat": {} })), BAD_REPEAT);
+        assert_eq!(bad(json!({ "repeat": { "frequency": "hourly" } })), BAD_FREQUENCY);
+        assert_eq!(bad(json!({ "repeat": { "frequency": "daily", "interval": 0 } })), BAD_INTERVAL);
+        assert_eq!(bad(json!({ "repeat": { "frequency": "daily", "interval": 100 } })), BAD_INTERVAL);
+        assert_eq!(bad(json!({ "repeat": { "frequency": "weekly", "weekdays": ["monday"] } })), BAD_WEEKDAYS);
+        assert_eq!(bad(json!({ "repeat": { "frequency": "weekly", "weekdays": "mo" } })), BAD_WEEKDAYS);
+        assert_eq!(bad(json!({ "repeat": { "frequency": "daily", "weekdays": ["mo"] } })), WEEKDAYS_WEEKLY);
+        assert_eq!(bad(json!({ "repeat": { "frequency": "daily", "until": "2026-11-19" } })), BAD_UNTIL);
+        assert_eq!(bad(json!({ "repeat": { "frequency": "daily", "until": "2026-12-01T10:00:00" } })), BAD_UNTIL);
+        assert_eq!(bad(json!({ "repeat": { "frequency": "daily", "count": 0 } })), BAD_COUNT);
+        assert_eq!(bad(json!({ "repeat": { "frequency": "daily", "count": 1_000 } })), BAD_COUNT);
+        assert_eq!(
+            bad(json!({ "repeat": { "frequency": "daily", "count": 3, "until": "2026-12-01" } })),
+            UNTIL_OR_COUNT
+        );
+        assert_eq!(bad(json!({ "reminders": [5, 10, 15, 20] })), BAD_REMINDERS);
+        assert_eq!(bad(json!({ "reminders": [40_321] })), BAD_REMINDERS);
+        assert_eq!(bad(json!({ "reminders": [-5] })), BAD_REMINDERS);
+        assert_eq!(bad(json!({ "reminders": 15 })), BAD_REMINDERS);
+
+        // A task: only with a due date.
+        let task = |args: Value| match suggest(&fake, AiToolKind::AddTask, args) {
+            AiChange::AddEvent { input, .. } => input,
+            other => panic!("{other:?}"),
+        };
+        let input = task(
+            json!({ "title": "Rent", "due": "2026-12-01", "repeat": { "frequency": "monthly" }, "reminders": [1_440] }),
+        );
+        assert_eq!(input.repeat.map(|r| r.frequency), Some(Frequency::Monthly));
+        assert_eq!(input.alert_minutes, vec![1_440]);
+        assert_eq!(refused(&fake, AiToolKind::AddTask, json!({ "title": "Rent", "reminders": [5] })), UNDATED);
+        assert_eq!(
+            refused(&fake, AiToolKind::AddTask, json!({ "title": "Rent", "repeat": { "frequency": "daily" } })),
+            UNDATED
+        );
+        assert_eq!(task(json!({ "title": "Rent", "repeat": null })).repeat, None);
     }
 
     /// Every kind a change can be, and whether it is applied without a tap. A new kind has no
@@ -1570,7 +2013,24 @@ mod tests {
                 },
                 true,
             ),
+            // Marking a whole folder, marking not spam and deleting for good always ask.
+            (AiChange::MarkFolderRead { mailbox_id: "in".into(), mailbox_name: "Inbox".into(), unread: 1 }, false),
+            (AiChange::NotSpam { messages: messages.clone() }, false),
+            (AiChange::DeleteForever { messages: messages.clone() }, false),
         ];
+        // A new entry that repeats always waits for the tap; reminders alone do not.
+        let AiChange::AddEvent { input, calendar_name } =
+            kinds.iter().find(|(c, _)| matches!(c, AiChange::AddEvent { .. })).unwrap().0.clone()
+        else {
+            unreachable!()
+        };
+        let rule = RepeatRule { frequency: Frequency::Daily, interval: 1, by_day: vec![], until: None, count: Some(3) };
+        let repeating = EventInput { repeat: Some(rule), ..input.clone() };
+        let reminded = EventInput { alert_minutes: vec![15], ..input };
+        let kinds = kinds.into_iter().chain([
+            (AiChange::AddEvent { input: repeating, calendar_name: calendar_name.clone() }, false),
+            (AiChange::AddEvent { input: reminded, calendar_name }, true),
+        ]);
         for (change, allowed) in kinds {
             assert_eq!(automatic(&change, AiRisk::Change), allowed, "{change:?}");
             // A change that needs the user's eye (more than ten messages) asks, whatever it is.
