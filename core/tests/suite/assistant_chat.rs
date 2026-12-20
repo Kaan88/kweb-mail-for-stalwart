@@ -166,10 +166,13 @@ fn the_model_searches_reads_and_answers_and_what_it_read_is_framed_and_escaped()
         "delete_forever",
         "delete_folder",
         "delete_label",
+        "delete_masked_address",
     ];
     let contact_tools = ["find_contacts", "add_contact", "change_contact", "delete_contact"];
-    // A sender is not a send: the trusted senders' tools only name one.
-    let sends = |t: &str| t.replace("sender", "").contains("send");
+    // A sender is not a send: the trusted senders' tools only name one. The addresses the user
+    // sends as are listed and changed on a tap (M14); nothing is sent.
+    let sender_tools = ["list_sending_addresses", "change_sending_address"];
+    let sends = |t: &str| t.replace("sender", "").contains("send") && !sender_tools.contains(&t);
     assert!(!offered.iter().any(|t| ((sends(t) || t.contains("delete")) && !tap_only.contains(&t.as_str()))
         || (t.contains("contact") && !contact_tools.contains(&t.as_str()))));
     // The key went to the service it was entered for and is in no request body.

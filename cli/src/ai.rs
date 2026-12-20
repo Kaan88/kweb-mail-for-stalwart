@@ -718,6 +718,12 @@ fn tool_name(kind: AiToolKind) -> &'static str {
         AiToolKind::ListTrustedSenders => "list trusted senders",
         AiToolKind::TrustSender => "suggest trusting a sender with pictures",
         AiToolKind::UntrustSender => "suggest no longer trusting a sender",
+        AiToolKind::ListSendingAddresses => "list sending addresses",
+        AiToolKind::ChangeSendingAddress => "suggest changing a sending address",
+        AiToolKind::ListMaskedAddresses => "list masked addresses",
+        AiToolKind::CreateMaskedAddress => "suggest a masked address",
+        AiToolKind::ChangeMaskedAddress => "suggest changing a masked address",
+        AiToolKind::DeleteMaskedAddress => "suggest deleting a masked address",
     }
 }
 
@@ -995,6 +1001,48 @@ pub fn proposal_text(n: usize, proposal: &AiProposal) -> String {
             (format!("move the filter rule {} from place {from} to place {position}", line(rule_json)), None)
         }
         AiChange::RemoveFilter { rule_json, .. } => (format!("REMOVE the filter rule {}", line(rule_json)), None),
+        AiChange::ChangeSendingAddress { identity_id, email, before, after } => (
+            format!(
+                "change the sending address {} ({}): name \"{}\", reply-to \"{}\", signature \"{}\"\n  was: name \"{}\", reply-to \"{}\", signature \"{}\"",
+                line(email),
+                line(identity_id),
+                line(&after.name),
+                line(&after.reply_to),
+                line(&after.signature),
+                line(&before.name),
+                line(&before.reply_to),
+                line(&before.signature)
+            ),
+            None,
+        ),
+        AiChange::CreateMaskedAddress { description, for_domain } => (
+            format!(
+                "make a new masked address, note \"{}\", site \"{}\" (cannot be undone, only deleted)",
+                line(description),
+                line(for_domain)
+            ),
+            None,
+        ),
+        AiChange::ChangeMaskedAddress { masked_id, email, before, after } => (
+            format!(
+                "change the masked address {} ({}): note \"{}\", {} (was \"{}\", {})",
+                line(email),
+                line(masked_id),
+                line(&after.description),
+                if after.enabled { "on" } else { "off" },
+                line(&before.description),
+                if before.enabled { "on" } else { "off" }
+            ),
+            None,
+        ),
+        AiChange::DeleteMaskedAddress { masked_id, email, .. } => (
+            format!(
+                "DELETE the masked address {} ({}) for good: mail to it is turned away",
+                line(email),
+                line(masked_id)
+            ),
+            None,
+        ),
         AiChange::DeleteEvent { event_id, recurrence_id, series, fields, role, guests, .. } => {
             let which = match (recurrence_id, series) {
                 (Some(rid), _) => format!("the occurrence {} of ", line(rid)),
@@ -1093,6 +1141,10 @@ pub fn proposal_text(n: usize, proposal: &AiProposal) -> String {
             | AiChange::RemoveFilter { .. }
             | AiChange::CancelScheduled { .. }
             | AiChange::TrustSender { .. }
+            | AiChange::ChangeSendingAddress { .. }
+            | AiChange::CreateMaskedAddress { .. }
+            | AiChange::ChangeMaskedAddress { .. }
+            | AiChange::DeleteMaskedAddress { .. }
     ) {
         out.push_str("\n  Careful: only done when you say yes to this one suggestion.");
     } else if matches!(proposal.change, AiChange::DeleteEvent { .. }) {

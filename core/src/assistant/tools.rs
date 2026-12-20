@@ -26,8 +26,8 @@ use crate::{
     jmap::local_unix as unix,
     model::{
         Address, AddressBook, Agenda, AiActionMode, AiChange, AiLink, AiRisk, AiStep, AiToolKind, AwayMessage,
-        Calendar, Contact, EventDetail, Label, Mailbox, MessageBody, MessageHeader, Occurrence, ScheduledSend,
-        SearchFilter, SearchResult,
+        Calendar, Contact, EventDetail, IdentityDetail, Label, Mailbox, MaskedAddresses, MessageBody, MessageHeader,
+        Occurrence, ScheduledSend, SearchFilter, SearchResult,
     },
     Error, Result,
 };
@@ -106,6 +106,14 @@ pub trait Reader {
     fn trusted_senders(&self) -> Result<Vec<String>> {
         Ok(Vec::new())
     }
+    /// The addresses the user sends as, as the server has them now (this account only).
+    fn identities(&self) -> Result<Vec<IdentityDetail>> {
+        Err(Error::invalid("the sending addresses cannot be read here"))
+    }
+    /// The masked addresses of this account and the server's limit. Not offered is Invalid.
+    fn masked_addresses(&self) -> Result<MaskedAddresses> {
+        Err(Error::invalid("masked addresses are not offered here"))
+    }
 }
 
 /// What a run knows beside the mail: the phone's IANA zone, the time (Unix seconds), whether
@@ -160,7 +168,7 @@ const SUGGESTED: &str = "Suggested to the user as a card; nothing was changed. I
 const LEFT_OUT: &str = "[Part of this message was left out to fit.]";
 
 /// The closed list: every tool there is, by the name the model uses.
-const TOOLS: [(&str, AiToolKind); 57] = [
+const TOOLS: [(&str, AiToolKind); 63] = [
     ("search_mail", AiToolKind::SearchMail),
     ("list_messages", AiToolKind::ListMessages),
     ("read_message", AiToolKind::ReadMessage),
@@ -218,6 +226,12 @@ const TOOLS: [(&str, AiToolKind); 57] = [
     ("list_trusted_senders", AiToolKind::ListTrustedSenders),
     ("trust_sender", AiToolKind::TrustSender),
     ("untrust_sender", AiToolKind::UntrustSender),
+    ("list_sending_addresses", AiToolKind::ListSendingAddresses),
+    ("change_sending_address", AiToolKind::ChangeSendingAddress),
+    ("list_masked_addresses", AiToolKind::ListMaskedAddresses),
+    ("create_masked_address", AiToolKind::CreateMaskedAddress),
+    ("change_masked_address", AiToolKind::ChangeMaskedAddress),
+    ("delete_masked_address", AiToolKind::DeleteMaskedAddress),
 ];
 
 /// The tools offered: read and ui always, change tools only with AskFirst.
@@ -259,7 +273,9 @@ pub fn risk_of(kind: AiToolKind) -> AiRisk {
         | AiToolKind::FindContacts
         | AiToolKind::ReadAway
         | AiToolKind::ListScheduled
-        | AiToolKind::ListTrustedSenders => AiRisk::Read,
+        | AiToolKind::ListTrustedSenders
+        | AiToolKind::ListSendingAddresses
+        | AiToolKind::ListMaskedAddresses => AiRisk::Read,
         AiToolKind::OpenMessage | AiToolKind::DraftReply => AiRisk::Ui,
         AiToolKind::Archive
         | AiToolKind::Move
@@ -300,7 +316,11 @@ pub fn risk_of(kind: AiToolKind) -> AiRisk {
         | AiToolKind::RemoveFilter
         | AiToolKind::CancelScheduled
         | AiToolKind::TrustSender
-        | AiToolKind::UntrustSender => AiRisk::Change,
+        | AiToolKind::UntrustSender
+        | AiToolKind::ChangeSendingAddress
+        | AiToolKind::CreateMaskedAddress
+        | AiToolKind::ChangeMaskedAddress
+        | AiToolKind::DeleteMaskedAddress => AiRisk::Change,
     }
 }
 
@@ -556,6 +576,34 @@ fn description(kind: AiToolKind) -> &'static str {
             "Suggests no longer trusting a sender (an address from list_trusted_senders) with pictures: they \
              wait for a tap again. The user sees a card and decides."
         }
+        AiToolKind::ListSendingAddresses => {
+            "Lists the addresses the user sends mail as, with their ids, display names, reply-to addresses \
+             and signatures (a long signature is only counted). Read only."
+        }
+        AiToolKind::ChangeSendingAddress => {
+            "Suggests changing one sending address (by its id from list_sending_addresses): its display name, \
+             its reply-to or its signature; what is left out stays. Its address cannot change, and none is \
+             added or deleted. A reply-to can only be one of the user's own addresses; a signature cannot \
+             hold links. Nothing is sent. The user sees the old and new values on a card and decides."
+        }
+        AiToolKind::ListMaskedAddresses => {
+            "Lists the user's masked addresses (addresses the server made up that deliver to the user and \
+             only receive), with their ids, notes, sites and whether each is on. Read only."
+        }
+        AiToolKind::CreateMaskedAddress => {
+            "Suggests a new masked address; the server makes up the address. Give a note of what it is for \
+             and, if it is for one site, the site. The user sees a card and decides; it cannot be undone \
+             afterwards (only deleted)."
+        }
+        AiToolKind::ChangeMaskedAddress => {
+            "Suggests changing one masked address (by its id from list_masked_addresses): its note, or \
+             switching it off (mail to it is turned away) or on. The user sees a card and decides."
+        }
+        AiToolKind::DeleteMaskedAddress => {
+            "Suggests deleting one masked address (by its id from list_masked_addresses) for good: mail to it \
+             is turned away and the address cannot be made again. The user sees a card that says so, and it \
+             is done only if the user taps it. Switching it off with change_masked_address can be undone."
+        }
     }
 }
 
@@ -610,7 +658,9 @@ fn schema(kind: AiToolKind) -> Value {
         | AiToolKind::ReadAway
         | AiToolKind::EndAway
         | AiToolKind::ListScheduled
-        | AiToolKind::ListTrustedSenders => (json!({}), &[]),
+        | AiToolKind::ListTrustedSenders
+        | AiToolKind::ListSendingAddresses
+        | AiToolKind::ListMaskedAddresses => (json!({}), &[]),
         AiToolKind::CancelScheduled => (
             json!({ "scheduled_id": text("The id of the scheduled message, from list_scheduled.") }),
             &["scheduled_id"],
@@ -618,6 +668,33 @@ fn schema(kind: AiToolKind) -> Value {
         AiToolKind::TrustSender => (json!({ "message_id": message }), &["message_id"]),
         AiToolKind::UntrustSender => {
             (json!({ "sender": text("The sender's mail address, from list_trusted_senders.") }), &["sender"])
+        }
+        AiToolKind::ChangeSendingAddress => (
+            json!({
+                "sender_id": text("The id of the sending address, from list_sending_addresses."),
+                "name": text("The new display name. Left out: unchanged."),
+                "reply_to": text("The new reply-to: one or more of the user's own addresses, separated by commas; empty for none. Left out: unchanged."),
+                "signature": text("The new signature, plain text without links; empty for none. Left out: unchanged."),
+            }),
+            &["sender_id"],
+        ),
+        AiToolKind::CreateMaskedAddress => (
+            json!({
+                "description": text("A note of what the address is for."),
+                "for_domain": text("The site it is for, such as example.com. Leave out if none."),
+            }),
+            &[],
+        ),
+        AiToolKind::ChangeMaskedAddress => (
+            json!({
+                "masked_id": text("The id of the masked address, from list_masked_addresses."),
+                "description": text("The new note; empty for none. Left out: unchanged."),
+                "enabled": flag("true: switch it on. false: switch it off (mail to it is turned away). Left out: unchanged."),
+            }),
+            &["masked_id"],
+        ),
+        AiToolKind::DeleteMaskedAddress => {
+            (json!({ "masked_id": text("The id of the masked address, from list_masked_addresses.") }), &["masked_id"])
         }
         AiToolKind::AddFilter | AiToolKind::ChangeFilter => return filter_schema(kind),
         AiToolKind::ToggleFilter => (
@@ -996,10 +1073,18 @@ fn detail_of(kind: AiToolKind, args: &Value) -> String {
         | AiToolKind::ReadAway
         | AiToolKind::EndAway
         | AiToolKind::ListScheduled
-        | AiToolKind::ListTrustedSenders => String::new(),
+        | AiToolKind::ListTrustedSenders
+        | AiToolKind::ListSendingAddresses
+        | AiToolKind::ListMaskedAddresses => String::new(),
         AiToolKind::CancelScheduled => text("scheduled_id"),
         AiToolKind::TrustSender => text("message_id"),
         AiToolKind::UntrustSender => text("sender"),
+        AiToolKind::ChangeSendingAddress => text("sender_id"),
+        AiToolKind::CreateMaskedAddress => match text("description") {
+            note if note.is_empty() => text("for_domain"),
+            note => note,
+        },
+        AiToolKind::ChangeMaskedAddress | AiToolKind::DeleteMaskedAddress => text("masked_id"),
         AiToolKind::AddFilter | AiToolKind::ChangeFilter | AiToolKind::CreateLabel | AiToolKind::CreateFolder => {
             text("name")
         }
@@ -1082,6 +1167,8 @@ fn act(look: &Look<'_>, env: &Env<'_>, kind: AiToolKind, args: &Value) -> Result
         AiToolKind::FindContacts => super::people::find(look, args)?,
         AiToolKind::ListScheduled => super::scheduled::list(look, zone)?,
         AiToolKind::ListTrustedSenders => super::pictures::list(look)?,
+        AiToolKind::ListSendingAddresses => super::senders::list_senders(look)?,
+        AiToolKind::ListMaskedAddresses => super::senders::list_masked(look, zone)?,
         AiToolKind::OpenMessage => {
             let message = known_message(look, args)?;
             return Ok(Outcome::Link(AiLink::Message { message }, SHOWN.into()));
@@ -1136,7 +1223,11 @@ fn act(look: &Look<'_>, env: &Env<'_>, kind: AiToolKind, args: &Value) -> Result
         | AiToolKind::RemoveFilter
         | AiToolKind::CancelScheduled
         | AiToolKind::TrustSender
-        | AiToolKind::UntrustSender => {
+        | AiToolKind::UntrustSender
+        | AiToolKind::ChangeSendingAddress
+        | AiToolKind::CreateMaskedAddress
+        | AiToolKind::ChangeMaskedAddress
+        | AiToolKind::DeleteMaskedAddress => {
             if env.actions != AiActionMode::AskFirst {
                 return Err(Error::invalid(ACTIONS_OFF));
             }
@@ -1240,6 +1331,12 @@ impl Look<'_> {
     }
     pub(super) fn trusted_senders(&self) -> Result<Vec<String>> {
         fixed(self.0.trusted_senders(), "the trusted senders could not be read")
+    }
+    pub(super) fn identities(&self) -> Result<Vec<IdentityDetail>> {
+        fixed(self.0.identities(), "the sending addresses could not be read")
+    }
+    pub(super) fn masked_addresses(&self) -> Result<MaskedAddresses> {
+        fixed(self.0.masked_addresses(), super::senders::NOT_OFFERED)
     }
 }
 
@@ -2095,6 +2192,10 @@ pub(crate) mod fake {
         CancelScheduled(String),
         /// An address trusted (true) or taken off (false).
         Trust(String, bool),
+        SaveIdentity(String, crate::model::AiIdentityFields),
+        NewMasked(String, String),
+        ChangeMasked(String, bool, Option<String>),
+        DeleteMasked(String),
     }
 
     /// How the reader fails, when it is to fail.
@@ -2162,6 +2263,40 @@ pub(crate) mod fake {
         pub scheduled: RefCell<Vec<crate::model::ScheduledSend>>,
         /// The senders trusted with pictures (none).
         pub trusted: RefCell<Vec<String>>,
+        /// The sending addresses: `i1` (me@example.test, the default) and `i2` (work).
+        pub identities: RefCell<Vec<IdentityDetail>>,
+        /// The masked addresses (`mk1`); None: the server offers none.
+        pub masked: RefCell<Option<Vec<crate::model::MaskedAddress>>>,
+        pub masked_limit: Cell<Option<u32>>,
+    }
+
+    pub(crate) fn identity(id: &str, email: &str, name: &str, signature: &str, is_default: bool) -> IdentityDetail {
+        IdentityDetail {
+            id: id.into(),
+            name: name.into(),
+            email: email.into(),
+            reply_to: String::new(),
+            signature: signature.into(),
+            is_default,
+            may_delete: true,
+        }
+    }
+
+    pub(crate) fn masked_address(
+        id: &str,
+        email: &str,
+        description: &str,
+        enabled: bool,
+    ) -> crate::model::MaskedAddress {
+        crate::model::MaskedAddress {
+            id: id.into(),
+            email: email.into(),
+            description: description.into(),
+            for_domain: "shop.test".into(),
+            enabled,
+            created_at: Some(1_794_000_000),
+            expires_at: None,
+        }
     }
 
     pub(crate) fn zoe() -> Contact {
@@ -2263,6 +2398,12 @@ pub(crate) mod fake {
                 searches: RefCell::new(Vec::new()),
                 scheduled: RefCell::new(Vec::new()),
                 trusted: RefCell::new(Vec::new()),
+                identities: RefCell::new(vec![
+                    identity("i1", "me@example.test", "Me", "-- \nMe", true),
+                    identity("i2", "work@example.test", "Me at work", "", false),
+                ]),
+                masked: RefCell::new(Some(vec![masked_address("mk1", "shop.x1@mask.test", "Shop", true)])),
+                masked_limit: Cell::new(None),
                 away: RefCell::new(AwayMessage {
                     is_enabled: false,
                     from: None,
@@ -2431,6 +2572,15 @@ pub(crate) mod fake {
             self.up()?;
             Ok(self.trusted.borrow().clone())
         }
+        fn identities(&self) -> Result<Vec<IdentityDetail>> {
+            self.up()?;
+            Ok(self.identities.borrow().clone())
+        }
+        fn masked_addresses(&self) -> Result<MaskedAddresses> {
+            self.up()?;
+            let list = self.masked.borrow().clone().ok_or_else(|| Error::invalid("server: unknown method"))?;
+            Ok(MaskedAddresses { addresses: list, limit: self.masked_limit.get() })
+        }
         fn contact(&self, id: &str) -> Result<Contact> {
             self.up()?;
             let found = self.contacts.borrow().iter().find(|(i, _)| i == id).map(|(_, c)| c.clone());
@@ -2510,6 +2660,57 @@ pub(crate) mod fake {
     }
 
     impl Writer for Fake {
+        fn identities_now(&self) -> Result<Vec<IdentityDetail>> {
+            self.up()?;
+            Ok(self.identities.borrow().clone())
+        }
+        fn save_identity(&self, id: &str, fields: &crate::model::AiIdentityFields) -> Result<()> {
+            self.up()?;
+            self.calls.borrow_mut().push(Call::SaveIdentity(id.into(), fields.clone()));
+            let mut list = self.identities.borrow_mut();
+            let found = list.iter_mut().find(|i| i.id == id).ok_or_else(|| Error::invalid("server: gone"))?;
+            found.name = fields.name.clone();
+            found.reply_to = fields.reply_to.clone();
+            found.signature = fields.signature.clone();
+            Ok(())
+        }
+        fn masked_now(&self) -> Result<MaskedAddresses> {
+            Reader::masked_addresses(self)
+        }
+        fn create_masked_address(&self, description: &str, for_domain: &str) -> Result<String> {
+            self.up()?;
+            if self.fail_write.get() {
+                return Err(Error::invalid("server: overQuota 3 of 3"));
+            }
+            self.calls.borrow_mut().push(Call::NewMasked(description.into(), for_domain.into()));
+            let mut masked = self.masked.borrow_mut();
+            let list = masked.as_mut().ok_or_else(|| Error::invalid("server: unknown method"))?;
+            let n = list.len() + 1;
+            let mut new = masked_address(&format!("mk{n}"), &format!("x{n}@mask.test"), description, true);
+            new.for_domain = for_domain.into();
+            list.insert(0, new);
+            Ok(format!("x{n}@mask.test"))
+        }
+        fn update_masked_address(&self, id: &str, enabled: bool, description: Option<&str>) -> Result<()> {
+            self.up()?;
+            self.calls.borrow_mut().push(Call::ChangeMasked(id.into(), enabled, description.map(str::to_string)));
+            let mut masked = self.masked.borrow_mut();
+            let list = masked.as_mut().ok_or_else(|| Error::invalid("server: unknown method"))?;
+            let found = list.iter_mut().find(|m| m.id == id).ok_or_else(|| Error::invalid("server: gone"))?;
+            found.enabled = enabled;
+            if let Some(note) = description {
+                found.description = note.into();
+            }
+            Ok(())
+        }
+        fn delete_masked_address(&self, id: &str) -> Result<()> {
+            self.up()?;
+            self.calls.borrow_mut().push(Call::DeleteMasked(id.into()));
+            if let Some(list) = self.masked.borrow_mut().as_mut() {
+                list.retain(|m| m.id != id);
+            }
+            Ok(())
+        }
         fn submit_all(&self, actions: &[Action]) -> Result<()> {
             self.calls.borrow_mut().push(Call::Submit(actions.to_vec()));
             for action in actions {
@@ -3122,7 +3323,7 @@ mod tests {
         }
     }
 
-    const ALL: [AiToolKind; 57] = [
+    const ALL: [AiToolKind; 63] = [
         AiToolKind::SearchMail,
         AiToolKind::ListMessages,
         AiToolKind::ReadMessage,
@@ -3180,13 +3381,19 @@ mod tests {
         AiToolKind::ListTrustedSenders,
         AiToolKind::TrustSender,
         AiToolKind::UntrustSender,
+        AiToolKind::ListSendingAddresses,
+        AiToolKind::ChangeSendingAddress,
+        AiToolKind::ListMaskedAddresses,
+        AiToolKind::CreateMaskedAddress,
+        AiToolKind::ChangeMaskedAddress,
+        AiToolKind::DeleteMaskedAddress,
     ];
 
     #[test]
     fn the_registry_is_closed() {
         let offered = specs(AiActionMode::AskFirst);
         let kinds: Vec<AiToolKind> = offered.iter().map(|s| kind_of(s.name).expect("a tool")).collect();
-        assert_eq!(kinds, ALL, "the names are exactly the fifty-seven kinds, once each");
+        assert_eq!(kinds, ALL, "the names are exactly the sixty-three kinds, once each");
         for spec in &offered {
             let kind = kind_of(spec.name).unwrap();
             assert_ne!(risk_of(kind), AiRisk::Confirm, "{}", spec.name);
@@ -3204,14 +3411,18 @@ mod tests {
                 "delete_folder",
                 "delete_label",
                 "remove_filter_rule",
+                "delete_masked_address",
             ];
             // Contacts are reached through their own tools (stage 5), each a card on the user's tap.
             let contact_tools = ["find_contacts", "add_contact", "change_contact", "delete_contact"];
             // A sender is not a send: the trusted senders' tools only name one.
             let name = spec.name.replace("sender", "");
+            // The addresses the user sends as (M14): listed, and changed on a tap; nothing is sent.
+            let sender_tools = ["list_sending_addresses", "change_sending_address"];
             for word in ["send", "delete", "destroy", "spam", "contact", "trash", "junk", "forward", "remove"] {
-                let allowed =
-                    tap_only.contains(&spec.name) || (word == "contact" && contact_tools.contains(&spec.name));
+                let allowed = tap_only.contains(&spec.name)
+                    || (word == "contact" && contact_tools.contains(&spec.name))
+                    || (word == "send" && sender_tools.contains(&spec.name));
                 assert!(allowed || !name.contains(word), "{} must not be a tool", spec.name);
             }
             assert_eq!(spec.schema["type"], "object", "{}", spec.name);
@@ -3246,7 +3457,7 @@ mod tests {
     #[test]
     fn off_offers_and_runs_no_change_tool() {
         let offered = specs(AiActionMode::Off);
-        assert_eq!(offered.len(), 17);
+        assert_eq!(offered.len(), 19);
         assert!(offered.iter().all(|s| matches!(risk_of(kind_of(s.name).unwrap()), AiRisk::Read | AiRisk::Ui)));
         let fake = Fake::with_mail(2);
         let calls = [

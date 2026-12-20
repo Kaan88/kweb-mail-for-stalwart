@@ -305,6 +305,16 @@ impl Reader for CoreReader<'_> {
     fn trusted_senders(&self) -> Result<Vec<String>> {
         self.core.store.remote_allowed_senders(self.check()?)
     }
+
+    fn identities(&self) -> Result<Vec<crate::model::IdentityDetail>> {
+        self.check()?;
+        self.core.identity_details()
+    }
+
+    fn masked_addresses(&self) -> Result<crate::model::MaskedAddresses> {
+        self.check()?;
+        self.core.masked_addresses()
+    }
 }
 
 /// What an approved suggestion is done with. Made by `ai_apply` and `ai_undo` only. It deletes
@@ -931,6 +941,46 @@ impl Writer for CoreWriter<'_> {
 
     fn untrust_sender(&self, address: &str) -> Result<()> {
         self.core.store.remote_forget_sender(self.check()?, address)
+    }
+
+    fn identities_now(&self) -> Result<Vec<crate::model::IdentityDetail>> {
+        self.check()?;
+        self.core.identity_details()
+    }
+
+    fn save_identity(&self, id: &str, fields: &crate::model::AiIdentityFields) -> Result<()> {
+        self.check()?;
+        // Only an existing address is changed: its address is never written (`email` counts only
+        // when one is made).
+        self.core
+            .save_identity(
+                Some(id.to_string()),
+                fields.name.clone(),
+                String::new(),
+                fields.reply_to.clone(),
+                fields.signature.clone(),
+            )
+            .map(drop)
+    }
+
+    fn masked_now(&self) -> Result<crate::model::MaskedAddresses> {
+        self.check()?;
+        self.core.masked_addresses()
+    }
+
+    fn create_masked_address(&self, description: &str, for_domain: &str) -> Result<String> {
+        self.check()?;
+        Ok(self.core.create_masked_address(description.to_string(), for_domain.to_string(), String::new())?.email)
+    }
+
+    fn update_masked_address(&self, id: &str, enabled: bool, description: Option<&str>) -> Result<()> {
+        self.check()?;
+        self.core.update_masked_address(id.to_string(), enabled, description.map(str::to_string))
+    }
+
+    fn delete_masked_address(&self, id: &str) -> Result<()> {
+        self.check()?;
+        self.core.delete_masked_address(id.to_string())
     }
 }
 
@@ -1576,6 +1626,11 @@ impl Core {
             (Ok(_), _) => (State::Applied(applied.undo), Some(done)),
             // Nothing was saved: the suggestion stays open and can be tried again.
             (Err(_), AiChange::AddEvent { .. }) => (State::Pending, None),
+            // A new masked address whose answer did not come may have been made: never tried again
+            // from this card, so that a second one is not made.
+            (Err(Error::Temporary { .. }), AiChange::CreateMaskedAddress { .. }) => {
+                (State::Failed(None), Some("may have been done"))
+            }
             // One write that did not go through: nothing changed, so it can be tried again.
             // A task: a refusal closes the card, as the app shows it; a delete whose outcome is not
             // known keeps its copy to make it again; anything else can be tried again.
@@ -1645,7 +1700,8 @@ impl Core {
 }
 
 /// A change of the user's calendar (a task or an event), a draft, a contact, a scheduled message
-/// taken back or a trusted sender: one write each, whose refusal closes its card.
+/// taken back, a trusted sender, a sending address or a masked address: one write each, whose
+/// refusal closes its card.
 fn calendar_change(change: &AiChange) -> bool {
     crate::assistant::tasks::is_own(change)
         || crate::assistant::events::is_own(change)
@@ -1653,4 +1709,5 @@ fn calendar_change(change: &AiChange) -> bool {
         || crate::assistant::people::is_own(change)
         || crate::assistant::scheduled::is_own(change)
         || crate::assistant::pictures::is_own(change)
+        || crate::assistant::senders::is_own(change)
 }

@@ -155,6 +155,9 @@ class ChatRulesTest {
         override fun untrustAction() = "pictures wait"
         override fun trustWarning(address: String) = "trust $address"
         override fun cancelScheduledWarning() = "back to Drafts"
+        override fun signatureWarning() = "new signature"
+        override fun newMaskedWarning() = "no undo"
+        override fun deleteMaskedWarning() = "delete masked"
     }
 
     private fun settings(enabled: Boolean = true, consented: Boolean = true, allowChat: Boolean = true, chatConsented: Boolean = true) = AiSettings(
@@ -614,6 +617,41 @@ class ChatRulesTest {
         for (tool in listOf(AiToolKind.CANCEL_SCHEDULED, AiToolKind.TRUST_SENDER, AiToolKind.UNTRUST_SENDER)) {
             assertEquals(StepKind.SUGGEST, ChatRules.stepKind(tool))
         }
+    }
+
+    @Test fun sendingAndMaskedAddressCardsShowEveryFieldAndWarn() {
+        val zone = java.time.ZoneId.of("UTC")
+        val old = uniffi.kweb_core.AiIdentityFields("Me", "", "-- Me")
+        val sender = AiChange.ChangeSendingAddress("i1", "me@example.test", old, old.copy(signature = "Best, Me"))
+        assertEquals(ChangeKind.CHANGE_SENDER, ChatRules.kind(sender))
+        assertTrue(ChatRules.isSetting(sender))
+        assertEquals("new signature", ChatRules.warning(AiProposal("p", AiRisk.CONFIRM, sender), Words))
+        assertEquals(
+            listOf(
+                DetailLine(DetailField.MAIL, "me@example.test"),
+                DetailLine(DetailField.NAME, "Me"),
+                DetailLine(DetailField.ANSWERS, "(none)"),
+                DetailLine(DetailField.SIGNATURE, "Best, Me"),
+                DetailLine(DetailField.BEFORE, "-- Me"),
+            ),
+            ChatRules.detailLines(sender, Words, Locale.UK, zone),
+        )
+        val renamed = sender.copy(after = old.copy(name = "Me Too"))
+        assertNull(ChatRules.warning(AiProposal("p", AiRisk.CHANGE, renamed), Words))
+        val made = AiChange.CreateMaskedAddress("News", "news.test")
+        assertEquals("no undo", ChatRules.warning(AiProposal("p", AiRisk.CONFIRM, made), Words))
+        assertEquals(listOf(DetailField.NOTES, DetailField.SITE), ChatRules.detailLines(made, Words, Locale.UK, zone).map { it.field })
+        // A new address whose answer was lost is not tried again: a second one would be made.
+        val lost = ChatRules.applyFailed(made, CoreException.Temporary("offline"))
+        assertTrue(lost is CardState.Failed && !lost.canRetry && !lost.canUndo)
+        val on = uniffi.kweb_core.AiMaskedFields("Shop", true)
+        val off = AiChange.ChangeMaskedAddress("mk1", "x@mask.test", on, on.copy(enabled = false))
+        assertEquals(DetailLine(DetailField.BEFORE, "On"), ChatRules.detailLines(off, Words, Locale.UK, zone).last())
+        val delete = AiChange.DeleteMaskedAddress("mk1", "x@mask.test", "shop.test", on)
+        assertEquals(ChangeKind.DELETE_MASKED, ChatRules.kind(delete))
+        assertEquals("delete masked", ChatRules.warning(AiProposal("p", AiRisk.CONFIRM, delete), Words))
+        assertEquals(StepKind.ADDRESSES, ChatRules.stepKind(AiToolKind.LIST_MASKED_ADDRESSES))
+        assertEquals(StepKind.SUGGEST, ChatRules.stepKind(AiToolKind.CHANGE_SENDING_ADDRESS))
     }
 
     private val ann = uniffi.kweb_core.AiRecipient("Ann", "ann@example.test", true)

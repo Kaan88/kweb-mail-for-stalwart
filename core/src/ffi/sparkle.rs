@@ -811,4 +811,5 @@ fn one_at_a_time(change: &crate::model::AiChange) -> bool {
         || crate::assistant::people::one_at_a_time(change)
         || crate::assistant::scheduled::one_at_a_time(change)
         || crate::assistant::pictures::one_at_a_time(change)
+        || crate::assistant::senders::one_at_a_time(change)
 }
