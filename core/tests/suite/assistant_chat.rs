@@ -155,9 +155,21 @@ fn the_model_searches_reads_and_answers_and_what_it_read_is_framed_and_escaped()
     assert!(offered.iter().any(|t| t == "search_mail") && offered.iter().any(|t| t == "archive"));
     // Deleting, reporting and blocking are only the tap-only cards named here (owner, 2026-12-06); nothing
     // sends, and contacts are reached only through their own tools (stage 5).
-    let tap_only = ["delete_task", "delete_event", "report_spam", "move_to_trash", "block_sender", "delete_contact"];
+    let tap_only = [
+        "delete_task",
+        "delete_event",
+        "report_spam",
+        "move_to_trash",
+        "block_sender",
+        "delete_contact",
+        "delete_masked_address",
+    ];
     let contact_tools = ["find_contacts", "add_contact", "change_contact", "delete_contact"];
-    assert!(!offered.iter().any(|t| ((t.contains("send") || t.contains("delete")) && !tap_only.contains(&t.as_str()))
+    // The addresses the user sends as are listed and changed on a tap (M14); nothing is sent.
+    let sender_tools = ["list_sending_addresses", "change_sending_address"];
+    let allowed = |t: &str| tap_only.contains(&t) || sender_tools.contains(&t);
+    assert!(!offered.iter().any(|t| (t.contains("send") && !allowed(t))
+        || (t.contains("delete") && !tap_only.contains(&t.as_str()))
         || (t.contains("contact") && !contact_tools.contains(&t.as_str()))));
     // The key went to the service it was entered for and is in no request body.
     assert!(rig.ai.seen().iter().all(|s| !s.body.to_string().contains(KEY)));
