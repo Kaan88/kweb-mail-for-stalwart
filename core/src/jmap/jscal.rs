@@ -22,6 +22,7 @@ use super::{
     recur,
 };
 use crate::{
+    compose::rules::html_to_text,
     model::{Calendar, DeleteRole, EventDetail, EventInput, Frequency, Occurrence, Participant, RepeatRule},
     Error, Result,
 };
@@ -31,6 +32,36 @@ const ANSWERS: [&str; 3] = ["accepted", "tentative", "declined"];
 
 fn text<'a>(object: &'a Value, key: &str) -> Option<&'a str> {
     object.get(key)?.as_str().filter(|s| !s.is_empty())
+}
+
+/// Whether a `descriptionContentType` is anything but plain text. From Stalwart 1.3 an event with
+/// an HTML description (`STYLED-DESCRIPTION`: Outlook invitations, Exchange clients) has the HTML
+/// as `description` and `text/html` here; older servers may give it too. None means plain text.
+fn styled(content_type: Option<&str>) -> bool {
+    content_type.is_some_and(|t| !t.trim().to_ascii_lowercase().starts_with("text/plain"))
+}
+
+/// The description as the app shows and edits it: an HTML one becomes its text (another styled
+/// type is kept as written). `content_type` is the `descriptionContentType` that goes with it.
+fn plain_description(description: &str, content_type: Option<&str>) -> String {
+    match content_type {
+        Some(t) if t.trim().to_ascii_lowercase().starts_with("text/html") => html_to_text(description),
+        _ => description.to_string(),
+    }
+}
+
+/// The `descriptionContentType` of a series, or of an occurrence's own patch over it.
+pub(super) fn description_type<'a>(event: &'a Value, patch: Option<&'a Value>) -> Option<&'a str> {
+    match patch.and_then(|p| p.get("descriptionContentType")) {
+        Some(own) => own.as_str(),
+        None => text(event, "descriptionContentType"),
+    }
+}
+
+/// Whether a description the app writes must also say it is plain text: the text it writes in
+/// place of an HTML one would otherwise be read as HTML (line breaks lost, `<` taken as a tag).
+pub(super) fn writes_plain_type(event: &Value, patch: Option<&Value>) -> bool {
+    styled(description_type(event, patch))
 }
 
 pub(super) fn is_task(event: &Value) -> bool {
@@ -409,7 +440,7 @@ pub fn detail(event: &Value, calendars: &[Calendar], me: &[String]) -> Option<Ev
         calendar_id: calendar_id.clone(),
         title: text(event, "title").unwrap_or_default().to_string(),
         location: first_location(event, None),
-        description: text(event, "description").unwrap_or_default().to_string(),
+        description: plain_description(text(event, "description").unwrap_or_default(), description_type(event, None)),
         start: parse_local(begin).map(format_local).unwrap_or_default(),
         time_zone: text(event, "timeZone").map(str::to_string),
         duration_secs: if task { 0 } else { duration.unwrap_or(0) },
@@ -459,7 +490,7 @@ pub fn detail_at(
         input.title = title.to_string();
     }
     if let Some(description) = own("description") {
-        input.description = description.to_string();
+        input.description = plain_description(description, description_type(event, patch));
     }
     input.location = first_location(event, patch);
     found.is_done = own("progress").map_or(found.is_done, |p| p == "completed");
@@ -831,6 +862,10 @@ pub fn update_patch(existing: &Value, input: &EventInput) -> Result<Value> {
     }
     if input.description != current.description {
         set(&mut patch, "description", (!input.description.is_empty()).then(|| json!(input.description)));
+        if writes_plain_type(existing, None) {
+            // The text replaces the HTML: without this the server keeps reading it as HTML.
+            set(&mut patch, "descriptionContentType", None);
+        }
     }
     if let Some(locations) = locations_patch(existing, input.location.trim()) {
         patch.insert("locations".into(), locations);
@@ -1554,6 +1589,47 @@ mod tests {
         for event in [timed(), all_day(), daily(), series, task(), floating(), invitation()] {
             assert_eq!(patch(&event, &detail_of(&event).input), json!({}), "{event}");
         }
+    }
+
+    fn html_description(event: Value) -> Value {
+        let mut event = event;
+        event["description"] = json!("<p>Agenda:</p><ul><li>Budget &amp; plan</li><li>Q&amp;A</li></ul>");
+        event["descriptionContentType"] = json!("text/html");
+        event
+    }
+
+    #[test]
+    fn an_html_description_is_shown_and_edited_as_its_text() {
+        let event = html_description(timed());
+        let shown = detail_of(&event).input;
+        assert_eq!(shown.description, "Agenda:\nBudget & plan\nQ&A");
+        // Read back unchanged, nothing is written: the HTML stays on the server.
+        assert_eq!(patch(&event, &shown), json!({}));
+        // Changed, the text replaces the HTML and says it is plain text.
+        let edited = EventInput { description: "Agenda:\nBudget".into(), ..shown.clone() };
+        assert_eq!(patch(&event, &edited), json!({"description": "Agenda:\nBudget", "descriptionContentType": null}));
+        let cleared = EventInput { description: String::new(), ..shown };
+        assert_eq!(patch(&event, &cleared), json!({"description": null, "descriptionContentType": null}));
+        // A plain description, named or not, is written as before.
+        let mut plain = timed();
+        plain["descriptionContentType"] = json!("text/plain; charset=utf-8");
+        let edited = EventInput { description: "x".into(), ..detail_of(&plain).input };
+        assert_eq!(patch(&plain, &edited), json!({"description": "x"}));
+    }
+
+    #[test]
+    fn an_occurrence_reads_its_own_description_type() {
+        let mut series = html_description(daily());
+        series["recurrenceOverrides"] = json!({
+            "2026-11-17T08:00:00": {"description": "<b>Moved</b> room"},
+            "2026-11-18T08:00:00": {"description": "<b>as written</b>", "descriptionContentType": "text/plain"},
+        });
+        let at = |rid| detail_at(&series, &[], &me(), Some(rid)).unwrap().input.description;
+        assert_eq!(at("2026-11-17T08:00:00"), "Moved room");
+        assert_eq!(at("2026-11-18T08:00:00"), "<b>as written</b>");
+        assert!(writes_plain_type(&series, None));
+        assert!(!writes_plain_type(&series, series["recurrenceOverrides"].get("2026-11-18T08:00:00")));
+        assert!(!writes_plain_type(&daily(), None));
     }
 
     #[test]
