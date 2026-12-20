@@ -5,7 +5,7 @@
     <string name="thread_draft_to">to %1$s</string>
     <string name="thread_draft_empty">No text yet</string>
     <string name="thread_draft_edit">Edit draft</string>
-    <string name="thread_draft_unavailable">This draft can\'t be opened: it is being sent or was deleted.</string>
+    <string name="thread_draft_unavailable">This draft can\'t be opened now. It may have been sent, deleted or changed on another device.</string>
     <string name="thread_sending">Sending</string>
     <string name="thread_scheduled_open">Show scheduled messages</string>
 </resources>

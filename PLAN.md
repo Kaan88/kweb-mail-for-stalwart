@@ -1160,7 +1160,9 @@ Plan (ticked as built):
 - [x] Thread: marks read with the messages; a thrown-away draft's copy is not shown; a draft is never opened as a card, and is not the newest message that opens by itself.
 - [x] Draft card: a pencil instead of the sender's picture, "Draft" in the error colour, who it is to and its text; a tap opens it in compose (`DraftKind::Existing`, the same draft, no copy). Sending: "Sending" on the card. Scheduled (asked from the server once per visit, only when the thread has the user's own mail in Sent from the last seven days): "Scheduled for …"; a tap on that line opens Scheduled.
 - [x] Unit tests of the rules (`OutgoingRulesTest`); draft PR #35 for CI.
-- [ ] Independent review and its fixes; CI green.
+- [x] Independent review (2026-12-20) and its fixes: an edited draft's old copy leaves the cache with the pass that destroyed it (`SavedCopy.replaced`, only when the server said it was destroyed), so a conversation never offers a copy that is gone; only a copy in Drafts counts as a thrown-away draft (a held message thrown away stays shown, it may have left); a refused open says the draft "may have been sent, deleted or changed on another device".
+- Decided without asking: an encrypted message taken back from Scheduled stays in Drafts as the finished message and is now marked as a draft in a conversation; a tap opens compose on it as the Drafts folder already did. In the Drafts folder, a draft being sent or thrown away no longer opens in compose (it could not be saved there): the list says it could not be opened.
+- [ ] CI green.
 - [ ] Emulator check with screenshots (needs the owner's PC: this environment has no Android SDK or emulator).
 
 ## Owner's open list

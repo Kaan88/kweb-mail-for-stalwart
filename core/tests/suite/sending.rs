@@ -692,6 +692,8 @@ fn a_conversation_tells_drafts_and_sends_apart_and_opens_only_a_draft() {
     let thrown = rig.core.save_draft(rig.note("Thrown")).unwrap();
     let going = rig.core.save_draft(rig.note("Going")).unwrap();
     rig.sync();
+    // A second pass brings the copies into the cache, as the conversation sees them.
+    rig.sync();
     let copy = |d: &Draft| rig.core.draft(d.id.clone()).unwrap().unwrap().server_id.unwrap();
     let (kept_copy, thrown_copy) = (copy(&kept), copy(&thrown));
     rig.core.discard_draft(thrown.id.clone()).unwrap();
@@ -716,6 +718,16 @@ fn a_conversation_tells_drafts_and_sends_apart_and_opens_only_a_draft() {
     // Opening a draft's copy opens that draft, not a second one.
     let open = |id: &str| rig.core.new_draft(DraftKind::Existing { message_id: id.into() }, "UTC".into());
     assert_eq!(open(&kept_copy).unwrap().id, kept.id);
+    // Edited, its copy is replaced: the old one leaves the cache with the pass that destroyed it, so the
+    // conversation never offers a copy that is gone; the new one is the same draft.
+    let mut edited = rig.core.draft(kept.id.clone()).unwrap().unwrap();
+    edited.body = "Hello again".into();
+    rig.core.save_draft(edited).unwrap();
+    rig.sync();
+    let new_copy = copy(&kept);
+    assert_ne!(new_copy, kept_copy);
+    assert!(rig.core.outgoing_marks(vec![kept_copy.clone()]).unwrap().is_empty(), "the old copy is not in the cache");
+    assert_eq!(open(&new_copy).unwrap().id, kept.id);
     let before = rig.core.drafts().unwrap().len();
     // A thrown-away draft is not made again from its copy; one being sent is not opened for writing.
     assert!(matches!(open(&thrown_copy), Err(Error::Invalid { .. })));

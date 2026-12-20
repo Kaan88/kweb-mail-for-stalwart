@@ -819,14 +819,19 @@ impl Core {
         let drafts = self.store.mailbox_by_role(&account_id, "drafts")?.map(|m| m.id);
         let mut marks = Vec::new();
         for message_id in message_ids {
+            let in_drafts = || -> Result<bool> {
+                Ok(match (&drafts, self.store.get_message(&account_id, &message_id)?) {
+                    (Some(drafts), Some(header)) => header.mailbox_ids.contains(drafts),
+                    _ => false,
+                })
+            };
             let kind = match self.store.draft_row_by_copy(&account_id, &message_id)? {
-                Some(row) if row.discarded => Some(OutgoingKind::Discarded),
+                // Only a copy in Drafts is a thrown-away draft: one in Sent (a held message thrown away) may have left
+                // after all, and stays shown as it is until the pass knows.
+                Some(row) if row.discarded => in_drafts()?.then_some(OutgoingKind::Discarded),
                 Some(row) if row.state == DraftState::Draft => Some(OutgoingKind::Draft),
                 Some(_) => Some(OutgoingKind::Sending),
-                None => match (&drafts, self.store.get_message(&account_id, &message_id)?) {
-                    (Some(drafts), Some(header)) if header.mailbox_ids.contains(drafts) => Some(OutgoingKind::Draft),
-                    _ => None,
-                },
+                None => in_drafts()?.then_some(OutgoingKind::Draft),
             };
             if let Some(kind) = kind {
                 marks.push(OutgoingMark { message_id, kind });
