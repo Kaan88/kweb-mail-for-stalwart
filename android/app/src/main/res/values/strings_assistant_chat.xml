@@ -324,6 +324,21 @@
     <string name="chat_detail_cc">Cc</string>
     <string name="chat_detail_mail">Mail</string>
     <string name="chat_detail_phone">Phone</string>
+    <!-- Sending addresses and masked addresses -->
+    <string name="chat_step_addresses">Looking at your addresses</string>
+    <string name="chat_change_sender_q">Change the sending address %1$s?</string>
+    <string name="chat_sender_changed">Changed the sending address %1$s</string>
+    <string name="chat_signature_warning">The new signature goes under every new mail you write from this address. It is changed only when you tap Approve on this card.</string>
+    <string name="chat_new_masked_q">Make a new masked address?</string>
+    <string name="chat_masked_created">Made a new masked address</string>
+    <string name="chat_new_masked_warning">Undo cannot take a new masked address back. When you no longer need it, delete it under Masked addresses in the settings.</string>
+    <string name="chat_change_masked_q">Change the masked address %1$s?</string>
+    <string name="chat_masked_changed">Changed the masked address %1$s</string>
+    <string name="chat_delete_masked_q">Delete the masked address %1$s?</string>
+    <string name="chat_masked_deleted">Deleted the masked address %1$s</string>
+    <string name="chat_delete_masked_warning">Mail to this address is turned away from then on. This cannot be undone, and the same address cannot be made again. It is done only when you tap Approve on this card.</string>
+    <string name="chat_detail_signature">Signature</string>
+    <string name="chat_detail_site">Site</string>
     <!-- A draft card: never taken for a sent mail -->
     <string name="chat_draft_badge">Draft — not sent</string>
     <string name="chat_draft_note">Save draft puts it in your Drafts. Nothing is sent: only you can send it, from Compose.</string>

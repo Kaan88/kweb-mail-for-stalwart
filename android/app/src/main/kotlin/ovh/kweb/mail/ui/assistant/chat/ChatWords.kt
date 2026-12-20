@@ -125,6 +125,15 @@ interface ChatWords {
     fun unknownWarning(): String
 
     fun filtersStart(rules: Int): String
+
+    /** The warning of a card that changes the signature of a sending address: it goes under every new mail. */
+    fun signatureWarning(): String
+
+    /** The warning of a card that makes a masked address: Undo cannot take it back. */
+    fun newMaskedWarning(): String
+
+    /** The warning of a card that deletes a masked address: mail to it is turned away for good. */
+    fun deleteMaskedWarning(): String
 }
 
 /** The chat's wording from the string resources. */
@@ -145,6 +154,7 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
             StepKind.FILTERS -> R.string.chat_step_filters
             StepKind.AWAY -> R.string.chat_step_away
             StepKind.CONTACTS -> R.string.chat_step_contacts
+            StepKind.ADDRESSES -> R.string.chat_step_addresses
             StepKind.OTHER -> R.string.chat_step_other
         },
     )
@@ -185,6 +195,10 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
         ChangeKind.ADD_CONTACT -> resources.getString(R.string.chat_add_contact_q, target)
         ChangeKind.CHANGE_CONTACT -> resources.getString(R.string.chat_change_contact_q, target)
         ChangeKind.DELETE_CONTACT -> resources.getString(R.string.chat_delete_contact_q, target)
+        ChangeKind.CHANGE_SENDER -> resources.getString(R.string.chat_change_sender_q, target)
+        ChangeKind.NEW_MASKED -> resources.getString(R.string.chat_new_masked_q)
+        ChangeKind.CHANGE_MASKED -> resources.getString(R.string.chat_change_masked_q, target)
+        ChangeKind.DELETE_MASKED -> resources.getString(R.string.chat_delete_masked_q, target)
     }
 
     override fun done(kind: ChangeKind, count: Int, target: String): String = when (kind) {
@@ -221,6 +235,10 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
         ChangeKind.ADD_CONTACT -> resources.getString(R.string.chat_contact_added, target)
         ChangeKind.CHANGE_CONTACT -> resources.getString(R.string.chat_contact_changed, target)
         ChangeKind.DELETE_CONTACT -> resources.getString(R.string.chat_contact_deleted, target)
+        ChangeKind.CHANGE_SENDER -> resources.getString(R.string.chat_sender_changed, target)
+        ChangeKind.NEW_MASKED -> resources.getString(R.string.chat_masked_created)
+        ChangeKind.CHANGE_MASKED -> resources.getString(R.string.chat_masked_changed, target)
+        ChangeKind.DELETE_MASKED -> resources.getString(R.string.chat_masked_deleted, target)
     }
 
     override fun warning(count: Int): String = resources.getQuantityString(R.plurals.chat_warning, count, count)
@@ -304,6 +322,12 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
     override fun unknownWarning(): String = resources.getString(R.string.chat_unknown_warning)
 
     override fun filtersStart(rules: Int): String = resources.getQuantityString(R.plurals.chat_block_filters_on, rules, rules)
+
+    override fun signatureWarning(): String = resources.getString(R.string.chat_signature_warning)
+
+    override fun newMaskedWarning(): String = resources.getString(R.string.chat_new_masked_warning)
+
+    override fun deleteMaskedWarning(): String = resources.getString(R.string.chat_delete_masked_warning)
 
     override fun trashWarning(count: Int): String = resources.getQuantityString(R.plurals.chat_trash_warning, count, count)
 

@@ -733,6 +733,9 @@ Owner (2026-12-20): "chatgpt sign in worked, if it works for kweb add it", and p
 8. Filters: move a rule, remove a rule (always ask).
 9. Not spam; delete for good (always asks).
 10. Sending addresses: list, edit (always asks). Masked addresses: list, create, change, delete (always ask).
+    - Built (`core/src/assistant/senders.rs`): `list_sending_addresses` (read: address, name, reply-to, a signature of up to 500 characters escaped as data, a longer one only counted) and `change_sending_address` (name, reply-to, signature; never the address, none added or deleted). A new reply-to is only one of the user's own addresses (`Reader::own_addresses`) and a new signature holds no link (as the away message); a changed signature is a Confirm card (it goes under every new mail). At the tap the address is read again and written only while it is still as the card showed; only the changed fields are written, the rest stays as the server has it; Undo puts the old values back while the new ones stand.
+    - Built: `list_masked_addresses` (read), `create_masked_address` (note and site; Confirm card, no Undo: an address that may have been given out is not deleted by itself; a lost answer closes the card so no second one is made; the server's limit is checked first), `change_masked_address` (note, on or off; Undo) and `delete_masked_address` (Confirm card, checked at the tap, no Undo). The optional prefix of the settings screen is left out. A server without masked addresses gets a fixed sentence.
+    - Every one of them is a card on its own tap: not in `changes::automatic`, never in `ai_apply_all`; errors at the tap are fixed sentences. Android: card kinds, fields (Signature, Site, Reply to), warnings and step words in `ChatRules.kt` and `ChatWords.kt` (not compiled in the session that wrote them: no SDK there).
 11. Folder notifications on or off.
 12. The prompt tells the model not to suggest again what the user declined unless asked.
 
