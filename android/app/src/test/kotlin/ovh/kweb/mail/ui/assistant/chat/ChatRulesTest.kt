@@ -91,6 +91,9 @@ class ChatRulesTest {
 
         override fun repeats() = "Yes"
 
+        override fun repeatRule(rule: uniffi.kweb_core.RepeatRule, locale: Locale) =
+            "every ${rule.interval} ${rule.frequency}" + rule.byDay.joinToString("") { " $it" } + (rule.until?.let { " until $it" } ?: "") + (rule.count?.let { " $it times" } ?: "")
+
         override fun filterWords() = FilterWords(
             field = { f, header -> if (header.isNotBlank()) "$f($header)" else f },
             comparator = { it },
@@ -148,6 +151,10 @@ class ChatRulesTest {
         override fun markFolderWarning() = "whole folder"
         override fun notSpamWarning(count: Int) = "not spam $count"
         override fun deleteForeverWarning(count: Int) = "for good $count"
+        override fun trustAction() = "pictures load"
+        override fun untrustAction() = "pictures wait"
+        override fun trustWarning(address: String) = "trust $address"
+        override fun cancelScheduledWarning() = "back to Drafts"
     }
 
     private fun settings(enabled: Boolean = true, consented: Boolean = true, allowChat: Boolean = true, chatConsented: Boolean = true) = AiSettings(
@@ -579,6 +586,36 @@ class ChatRulesTest {
         assertEquals(StepKind.CONTACTS, ChatRules.stepKind(AiToolKind.FIND_CONTACTS))
     }
 
+    @Test fun scheduledAndPictureCardsShowWhatTheyDoAndTheTwoThatMatterWarn() {
+        val zone = java.time.ZoneId.of("UTC")
+        val cancel = AiChange.CancelScheduled("s1", "Plan", listOf("ann@example.test", "bo@example.test"), 1_794_100_000L)
+        assertEquals(ChangeKind.CANCEL_SCHEDULED, ChatRules.kind(cancel))
+        assertTrue(ChatRules.isSetting(cancel))
+        val lines = ChatRules.detailLines(cancel, Words, Locale.UK, zone)
+        assertEquals(listOf(DetailField.SUBJECT, DetailField.TO, DetailField.TO, DetailField.WHEN), lines.map { it.field })
+        assertTrue(lines.last().value.contains("2026"))
+        assertEquals("back to Drafts", ChatRules.warning(AiProposal("p", AiRisk.CONFIRM, cancel), Words))
+        // A send taken back that could not be done is one write: tried again, nothing to undo.
+        val failed = ChatRules.applyFailed(cancel, CoreException.Temporary("offline"))
+        assertTrue(failed is CardState.Failed && failed.canRetry && !failed.canUndo)
+
+        val trust = AiChange.TrustSender("ann@example.test", listOf(ref("m1")))
+        assertEquals(ChangeKind.TRUST_SENDER, ChatRules.kind(trust))
+        assertEquals(listOf("ann@example.test", "pictures load"), ChatRules.detailLines(trust, Words, Locale.UK, zone).map { it.value })
+        assertEquals("trust ann@example.test", ChatRules.warning(AiProposal("p", AiRisk.CONFIRM, trust), Words))
+        assertEquals("TRUST_SENDER ann@example.test?", ChatRules.title(trust, Words))
+        val untrust = AiChange.UntrustSender("ann@example.test")
+        assertEquals(ChangeKind.UNTRUST_SENDER, ChatRules.kind(untrust))
+        assertEquals(listOf("ann@example.test", "pictures wait"), ChatRules.detailLines(untrust, Words, Locale.UK, zone).map { it.value })
+        assertNull(ChatRules.warning(AiProposal("p", AiRisk.CHANGE, untrust), Words))
+
+        assertEquals(StepKind.SCHEDULED, ChatRules.stepKind(AiToolKind.LIST_SCHEDULED))
+        assertEquals(StepKind.PICTURES, ChatRules.stepKind(AiToolKind.LIST_TRUSTED_SENDERS))
+        for (tool in listOf(AiToolKind.CANCEL_SCHEDULED, AiToolKind.TRUST_SENDER, AiToolKind.UNTRUST_SENDER)) {
+            assertEquals(StepKind.SUGGEST, ChatRules.stepKind(tool))
+        }
+    }
+
     private val ann = uniffi.kweb_core.AiRecipient("Ann", "ann@example.test", true)
     private val bob = uniffi.kweb_core.AiRecipient("", "Bob@example.test", false)
     private val carol = uniffi.kweb_core.AiRecipient("Carol", "carol@example.test", true)
@@ -750,6 +787,11 @@ class ChatRulesTest {
         // The card is the record: reminders, if the record has any, are shown.
         val alerts = ChatRules.eventLines(event().copy(alertMinutes = listOf(15u, 60u)), "Private", locale, "Europe/Berlin", Words)
         assertEquals(ChatRules.EventLine(EventField.REMINDERS, "15 minutes before, 60 minutes before"), alerts.last())
+        // How it repeats is said whole, after the reminders.
+        val rule = uniffi.kweb_core.RepeatRule(uniffi.kweb_core.Frequency.WEEKLY, 2u, listOf("mo", "fr"), "2027-03-01", null)
+        val repeating = ChatRules.eventLines(event().copy(alertMinutes = listOf(15u), repeat = rule), "Private", locale, "Europe/Berlin", Words)
+        assertEquals(listOf(EventField.REMINDERS, EventField.REPEATS), repeating.takeLast(2).map { it.field })
+        assertEquals("every 2 WEEKLY mo fr until 2027-03-01", repeating.last().value)
     }
 
     // ---- steps ----

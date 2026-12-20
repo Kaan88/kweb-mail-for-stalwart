@@ -26,8 +26,8 @@ use crate::{
     jmap::local_unix as unix,
     model::{
         Address, AddressBook, Agenda, AiActionMode, AiChange, AiLink, AiRisk, AiStep, AiToolKind, AwayMessage,
-        Calendar, Contact, EventDetail, Label, Mailbox, MessageBody, MessageHeader, Occurrence, SearchFilter,
-        SearchResult,
+        Calendar, Contact, EventDetail, Label, Mailbox, MessageBody, MessageHeader, Occurrence, ScheduledSend,
+        SearchFilter, SearchResult,
     },
     Error, Result,
 };
@@ -97,6 +97,15 @@ pub trait Reader {
     fn chat_added(&self) -> Vec<String> {
         Vec::new()
     }
+    /// The messages the server holds back until their time, soonest first (not the ones that wait
+    /// out the undo window of a send).
+    fn scheduled_sends(&self) -> Result<Vec<ScheduledSend>> {
+        Err(Error::invalid("the scheduled messages cannot be read here"))
+    }
+    /// The senders whose remote pictures load without a tap, lower case.
+    fn trusted_senders(&self) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
 }
 
 /// What a run knows beside the mail: the phone's IANA zone, the time (Unix seconds), whether
@@ -151,7 +160,7 @@ const SUGGESTED: &str = "Suggested to the user as a card; nothing was changed. I
 const LEFT_OUT: &str = "[Part of this message was left out to fit.]";
 
 /// The closed list: every tool there is, by the name the model uses.
-const TOOLS: [(&str, AiToolKind); 52] = [
+const TOOLS: [(&str, AiToolKind); 57] = [
     ("search_mail", AiToolKind::SearchMail),
     ("list_messages", AiToolKind::ListMessages),
     ("read_message", AiToolKind::ReadMessage),
@@ -204,6 +213,11 @@ const TOOLS: [(&str, AiToolKind); 52] = [
     ("delete_label", AiToolKind::DeleteLabel),
     ("move_filter_rule", AiToolKind::MoveFilter),
     ("remove_filter_rule", AiToolKind::RemoveFilter),
+    ("list_scheduled", AiToolKind::ListScheduled),
+    ("cancel_scheduled", AiToolKind::CancelScheduled),
+    ("list_trusted_senders", AiToolKind::ListTrustedSenders),
+    ("trust_sender", AiToolKind::TrustSender),
+    ("untrust_sender", AiToolKind::UntrustSender),
 ];
 
 /// The tools offered: read and ui always, change tools only with AskFirst.
@@ -243,7 +257,9 @@ pub fn risk_of(kind: AiToolKind) -> AiRisk {
         | AiToolKind::ReadEvent
         | AiToolKind::ListFilters
         | AiToolKind::FindContacts
-        | AiToolKind::ReadAway => AiRisk::Read,
+        | AiToolKind::ReadAway
+        | AiToolKind::ListScheduled
+        | AiToolKind::ListTrustedSenders => AiRisk::Read,
         AiToolKind::OpenMessage | AiToolKind::DraftReply => AiRisk::Ui,
         AiToolKind::Archive
         | AiToolKind::Move
@@ -281,7 +297,10 @@ pub fn risk_of(kind: AiToolKind) -> AiRisk {
         | AiToolKind::FolderNotifications
         | AiToolKind::DeleteLabel
         | AiToolKind::MoveFilter
-        | AiToolKind::RemoveFilter => AiRisk::Change,
+        | AiToolKind::RemoveFilter
+        | AiToolKind::CancelScheduled
+        | AiToolKind::TrustSender
+        | AiToolKind::UntrustSender => AiRisk::Change,
     }
 }
 
@@ -348,12 +367,15 @@ fn description(kind: AiToolKind) -> &'static str {
              The user sees a card and decides; nothing is changed until the user approves it."
         }
         AiToolKind::AddTask => {
-            "Suggests a new task (a to-do) with a title and, if there is one, a due date or time. It does not \
-             repeat. The user sees a card and decides; nothing is added until the user approves it."
+            "Suggests a new task (a to-do) with a title and, if there is one, a due date or time. With a due \
+             date it may repeat and have up to 3 reminders. The user sees a card and decides; nothing is added \
+             until the user approves it."
         }
         AiToolKind::AddEvent => {
-            "Suggests a new calendar entry or task. Nobody is invited and it does not repeat. The user sees a \
-             card and decides; nothing is added until the user approves it."
+            "Suggests a new calendar entry or task. Nobody is invited. It may repeat (daily, weekly on chosen \
+             days, monthly or yearly; every n; until a date or a number of times) and have up to 3 reminders. \
+             The user sees a card and decides; nothing is added until the user approves it, and one that \
+             repeats always waits for the user's tap."
         }
         AiToolKind::ListFilters => {
             "Lists the user's mail filter rules (applied to new mail on the server) with their ids, names, \
@@ -512,6 +534,28 @@ fn description(kind: AiToolKind) -> &'static str {
              discard or delete cannot be removed by the assistant, nor a rule that keeps mail from such a rule. \
              The user sees a card that says the rule is removed, and it is done only if the user taps it."
         }
+        AiToolKind::ListScheduled => {
+            "Lists the messages the user scheduled to be sent later, with their ids, the local date and time \
+             each is sent, the recipients and the subject. Read only."
+        }
+        AiToolKind::CancelScheduled => {
+            "Suggests taking one scheduled message (by its id from list_scheduled) back: it is not sent and is \
+             a draft in Drafts again. Done only when the user taps the card. Nothing can be scheduled or sent \
+             again from here; the user does that from Drafts."
+        }
+        AiToolKind::ListTrustedSenders => {
+            "Lists the senders the user trusts with pictures: remote pictures in their mail load without a tap. \
+             Read only."
+        }
+        AiToolKind::TrustSender => {
+            "Suggests trusting the sender of one message with pictures: remote pictures in their mail load \
+             without a tap from now on (which tells the sender when it is opened). Not for mail in Junk or the \
+             Trash, or encrypted mail. Done only when the user taps the card."
+        }
+        AiToolKind::UntrustSender => {
+            "Suggests no longer trusting a sender (an address from list_trusted_senders) with pictures: they \
+             wait for a tap again. The user sees a card and decides."
+        }
     }
 }
 
@@ -564,7 +608,17 @@ fn schema(kind: AiToolKind) -> Value {
         | AiToolKind::ListLabels
         | AiToolKind::ListFilters
         | AiToolKind::ReadAway
-        | AiToolKind::EndAway => (json!({}), &[]),
+        | AiToolKind::EndAway
+        | AiToolKind::ListScheduled
+        | AiToolKind::ListTrustedSenders => (json!({}), &[]),
+        AiToolKind::CancelScheduled => (
+            json!({ "scheduled_id": text("The id of the scheduled message, from list_scheduled.") }),
+            &["scheduled_id"],
+        ),
+        AiToolKind::TrustSender => (json!({ "message_id": message }), &["message_id"]),
+        AiToolKind::UntrustSender => {
+            (json!({ "sender": text("The sender's mail address, from list_trusted_senders.") }), &["sender"])
+        }
         AiToolKind::AddFilter | AiToolKind::ChangeFilter => return filter_schema(kind),
         AiToolKind::ToggleFilter => (
             json!({
@@ -763,6 +817,8 @@ fn schema(kind: AiToolKind) -> Value {
                 "due": text("When it is due: a local date such as 2026-11-12 or a date and time such as 2026-11-12T10:00:00. Leave out for a task without a date."),
                 "description": text("Notes."),
                 "calendar_id": text("The id of a calendar, from list_events. The user's default if left out."),
+                "repeat": repeat_schema(),
+                "reminders": reminders_schema(),
             }),
             &["title"],
         ),
@@ -808,6 +864,8 @@ fn schema(kind: AiToolKind) -> Value {
                 "description": text("Notes."),
                 "calendar_id": text("The id of a calendar, from list_events. The user's default if left out."),
                 "is_task": flag("A task (a to-do with a due time) and not an event."),
+                "repeat": repeat_schema(),
+                "reminders": reminders_schema(),
             }),
             &["title", "start"],
         ),
@@ -819,6 +877,36 @@ fn schema(kind: AiToolKind) -> Value {
         schema["required"] = json!(required);
     }
     schema
+}
+
+/// How a new entry repeats (add_event, add_task).
+fn repeat_schema() -> Value {
+    json!({
+        "type": "object",
+        "description": "How it repeats. Leave out for one that does not repeat.",
+        "properties": {
+            "frequency": { "type": "string", "enum": ["daily", "weekly", "monthly", "yearly"] },
+            "interval": { "type": "integer", "minimum": 1, "maximum": 99, "description": "Every n days, weeks, months or years; 1 if left out." },
+            "weekdays": {
+                "type": "array",
+                "items": { "type": "string", "enum": ["mo", "tu", "we", "th", "fr", "sa", "su"] },
+                "description": "Only for weekly: the days of the week. The day of the start if left out.",
+            },
+            "until": { "type": "string", "description": "The last day it happens, a local date such as 2026-12-31. Not with count." },
+            "count": { "type": "integer", "minimum": 1, "maximum": 999, "description": "How many times it happens. Not with until." },
+        },
+        "required": ["frequency"],
+    })
+}
+
+/// The reminders of a new entry (add_event, add_task).
+fn reminders_schema() -> Value {
+    json!({
+        "type": "array",
+        "items": { "type": "integer", "minimum": 0, "maximum": 40320 },
+        "maxItems": changes::REMINDERS,
+        "description": "Reminders, each as minutes before the start (a task: before it is due); 0 is at the start. None if left out.",
+    })
 }
 
 /// The arguments of add_filter and change_filter.
@@ -906,7 +994,12 @@ fn detail_of(kind: AiToolKind, args: &Value) -> String {
         | AiToolKind::ListLabels
         | AiToolKind::ListFilters
         | AiToolKind::ReadAway
-        | AiToolKind::EndAway => String::new(),
+        | AiToolKind::EndAway
+        | AiToolKind::ListScheduled
+        | AiToolKind::ListTrustedSenders => String::new(),
+        AiToolKind::CancelScheduled => text("scheduled_id"),
+        AiToolKind::TrustSender => text("message_id"),
+        AiToolKind::UntrustSender => text("sender"),
         AiToolKind::AddFilter | AiToolKind::ChangeFilter | AiToolKind::CreateLabel | AiToolKind::CreateFolder => {
             text("name")
         }
@@ -987,6 +1080,8 @@ fn act(look: &Look<'_>, env: &Env<'_>, kind: AiToolKind, args: &Value) -> Result
         AiToolKind::ListFilters => list_filters(look)?,
         AiToolKind::ReadAway => read_away(look, zone)?,
         AiToolKind::FindContacts => super::people::find(look, args)?,
+        AiToolKind::ListScheduled => super::scheduled::list(look, zone)?,
+        AiToolKind::ListTrustedSenders => super::pictures::list(look)?,
         AiToolKind::OpenMessage => {
             let message = known_message(look, args)?;
             return Ok(Outcome::Link(AiLink::Message { message }, SHOWN.into()));
@@ -1038,7 +1133,10 @@ fn act(look: &Look<'_>, env: &Env<'_>, kind: AiToolKind, args: &Value) -> Result
         | AiToolKind::FolderNotifications
         | AiToolKind::DeleteLabel
         | AiToolKind::MoveFilter
-        | AiToolKind::RemoveFilter => {
+        | AiToolKind::RemoveFilter
+        | AiToolKind::CancelScheduled
+        | AiToolKind::TrustSender
+        | AiToolKind::UntrustSender => {
             if env.actions != AiActionMode::AskFirst {
                 return Err(Error::invalid(ACTIONS_OFF));
             }
@@ -1136,6 +1234,12 @@ impl Look<'_> {
     }
     pub(super) fn chat_added(&self) -> Vec<String> {
         self.0.chat_added()
+    }
+    pub(super) fn scheduled_sends(&self) -> Result<Vec<ScheduledSend>> {
+        fixed(self.0.scheduled_sends(), "the scheduled messages could not be read")
+    }
+    pub(super) fn trusted_senders(&self) -> Result<Vec<String>> {
+        fixed(self.0.trusted_senders(), "the trusted senders could not be read")
     }
 }
 
@@ -1988,6 +2092,9 @@ pub(crate) mod fake {
         FolderNotify(String, bool),
         DeleteLabel(String),
         RestoreLabel(String),
+        CancelScheduled(String),
+        /// An address trusted (true) or taken off (false).
+        Trust(String, bool),
     }
 
     /// How the reader fails, when it is to fail.
@@ -2051,6 +2158,10 @@ pub(crate) mod fake {
         pub lose_answer: Cell<bool>,
         /// The searches asked for: the words and what narrowed them.
         pub searches: RefCell<Vec<(String, SearchFilter)>>,
+        /// The messages the server holds back (none).
+        pub scheduled: RefCell<Vec<crate::model::ScheduledSend>>,
+        /// The senders trusted with pictures (none).
+        pub trusted: RefCell<Vec<String>>,
     }
 
     pub(crate) fn zoe() -> Contact {
@@ -2150,6 +2261,8 @@ pub(crate) mod fake {
                 added: RefCell::new(Vec::new()),
                 lose_answer: Cell::new(false),
                 searches: RefCell::new(Vec::new()),
+                scheduled: RefCell::new(Vec::new()),
+                trusted: RefCell::new(Vec::new()),
                 away: RefCell::new(AwayMessage {
                     is_enabled: false,
                     from: None,
@@ -2309,6 +2422,14 @@ pub(crate) mod fake {
         }
         fn chat_added(&self) -> Vec<String> {
             self.added.borrow().clone()
+        }
+        fn scheduled_sends(&self) -> Result<Vec<crate::model::ScheduledSend>> {
+            self.up()?;
+            Ok(self.scheduled.borrow().clone())
+        }
+        fn trusted_senders(&self) -> Result<Vec<String>> {
+            self.up()?;
+            Ok(self.trusted.borrow().clone())
         }
         fn contact(&self, id: &str) -> Result<Contact> {
             self.up()?;
@@ -2939,6 +3060,24 @@ pub(crate) mod fake {
             self.labels.borrow_mut().push(label.clone());
             Ok(())
         }
+        fn cancel_scheduled(&self, id: &str) -> Result<()> {
+            if self.fail_write.get() {
+                return Err(Error::temporary("offline"));
+            }
+            self.calls.borrow_mut().push(Call::CancelScheduled(id.to_string()));
+            self.scheduled.borrow_mut().retain(|s| s.id != id);
+            Ok(())
+        }
+        fn trust_sender(&self, address: &str) -> Result<()> {
+            self.calls.borrow_mut().push(Call::Trust(address.to_string(), true));
+            self.trusted.borrow_mut().push(address.to_string());
+            Ok(())
+        }
+        fn untrust_sender(&self, address: &str) -> Result<()> {
+            self.calls.borrow_mut().push(Call::Trust(address.to_string(), false));
+            self.trusted.borrow_mut().retain(|t| t != address);
+            Ok(())
+        }
     }
 }
 
@@ -2983,7 +3122,7 @@ mod tests {
         }
     }
 
-    const ALL: [AiToolKind; 52] = [
+    const ALL: [AiToolKind; 57] = [
         AiToolKind::SearchMail,
         AiToolKind::ListMessages,
         AiToolKind::ReadMessage,
@@ -3036,13 +3175,18 @@ mod tests {
         AiToolKind::DeleteLabel,
         AiToolKind::MoveFilter,
         AiToolKind::RemoveFilter,
+        AiToolKind::ListScheduled,
+        AiToolKind::CancelScheduled,
+        AiToolKind::ListTrustedSenders,
+        AiToolKind::TrustSender,
+        AiToolKind::UntrustSender,
     ];
 
     #[test]
     fn the_registry_is_closed() {
         let offered = specs(AiActionMode::AskFirst);
         let kinds: Vec<AiToolKind> = offered.iter().map(|s| kind_of(s.name).expect("a tool")).collect();
-        assert_eq!(kinds, ALL, "the names are exactly the fifty-two kinds, once each");
+        assert_eq!(kinds, ALL, "the names are exactly the fifty-seven kinds, once each");
         for spec in &offered {
             let kind = kind_of(spec.name).unwrap();
             assert_ne!(risk_of(kind), AiRisk::Confirm, "{}", spec.name);
@@ -3063,10 +3207,12 @@ mod tests {
             ];
             // Contacts are reached through their own tools (stage 5), each a card on the user's tap.
             let contact_tools = ["find_contacts", "add_contact", "change_contact", "delete_contact"];
+            // A sender is not a send: the trusted senders' tools only name one.
+            let name = spec.name.replace("sender", "");
             for word in ["send", "delete", "destroy", "spam", "contact", "trash", "junk", "forward", "remove"] {
                 let allowed =
                     tap_only.contains(&spec.name) || (word == "contact" && contact_tools.contains(&spec.name));
-                assert!(allowed || !spec.name.contains(word), "{} must not be a tool", spec.name);
+                assert!(allowed || !name.contains(word), "{} must not be a tool", spec.name);
             }
             assert_eq!(spec.schema["type"], "object", "{}", spec.name);
             assert!(spec.schema["properties"].is_object(), "{}", spec.name);
@@ -3100,7 +3246,7 @@ mod tests {
     #[test]
     fn off_offers_and_runs_no_change_tool() {
         let offered = specs(AiActionMode::Off);
-        assert_eq!(offered.len(), 15);
+        assert_eq!(offered.len(), 17);
         assert!(offered.iter().all(|s| matches!(risk_of(kind_of(s.name).unwrap()), AiRisk::Read | AiRisk::Ui)));
         let fake = Fake::with_mail(2);
         let calls = [

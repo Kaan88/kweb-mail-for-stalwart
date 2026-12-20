@@ -490,6 +490,7 @@ object ChatRules {
         MARK_FOLDER_READ, NOT_SPAM, DELETE_FOREVER,
         RENAME_FOLDER, MOVE_FOLDER, DELETE_FOLDER, FOLDER_NOTIFY_ON, FOLDER_NOTIFY_OFF, DELETE_LABEL,
         MOVE_FILTER, REMOVE_FILTER,
+        CANCEL_SCHEDULED, TRUST_SENDER, UNTRUST_SENDER,
     }
 
     fun kind(change: AiChange): ChangeKind = when (change) {
@@ -530,6 +531,9 @@ object ChatRules {
         is AiChange.DeleteLabel -> ChangeKind.DELETE_LABEL
         is AiChange.MoveFilter -> ChangeKind.MOVE_FILTER
         is AiChange.RemoveFilter -> ChangeKind.REMOVE_FILTER
+        is AiChange.CancelScheduled -> ChangeKind.CANCEL_SCHEDULED
+        is AiChange.TrustSender -> ChangeKind.TRUST_SENDER
+        is AiChange.UntrustSender -> ChangeKind.UNTRUST_SENDER
     }
 
     /** A change of the filters, the away message, or a new label or folder: shown as fields, never automatic. */
@@ -540,7 +544,8 @@ object ChatRules {
         is AiChange.BlockSender, is AiChange.Unsubscribe, is AiChange.SaveDraft, is AiChange.AddContact,
         is AiChange.ChangeContact, is AiChange.DeleteContact, is AiChange.MarkFolderRead, is AiChange.RenameFolder, is AiChange.MoveFolder,
         is AiChange.DeleteFolder, is AiChange.FolderNotify, is AiChange.DeleteLabel, is AiChange.MoveFilter,
-        is AiChange.RemoveFilter -> true
+        is AiChange.RemoveFilter, is AiChange.CancelScheduled, is AiChange.TrustSender,
+        is AiChange.UntrustSender -> true
         else -> false
     }
 
@@ -557,6 +562,7 @@ object ChatRules {
         is AiChange.Unsubscribe -> change.messages
         is AiChange.NotSpam -> change.messages
         is AiChange.DeleteForever -> change.messages
+        is AiChange.TrustSender -> change.messages
         else -> emptyList()
     }
 
@@ -588,6 +594,9 @@ object ChatRules {
         is AiChange.DeleteLabel -> change.name
         is AiChange.MoveFilter -> rule(change.ruleJson)?.name.orEmpty()
         is AiChange.RemoveFilter -> rule(change.ruleJson)?.name.orEmpty()
+        is AiChange.CancelScheduled -> change.subject
+        is AiChange.TrustSender -> change.address
+        is AiChange.UntrustSender -> change.address
         else -> ""
     }
 
@@ -749,6 +758,19 @@ object ChatRules {
                 add(DetailLine(DetailField.BEFORE, words.rulePosition(change.from.toInt(), change.order.size)))
             }
             is AiChange.RemoveFilter -> rule(change.ruleJson)?.let { addAll(ruleLines(it, words, withState = true)) }
+            is AiChange.CancelScheduled -> {
+                add(DetailLine(DetailField.SUBJECT, change.subject.ifBlank { words.none() }))
+                change.to.forEach { add(DetailLine(DetailField.TO, it)) }
+                add(DetailLine(DetailField.WHEN, moment(change.sendAt, locale, zone)))
+            }
+            is AiChange.TrustSender -> {
+                add(DetailLine(DetailField.SENDER, change.address))
+                add(DetailLine(DetailField.ACTION, words.trustAction()))
+            }
+            is AiChange.UntrustSender -> {
+                add(DetailLine(DetailField.SENDER, change.address))
+                add(DetailLine(DetailField.ACTION, words.untrustAction()))
+            }
             else -> {}
         }
     }
@@ -860,6 +882,8 @@ object ChatRules {
         proposal.change is AiChange.DeleteFolder -> words.deleteFolderWarning()
         proposal.change is AiChange.DeleteLabel -> words.deleteLabelWarning()
         proposal.change is AiChange.RemoveFilter -> words.removeFilterWarning()
+        proposal.change is AiChange.CancelScheduled -> words.cancelScheduledWarning()
+        proposal.change is AiChange.TrustSender -> words.trustWarning((proposal.change as AiChange.TrustSender).address)
         isSetting(proposal.change) -> words.ruleWarning()
         else -> words.warning(messages(proposal.change).size)
     }
@@ -884,8 +908,8 @@ object ChatRules {
     data class EventLine(val field: EventField, val value: String)
 
     /**
-     * Every field of the entry a card would add, in the order it is read; a field that is empty has no line. The core
-     * adds neither reminders nor a repeat rule, but if the record carries one it is shown: the card is the record.
+     * Every field of the entry a card would add, in the order it is read; a field that is empty has no line. Its
+     * reminders and how it repeats ("Every 2 weeks on Mon, Fri, until …") are shown whole: the card is the record.
      */
     fun eventLines(input: EventInput, calendarName: String, locale: Locale, phoneZone: String, words: ChatWords): List<EventLine> = buildList {
         add(EventLine(EventField.TITLE, input.title))
@@ -894,7 +918,7 @@ object ChatRules {
         if (input.location.isNotBlank()) add(EventLine(EventField.PLACE, input.location))
         if (input.description.isNotBlank()) add(EventLine(EventField.DESCRIPTION, input.description))
         if (input.alertMinutes.isNotEmpty()) add(EventLine(EventField.REMINDERS, input.alertMinutes.joinToString { words.reminder(it.toInt()) }))
-        if (input.repeat != null) add(EventLine(EventField.REPEATS, words.repeats()))
+        input.repeat?.let { add(EventLine(EventField.REPEATS, words.repeatRule(it, locale))) }
     }
 
     /**
@@ -931,7 +955,7 @@ object ChatRules {
 
     // ---- steps ----
 
-    enum class StepKind { SEARCH, LIST, READ_MESSAGE, READ_THREAD, FOLDERS, LABELS, EVENTS, EVENT, OPEN, DRAFT, SUGGEST, FILTERS, AWAY, CONTACTS, OTHER }
+    enum class StepKind { SEARCH, LIST, READ_MESSAGE, READ_THREAD, FOLDERS, LABELS, EVENTS, EVENT, OPEN, DRAFT, SUGGEST, FILTERS, AWAY, CONTACTS, SCHEDULED, PICTURES, OTHER }
 
     /** What kind of line a tool gets. A tool this screen has no words for (one the core gains later) is "Working". */
     @Suppress("REDUNDANT_ELSE_IN_WHEN")
@@ -955,7 +979,10 @@ object ChatRules {
         AiToolKind.MARK_FOLDER_READ, AiToolKind.NOT_SPAM, AiToolKind.DELETE_FOREVER -> StepKind.SUGGEST
         AiToolKind.RENAME_FOLDER, AiToolKind.MOVE_FOLDER, AiToolKind.DELETE_FOLDER, AiToolKind.FOLDER_NOTIFICATIONS,
         AiToolKind.DELETE_LABEL, AiToolKind.MOVE_FILTER, AiToolKind.REMOVE_FILTER -> StepKind.SUGGEST
+        AiToolKind.CANCEL_SCHEDULED, AiToolKind.TRUST_SENDER, AiToolKind.UNTRUST_SENDER -> StepKind.SUGGEST
         AiToolKind.FIND_CONTACTS -> StepKind.CONTACTS
+        AiToolKind.LIST_SCHEDULED -> StepKind.SCHEDULED
+        AiToolKind.LIST_TRUSTED_SENDERS -> StepKind.PICTURES
         AiToolKind.LIST_FILTERS -> StepKind.FILTERS
         AiToolKind.READ_AWAY -> StepKind.AWAY
         else -> StepKind.OTHER

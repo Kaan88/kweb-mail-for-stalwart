@@ -996,6 +996,16 @@ pub enum AiToolKind {
     MoveFilter,
     /// Suggests removing one filter rule; done only on the user's tap.
     RemoveFilter,
+    /// The messages the server holds back until their time (scheduled sends), read only.
+    ListScheduled,
+    /// Suggests taking one scheduled message back to Drafts; done only on the user's tap.
+    CancelScheduled,
+    /// The senders whose remote pictures load without a tap, read only.
+    ListTrustedSenders,
+    /// Suggests letting a sender's remote pictures load without a tap; done only on the user's tap.
+    TrustSender,
+    /// Suggests asking again before a sender's remote pictures load.
+    UntrustSender,
 }
 
 /// A tool the model is using now. `detail` is plain text of at most 80 characters (the query, a subject,
@@ -1043,7 +1053,9 @@ pub enum AiChange {
         label_name: String,
         on: bool,
     },
-    /// A new event or task; `input.repeat` is always None and nobody is invited.
+    /// A new event or task; nobody is invited. `input.repeat` is a rule the chat can make (every n
+    /// days, weeks on chosen days, months or years; until a date or a count) and `input.alert_minutes`
+    /// at most three reminders. One that repeats is never automatic: it waits for the user's tap.
     AddEvent {
         input: EventInput,
         calendar_name: String,
@@ -1319,6 +1331,30 @@ pub enum AiChange {
     RemoveFilter {
         rule_id: String,
         rule_json: String,
+    },
+    /// The scheduled message `id` (its submission on the server) taken back: it is not sent and
+    /// is a draft in Drafts again, by the app's own cancel (only a cancel the server confirmed makes
+    /// it a draft). `subject`, `to` (addresses) and `send_at` (Unix seconds) are as the card showed
+    /// them and must still be so at the tap. Done only by its own tap: never automatic, never in a
+    /// batch. No Undo: scheduling it again would send it, which the chat never does.
+    CancelScheduled {
+        id: String,
+        subject: String,
+        to: Vec<String>,
+        send_at: i64,
+    },
+    /// Remote pictures in mail from `address` (lower case) load without a tap from now on, in the
+    /// user's own account only: never in a shared account or S/MIME content, whatever the list
+    /// says. `messages` is the one message it was suggested from. Done only by its own tap; its
+    /// Undo takes the address off the list again.
+    TrustSender {
+        address: String,
+        messages: Vec<AiMessageRef>,
+    },
+    /// `address` taken off the trusted senders: its pictures wait for a tap again. Never
+    /// automatic; its Undo trusts it again.
+    UntrustSender {
+        address: String,
     },
 }
 

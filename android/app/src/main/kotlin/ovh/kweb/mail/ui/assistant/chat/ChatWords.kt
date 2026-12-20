@@ -1,8 +1,12 @@
 package ovh.kweb.mail.ui.assistant.chat
 
 import android.content.res.Resources
+import java.util.Locale
 import ovh.kweb.mail.R
+import ovh.kweb.mail.ui.calendar.EventWording
+import ovh.kweb.mail.ui.calendar.ResourceWords
 import uniffi.kweb_core.DeleteRole
+import uniffi.kweb_core.RepeatRule
 import ovh.kweb.mail.ui.assistant.chat.ChatRules.ChangeKind
 import ovh.kweb.mail.ui.assistant.chat.ChatRules.StepKind
 import ovh.kweb.mail.ui.filters.FilterLabels
@@ -36,6 +40,9 @@ interface ChatWords {
 
     /** What the "Repeats" line says (also "Stop" of a rule: yes). */
     fun repeats(): String
+
+    /** How a new entry repeats, as the calendar says it: "Every 2 weeks on Mon, Fri, until 1 Mar 2027". */
+    fun repeatRule(rule: RepeatRule, locale: Locale): String
 
     /** The filter editor's words for fields, comparators and actions. */
     fun filterWords(): FilterWords
@@ -148,6 +155,18 @@ interface ChatWords {
 
     /** The warning of a card that deletes mail for good: it cannot be undone. */
     fun deleteForeverWarning(count: Int): String
+
+    /** What trusting a sender with pictures does. */
+    fun trustAction(): String
+
+    /** What taking a sender off the trusted senders does. */
+    fun untrustAction(): String
+
+    /** The warning of a card that trusts a sender with pictures: loading them tells the sender. */
+    fun trustWarning(address: String): String
+
+    /** The warning of a card that takes a scheduled message back to Drafts. */
+    fun cancelScheduledWarning(): String
 }
 
 /** The chat's wording from the string resources. */
@@ -168,6 +187,8 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
             StepKind.FILTERS -> R.string.chat_step_filters
             StepKind.AWAY -> R.string.chat_step_away
             StepKind.CONTACTS -> R.string.chat_step_contacts
+            StepKind.SCHEDULED -> R.string.chat_step_scheduled
+            StepKind.PICTURES -> R.string.chat_step_pictures
             StepKind.OTHER -> R.string.chat_step_other
         },
     )
@@ -219,6 +240,9 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
         ChangeKind.DELETE_LABEL -> resources.getString(R.string.chat_delete_label_q, target)
         ChangeKind.MOVE_FILTER -> resources.getString(R.string.chat_move_filter_q, target)
         ChangeKind.REMOVE_FILTER -> resources.getString(R.string.chat_remove_filter_q, target)
+        ChangeKind.CANCEL_SCHEDULED -> resources.getString(R.string.chat_cancel_scheduled_q)
+        ChangeKind.TRUST_SENDER -> resources.getString(R.string.chat_trust_q, target)
+        ChangeKind.UNTRUST_SENDER -> resources.getString(R.string.chat_untrust_q, target)
     }
 
     override fun done(kind: ChangeKind, count: Int, target: String): String = when (kind) {
@@ -266,6 +290,9 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
         ChangeKind.DELETE_LABEL -> resources.getString(R.string.chat_label_deleted, target)
         ChangeKind.MOVE_FILTER -> resources.getString(R.string.chat_filter_moved, target)
         ChangeKind.REMOVE_FILTER -> resources.getString(R.string.chat_filter_removed, target)
+        ChangeKind.CANCEL_SCHEDULED -> resources.getString(R.string.chat_scheduled_cancelled)
+        ChangeKind.TRUST_SENDER -> resources.getString(R.string.chat_trusted, target)
+        ChangeKind.UNTRUST_SENDER -> resources.getString(R.string.chat_untrusted, target)
     }
 
     override fun warning(count: Int): String = resources.getQuantityString(R.plurals.chat_warning, count, count)
@@ -277,6 +304,8 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
     override fun reminder(minutes: Int): String = resources.getQuantityString(R.plurals.chat_event_reminder, minutes, minutes)
 
     override fun repeats(): String = resources.getString(R.string.chat_event_repeats_value)
+
+    override fun repeatRule(rule: RepeatRule, locale: Locale): String = EventWording.repeat(rule, locale, ResourceWords(resources))
 
     override fun filterWords(): FilterWords = FilterLabels.words(resources)
 
@@ -374,4 +403,12 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
 
     override fun lastingDays(start: String, days: Int): String =
         resources.getQuantityString(R.plurals.chat_event_lasting_days, days, start, days)
+
+    override fun trustAction(): String = resources.getString(R.string.chat_trust_action)
+
+    override fun untrustAction(): String = resources.getString(R.string.chat_untrust_action)
+
+    override fun trustWarning(address: String): String = resources.getString(R.string.chat_trust_warning, address)
+
+    override fun cancelScheduledWarning(): String = resources.getString(R.string.chat_cancel_scheduled_warning)
 }
