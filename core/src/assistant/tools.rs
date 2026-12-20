@@ -26,7 +26,8 @@ use crate::{
     jmap::local_unix as unix,
     model::{
         Address, AddressBook, Agenda, AiActionMode, AiChange, AiLink, AiRisk, AiStep, AiToolKind, AwayMessage,
-        Calendar, Contact, EventDetail, Label, Mailbox, MessageBody, MessageHeader, Occurrence, SearchResult,
+        Calendar, Contact, EventDetail, Label, Mailbox, MessageBody, MessageHeader, Occurrence, SearchFilter,
+        SearchResult,
     },
     Error, Result,
 };
@@ -36,7 +37,9 @@ pub trait Reader {
     fn folders(&self) -> Result<Vec<Mailbox>>;
     /// The newest messages of a folder, from the cache.
     fn list(&self, mailbox_id: &str, limit: u32) -> Result<Vec<MessageHeader>>;
-    fn search(&self, query: &str, mailbox_id: Option<&str>, limit: u32) -> Result<SearchResult>;
+    /// Searches for `query` (it may be blank when `narrow` narrows), newest first, as the app's
+    /// own search does.
+    fn search(&self, query: &str, narrow: &SearchFilter, limit: u32) -> Result<SearchResult>;
     /// Cache only.
     fn header(&self, id: &str) -> Result<Option<MessageHeader>>;
     fn body(&self, id: &str) -> Result<MessageBody>;
@@ -265,10 +268,14 @@ pub fn risk_of(kind: AiToolKind) -> AiRisk {
 fn description(kind: AiToolKind) -> &'static str {
     match kind {
         AiToolKind::SearchMail => {
-            "Searches the user's mail for words (sender, subject, text). Gives the newest matches, one line each \
-             with the message id and the thread id."
+            "Searches the user's mail for words (sender, subject, text), narrowed if asked by a folder, the \
+             sender, unread mail, mail with files and local dates. Words may be left out when something else \
+             narrows (such as all unread mail from Ann). Gives the newest matches, one line each with the \
+             message id and the thread id."
         }
-        AiToolKind::ListMessages => "Lists the newest messages of one folder, one line each.",
+        AiToolKind::ListMessages => {
+            "Lists the newest messages of one folder, one line each; with unread_only true only the unread ones."
+        }
         AiToolKind::ReadMessage => {
             "Gives one message: sender, recipients, date, subject and text. A long text comes in parts: the \
              result then says which offset to ask for next. When older messages of the same conversation are \
@@ -454,15 +461,21 @@ fn schema(kind: AiToolKind) -> Value {
     let (properties, required): (Value, &[&str]) = match kind {
         AiToolKind::SearchMail => (
             json!({
-                "query": text("The words to look for."),
+                "query": text("The words to look for. May be left out when another argument narrows the search."),
                 "folder_id": text("Search only this folder (an id from list_folders). Leave out to search all mail."),
+                "from": text("Only mail whose sender's name or address has these whole words, such as ann or example.org."),
+                "unread_only": flag("true: only mail not read yet."),
+                "has_attachment": flag("true: only mail with a file attached."),
+                "after": text("Only mail that arrived on or after this local date, such as 2026-11-12."),
+                "before": text("Only mail that arrived before this local date (that day itself not included)."),
                 "limit": { "type": "integer", "minimum": 1, "maximum": 100, "description": "How many, 20 if left out; at most 100." },
             }),
-            &["query"],
+            &[],
         ),
         AiToolKind::ListMessages => (
             json!({
                 "folder_id": text("The id of a folder, from list_folders."),
+                "unread_only": flag("true: only the unread messages of the folder."),
                 "limit": { "type": "integer", "minimum": 1, "maximum": 30, "description": "How many, 20 if left out." },
             }),
             &["folder_id"],
@@ -765,7 +778,10 @@ pub fn describe(call: &ToolCall) -> Option<AiStep> {
 fn detail_of(kind: AiToolKind, args: &Value) -> String {
     let text = |key: &str| args.get(key).and_then(Value::as_str).unwrap_or("").to_string();
     let raw = match kind {
-        AiToolKind::SearchMail => text("query"),
+        AiToolKind::SearchMail => match text("query") {
+            query if query.trim().is_empty() => text("from"),
+            query => query,
+        },
         AiToolKind::ListMessages => text("folder_id"),
         AiToolKind::ReadMessage | AiToolKind::OpenMessage | AiToolKind::DraftReply => text("message_id"),
         AiToolKind::ReadThread => text("thread_id"),
@@ -924,8 +940,8 @@ impl Look<'_> {
     fn list(&self, mailbox_id: &str, limit: u32) -> Result<Vec<MessageHeader>> {
         fixed(self.0.list(mailbox_id, limit), "that folder could not be read")
     }
-    fn search(&self, query: &str, mailbox_id: Option<&str>, limit: u32) -> Result<SearchResult> {
-        fixed(self.0.search(query, mailbox_id, limit), "the search did not work")
+    fn search(&self, query: &str, narrow: &SearchFilter, limit: u32) -> Result<SearchResult> {
+        fixed(self.0.search(query, narrow, limit), "the search did not work")
     }
     pub(super) fn header(&self, id: &str) -> Result<Option<MessageHeader>> {
         fixed(self.0.header(id), "that message could not be looked up")
@@ -1143,20 +1159,62 @@ fn count_line(n: usize, what: &str) -> String {
 
 // ---- the read tools ----
 
-fn search_mail(look: &Look<'_>, zone: Tz, args: &Value) -> Result<Vec<String>> {
-    let query = text_arg(args, "query")?.unwrap_or("").trim();
-    if query.is_empty() {
-        return Err(Error::invalid("the argument 'query' is missing"));
-    }
-    if chars(query) > QUERY_CHARS {
-        return Err(Error::invalid("the search words are too long"));
-    }
+/// What narrows a search besides its words: a folder, a sender, unread, a file, local dates.
+/// `after` takes mail from the start of that day on, `before` mail up to the start of that day.
+fn search_filter(look: &Look<'_>, zone: Tz, args: &Value) -> Result<SearchFilter> {
     let folder = optional_id(args, "folder_id")?;
     if let Some(id) = &folder {
         known_folder(look, id)?;
     }
+    let from = match text_arg(args, "from")?.map(str::trim) {
+        Some(from) if chars(from) > QUERY_CHARS => return Err(Error::invalid("the argument 'from' is too long")),
+        Some(from) if !from.is_empty() => {
+            if !from.chars().any(char::is_alphanumeric) {
+                return Err(Error::invalid("the argument 'from' must hold a word of a name or an address"));
+            }
+            Some(from.to_string())
+        }
+        _ => None,
+    };
+    let day = |key: &str| -> Result<Option<i64>> {
+        match text_arg(args, key)? {
+            Some(text) if !text.trim().is_empty() => {
+                Ok(Some(unix(date_arg(text, key)?.and_time(NaiveTime::MIN), zone)))
+            }
+            _ => Ok(None),
+        }
+    };
+    let (after_secs, before_secs) = (day("after")?, day("before")?);
+    if let (Some(after), Some(before)) = (after_secs, before_secs) {
+        if before <= after {
+            return Err(Error::invalid("'before' must be a later day than 'after'"));
+        }
+    }
+    Ok(SearchFilter {
+        mailbox_ids: folder.into_iter().collect(),
+        from,
+        has_attachment: bool_arg(args, "has_attachment")?.unwrap_or(false),
+        after_secs,
+        unread_only: bool_arg(args, "unread_only")?.unwrap_or(false),
+        before_secs,
+    })
+}
+
+fn search_mail(look: &Look<'_>, zone: Tz, args: &Value) -> Result<Vec<String>> {
+    let query = text_arg(args, "query")?.unwrap_or("").trim();
+    if chars(query) > QUERY_CHARS {
+        return Err(Error::invalid("the search words are too long"));
+    }
+    let narrow = search_filter(look, zone, args)?;
+    // Words, or a condition besides the folder: "unread mail from Ann" needs no words.
+    if query.is_empty() && !narrow.narrows() {
+        return Err(Error::invalid(
+            "give the words to look for in 'query', or at least one of from, unread_only, has_attachment, after and \
+             before",
+        ));
+    }
     let limit = limit_arg(args, 20, 100)?;
-    let found = look.search(query, folder.as_deref(), limit)?;
+    let found = look.search(query, &narrow, limit)?;
     let shown: Vec<&MessageHeader> = found.messages.iter().take(limit as usize).collect();
     let mut lines = vec![count_line(shown.len(), "found")];
     if found.messages.len() > shown.len() {
@@ -1182,9 +1240,22 @@ fn search_mail(look: &Look<'_>, zone: Tz, args: &Value) -> Result<Vec<String>> {
 fn list_messages(look: &Look<'_>, zone: Tz, args: &Value) -> Result<Vec<String>> {
     let folder = known_folder(look, &id_arg(args, "folder_id")?)?;
     let limit = limit_arg(args, 20, 30)?;
-    let found = look.list(&folder.id, limit)?;
+    // Unread only is the app's own search with the folder and unread and no words: the phone
+    // keeps only the newest mail of a folder, the server has all of it.
+    let unread_only = bool_arg(args, "unread_only")?.unwrap_or(false);
+    let (found, from_cache) = match unread_only {
+        true => {
+            let narrow = SearchFilter { mailbox_ids: vec![folder.id.clone()], unread_only: true, ..Default::default() };
+            let found = look.search("", &narrow, limit)?;
+            (found.messages, found.from_cache)
+        }
+        false => (look.list(&folder.id, limit)?, false),
+    };
     let shown: Vec<&MessageHeader> = found.iter().take(limit as usize).collect();
-    let mut lines = vec![count_line(shown.len(), "in this folder")];
+    let mut lines = vec![count_line(shown.len(), if unread_only { "unread in this folder" } else { "in this folder" })];
+    if from_cache {
+        lines.push("The server could not be reached: these are only the unread messages kept on the phone.".into());
+    }
     lines.extend(shown.into_iter().map(|h| message_line(h, zone, true, LINE_TEXT_CHARS)));
     Ok(lines)
 }
@@ -1836,6 +1907,8 @@ pub(crate) mod fake {
         pub added: RefCell<Vec<String>>,
         /// The next contact write fails after it was done (its answer lost).
         pub lose_answer: Cell<bool>,
+        /// The searches asked for: the words and what narrowed them.
+        pub searches: RefCell<Vec<(String, SearchFilter)>>,
     }
 
     pub(crate) fn zoe() -> Contact {
@@ -1934,6 +2007,7 @@ pub(crate) mod fake {
                 about: RefCell::new(None),
                 added: RefCell::new(Vec::new()),
                 lose_answer: Cell::new(false),
+                searches: RefCell::new(Vec::new()),
                 away: RefCell::new(AwayMessage {
                     is_enabled: false,
                     from: None,
@@ -1998,13 +2072,21 @@ pub(crate) mod fake {
                 .cloned()
                 .collect())
         }
-        fn search(&self, query: &str, mailbox_id: Option<&str>, limit: u32) -> Result<SearchResult> {
+        fn search(&self, query: &str, narrow: &SearchFilter, limit: u32) -> Result<SearchResult> {
             self.up()?;
+            self.searches.borrow_mut().push((query.to_string(), narrow.clone()));
             let mail = self.mail.borrow();
             let messages = mail
                 .iter()
                 .filter(|m| m.subject.contains(query) || m.preview.contains(query))
-                .filter(|m| mailbox_id.is_none_or(|f| m.mailbox_ids.iter().any(|x| x == f)))
+                .filter(|m| {
+                    narrow.mailbox_ids.is_empty() || m.mailbox_ids.iter().any(|x| narrow.mailbox_ids.contains(x))
+                })
+                .filter(|m| narrow.sender_matches(&m.from_name, &m.from_email))
+                .filter(|m| !narrow.unread_only || m.is_unread)
+                .filter(|m| !narrow.has_attachment || m.has_attachment)
+                .filter(|m| narrow.after_secs.is_none_or(|a| m.received_at >= a))
+                .filter(|m| narrow.before_secs.is_none_or(|b| m.received_at < b))
                 .take(limit as usize)
                 .cloned()
                 .collect();
@@ -2809,7 +2891,7 @@ mod tests {
         assert!(matches!(none.outcome, Outcome::Error(e) if e == "there is no such tool"));
         assert!(describe(&call("send_mail", json!({}))).is_none());
 
-        assert_eq!(error(&fake, "search_mail", json!({})), "the argument 'query' is missing");
+        assert!(error(&fake, "search_mail", json!({})).starts_with("give the words to look for in 'query'"));
         assert_eq!(error(&fake, "search_mail", json!({ "query": 7 })), "the argument 'query' must be text");
         assert_eq!(error(&fake, "search_mail", json!({ "query": "x".repeat(301) })), "the search words are too long");
         assert_eq!(
@@ -3166,6 +3248,59 @@ mod tests {
         assert_eq!(text(&fake, "list_messages", json!({ "folder_id": "work" })), "No messages in this folder.");
         fake.edit("m3", |m| m.mailbox_ids = vec!["work".into()]);
         assert_eq!(text(&fake, "search_mail", json!({ "query": "Subject", "folder_id": "work" })).lines().count(), 2);
+    }
+
+    #[test]
+    fn a_search_is_narrowed_by_sender_unread_files_and_local_days() {
+        let fake = Fake::with_mail(4);
+        fake.edit("m2", |m| {
+            m.from_name = "Bo".into();
+            m.from_email = "bo@example.org".into();
+            m.is_unread = false;
+            m.has_attachment = true;
+        });
+        // 2026-11-07 00:20 in Istanbul is m1; m3 a day earlier.
+        fake.edit("m3", |m| m.received_at -= 86_400);
+        let ids = |args: Value| -> Vec<String> {
+            text(&fake, "search_mail", args)
+                .lines()
+                .skip(1)
+                .map(|l| l.split(" | ").next().unwrap().trim_start_matches("id=").to_string())
+                .collect()
+        };
+        // No words: the conditions alone are the search.
+        assert_eq!(ids(json!({ "from": "bo" })), ["m2"]);
+        assert_eq!(ids(json!({ "unread_only": true })), ["m1", "m3", "m4"]);
+        assert_eq!(ids(json!({ "has_attachment": true, "query": "Subject" })), ["m2"]);
+        assert_eq!(ids(json!({ "before": "2026-11-07" })), ["m3"]);
+        assert_eq!(ids(json!({ "after": "2026-11-07", "unread_only": "true" })), ["m1", "m4"]);
+        let (_, narrow) = fake.searches.borrow().last().cloned().unwrap();
+        // Local midnight in Istanbul (UTC+3) of 2026-11-07.
+        assert_eq!(narrow.after_secs, Some(1_794_000_000 - 20 * 60));
+        assert_eq!((narrow.before_secs, narrow.unread_only, narrow.has_attachment), (None, true, false));
+        assert_eq!(ids(json!({ "after": "2026-11-06", "before": "2026-11-07", "folder_id": "in" })), ["m3"]);
+        assert_eq!(fake.searches.borrow().last().unwrap().1.mailbox_ids, ["in"]);
+
+        // Nothing to look for, or what cannot be a date, a sender or a folder: a sentence.
+        assert!(error(&fake, "search_mail", json!({})).contains("give the words"));
+        assert!(error(&fake, "search_mail", json!({ "folder_id": "in" })).contains("give the words"));
+        assert!(error(&fake, "search_mail", json!({ "after": "7 November" })).contains("must be a date"));
+        assert!(
+            error(&fake, "search_mail", json!({ "after": "2026-11-08", "before": "2026-11-08" })).contains("later day")
+        );
+        assert!(error(&fake, "search_mail", json!({ "from": " @ " })).contains("a word"));
+        assert_eq!(error(&fake, "search_mail", json!({ "unread_only": true, "folder_id": "gone" })), NO_FOLDER);
+        assert!(error(&fake, "search_mail", json!({ "unread_only": 1 })).contains("true or false"));
+
+        // A folder's unread mail only, asked of the server's search.
+        let unread = text(&fake, "list_messages", json!({ "folder_id": "in", "unread_only": true }));
+        assert!(unread.starts_with("3 messages unread in this folder"), "{unread}");
+        assert!(!unread.contains("id=m2 "));
+        let (words, narrow) = fake.searches.borrow().last().cloned().unwrap();
+        assert_eq!((words.as_str(), narrow.mailbox_ids, narrow.unread_only), ("", vec!["in".to_string()], true));
+        fake.from_cache.set(true);
+        assert!(text(&fake, "list_messages", json!({ "folder_id": "in", "unread_only": true }))
+            .contains("only the unread messages kept on the phone"));
     }
 
     #[test]

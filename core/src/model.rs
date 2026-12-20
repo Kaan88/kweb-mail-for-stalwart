@@ -176,6 +176,9 @@ pub struct SearchFilter {
     pub after_secs: Option<i64>,
     /// Only mail not read yet.
     pub unread_only: bool,
+    /// Only mail received before this time (seconds); the app's own search leaves it out, the
+    /// assistant's `search_mail` sets it.
+    pub before_secs: Option<i64>,
 }
 
 impl SearchFilter {
@@ -196,10 +199,14 @@ impl SearchFilter {
         words(wanted).iter().all(|w| have.contains(w))
     }
 
-    /// Whether a condition besides the folder narrows the search (a sender, attachments, a date, unread). Such a
+    /// Whether a condition besides the folder narrows the search (a sender, attachments, dates, unread). Such a
     /// search needs no words: the chips alone ask for "unread mail with attachments from last week".
     pub fn narrows(&self) -> bool {
-        self.sender().is_some() || self.has_attachment || self.after_secs.is_some() || self.unread_only
+        self.sender().is_some()
+            || self.has_attachment
+            || self.after_secs.is_some()
+            || self.before_secs.is_some()
+            || self.unread_only
     }
 
     /// The sender part, trimmed; None when blank or when it has no word in it (only punctuation,

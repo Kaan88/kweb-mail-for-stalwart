@@ -558,6 +558,8 @@ fn a_narrowed_search_offline_uses_the_same_conditions_on_the_cache() {
     );
     assert_eq!(offline("invoice", SearchFilter { has_attachment: true, ..Default::default() }), [E3]);
     assert!(offline("invoice", SearchFilter { after_secs: Some(now - 3600), ..Default::default() }).is_empty());
+    assert_eq!(offline("invoice", SearchFilter { before_secs: Some(now - 3600), ..Default::default() }), [E3]);
+    assert!(offline("invoice", SearchFilter { before_secs: Some(0), ..Default::default() }).is_empty());
 }
 
 #[test]
@@ -913,6 +915,10 @@ fn chips_alone_search_without_words_and_no_chip_asks_for_nothing() {
     assert!(found_ids(&rig.core, "  ", SearchFilter::in_mailbox(Some(INBOX_ID))).is_empty());
     // A chip is a search by itself.
     assert_eq!(found_ids(&rig.core, "", SearchFilter { has_attachment: true, ..Default::default() }), [E3]);
+    // A date before which mail arrived is one too (the assistant's search sets it).
+    let all = found_ids(&rig.core, "", SearchFilter { before_secs: Some(i64::from(u32::MAX)), ..Default::default() });
+    assert!(all.contains(&E3.to_string()), "{all:?}");
+    assert!(found_ids(&rig.core, "", SearchFilter { before_secs: Some(0), ..Default::default() }).is_empty());
     // The same over the cache when the server cannot be reached.
     rig.server.set_down(true);
     let r =

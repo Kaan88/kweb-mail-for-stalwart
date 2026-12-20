@@ -36,7 +36,7 @@ use crate::{
     model::{
         Action, Agenda, AiAbout, AiActionMode, AiApplied, AiAutoResult, AiChange, AiChatEnd, AiChatMessage,
         AiChatOpened, AiChatSummary, AiChatTurn, AiDraftEdit, AiFinding, AiSettings, AiStep, AwayMessage, Calendar,
-        EventDetail, EventInput, Label, Mailbox, MessageBody, MessageHeader, SearchResult,
+        EventDetail, EventInput, Label, Mailbox, MessageBody, MessageHeader, SearchFilter, SearchResult,
     },
     sync, Error, Result,
 };
@@ -94,27 +94,28 @@ impl Reader for CoreReader<'_> {
         self.core.store.list_messages(self.check()?, mailbox_id, limit, 0)
     }
 
-    fn search(&self, query: &str, mailbox_id: Option<&str>, limit: u32) -> Result<SearchResult> {
+    fn search(&self, query: &str, narrow: &SearchFilter, limit: u32) -> Result<SearchResult> {
         let account_id = self.check()?;
         let query = query.trim();
-        if query.is_empty() {
+        // No words and nothing that narrows: nothing is asked for, as in `Core::search_with`.
+        if query.is_empty() && !narrow.narrows() {
             return Ok(SearchResult { messages: Vec::new(), from_cache: false });
         }
         let store = &self.core.store;
         // A folder that is not there is refused in words, as in `Core::search_with`.
-        if let Some(id) = mailbox_id {
+        for id in &narrow.mailbox_ids {
             if store.get_mailbox(account_id, id)?.is_none() {
                 return Err(Error::invalid("that folder no longer exists"));
             }
         }
         let found = self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move {
-            sync::search(&conn, store, account_id, query, mailbox_id, limit as usize).await
+            sync::search_with(&conn, store, account_id, query, narrow, limit as usize).await
         });
         match found {
             Ok(messages) => Ok(SearchResult { messages, from_cache: false }),
             Err(e @ (Error::SignInNeeded { .. } | Error::Invalid { .. })) => Err(e),
             Err(_) => {
-                let messages = store.search_messages(self.check()?, query, mailbox_id, limit)?;
+                let messages = store.search_messages_with(self.check()?, query, narrow, limit)?;
                 Ok(SearchResult { messages, from_cache: true })
             }
         }
