@@ -577,9 +577,11 @@ pub fn html_to_text(html: &str) -> String {
                     }
                 }
             }
-            b'&' => match entity(&html[i..]) {
-                Some((c, used)) => {
-                    push_char(&mut out, c);
+            b'&' => match decode_html_entity(&html[i..]) {
+                Some((decoded, used)) => {
+                    for &c in decoded.as_slice() {
+                        push_char(&mut out, c);
+                    }
                     i += used;
                 }
                 None => {
@@ -644,30 +646,95 @@ fn cell_break(out: &mut String) {
     }
 }
 
-/// The character an entity at the start of `text` stands for, and how many bytes it takes.
-fn entity(text: &str) -> Option<(char, usize)> {
-    let end = text.char_indices().take(12).find(|&(_, c)| c == ';')?.0;
-    let name = &text[1..end];
-    let c = match name {
-        "amp" => '&',
-        "lt" => '<',
-        "gt" => '>',
-        "quot" => '"',
-        "apos" => '\'',
-        "nbsp" => ' ',
-        "ndash" => '\u{2013}',
-        "mdash" => '\u{2014}',
-        "hellip" => '\u{2026}',
-        _ => {
-            let digits = name.strip_prefix('#')?;
-            let number = match digits.strip_prefix(['x', 'X']) {
-                Some(hex) => u32::from_str_radix(hex, 16).ok()?,
-                None => digits.parse().ok()?,
-            };
-            char::from_u32(number)?
+/// One or two Unicode scalar values decoded from an HTML character reference.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct DecodedEntity {
+    chars: [char; 2],
+    len: u8,
+}
+
+impl DecodedEntity {
+    fn one(c: char) -> Self {
+        Self { chars: [c, '\0'], len: 1 }
+    }
+
+    fn two(a: char, b: char) -> Self {
+        Self { chars: [a, b], len: 2 }
+    }
+
+    pub(crate) fn as_slice(&self) -> &[char] {
+        &self.chars[..usize::from(self.len)]
+    }
+}
+
+/// Decodes one HTML character reference (named or numeric) at the start of `text` using the
+/// HTML5 data-state rules and `html5ever`'s entity/Windows-1252 tables. Returns the decoded
+/// character(s) and how many bytes of `text` were consumed, or `None` if `text` does not start
+/// with a valid character reference.
+pub(crate) fn decode_html_entity(text: &str) -> Option<(DecodedEntity, usize)> {
+    let rest = text.strip_prefix('&')?;
+    if let Some(after_hash) = rest.strip_prefix('#') {
+        let (radix, digits, prefix_len) = match after_hash.strip_prefix(['x', 'X']) {
+            Some(hex) => (16u32, hex, 3usize),
+            None => (10u32, after_hash, 2usize),
+        };
+        let mut num: u32 = 0;
+        let mut overflow = false;
+        let mut digit_bytes = 0usize;
+        for b in digits.bytes() {
+            let Some(d) = (b as char).to_digit(radix) else { break };
+            digit_bytes += 1;
+            if !overflow {
+                num = num.saturating_mul(radix).saturating_add(d);
+                if num > 0x10_FFFF {
+                    overflow = true;
+                }
+            }
         }
+        if digit_bytes == 0 {
+            return None;
+        }
+        let semi = usize::from(digits.as_bytes().get(digit_bytes) == Some(&b';'));
+        let c = if overflow || num == 0 || (0xD800..=0xDFFF).contains(&num) || num > 0x10_FFFF {
+            '\u{FFFD}'
+        } else if (0x80..=0x9F).contains(&num) {
+            html5ever::data::C1_REPLACEMENTS[(num - 0x80) as usize]
+                .unwrap_or_else(|| char::from_u32(num).unwrap_or('\u{FFFD}'))
+        } else {
+            char::from_u32(num).unwrap_or('\u{FFFD}')
+        };
+        return Some((DecodedEntity::one(c), prefix_len + digit_bytes + semi));
+    }
+
+    // Named reference: walk prefixes in html5ever's table (which stores every valid prefix as
+    // `(0, 0)` and every complete match, including legacy semicolon-less names, with `c1 != 0`).
+    // Longest complete match wins, and the loop stops on the first byte that cannot extend a name.
+    let mut best: Option<((u32, u32), usize)> = None;
+    let mut len = 0usize;
+    for b in rest.bytes() {
+        if !(b.is_ascii_alphanumeric() || b == b';') {
+            break;
+        }
+        len += 1;
+        match html5ever::data::NAMED_ENTITIES.get(&rest[..len]) {
+            Some(&pair) => {
+                if pair.0 != 0 {
+                    best = Some((pair, len));
+                }
+                if b == b';' {
+                    break;
+                }
+            }
+            None => break,
+        }
+    }
+    let ((c1, c2), matched_len) = best?;
+    let first = char::from_u32(c1)?;
+    let decoded = match char::from_u32(c2).filter(|_| c2 != 0) {
+        Some(second) => DecodedEntity::two(first, second),
+        None => DecodedEntity::one(first),
     };
-    Some((c, end + 1))
+    Some((decoded, 1 + matched_len))
 }
 
 /// Trims every line, drops blank lines at both ends and keeps at most one blank line in a row.
@@ -1211,6 +1278,61 @@ mod tests {
         assert_eq!(html_to_text("caf\u{e9} &unknown; &#xZZ; &"), "caf\u{e9} &unknown; &#xZZ; &");
         assert_eq!(html_to_text("<li>one</li><li>two</li>"), "one\ntwo");
         assert_eq!(html_to_text("a<br/>b<br />c"), "a\nb\nc");
+    }
+
+    #[test]
+    fn html_entities_cover_full_html5_table_legacy_and_numeric_rules() {
+        // Common named entities beyond the old 9, plus &nbsp; becoming a normal space (0x20).
+        assert_eq!(
+            html_to_text("Caf&eacute;&nbsp;&euro;10 &ldquo;hi&rdquo; &rsquo;s &uuml;&ouml;&ccedil;"),
+            "Café €10 “hi” ’s üöç"
+        );
+        assert_eq!(html_to_text("a&nbsp;b&#160;c&#xA0;d"), "a b c d");
+        assert!(!html_to_text("a&nbsp;b").contains('\u{00A0}'));
+
+        // Two-character named entities.
+        assert_eq!(html_to_text("&NotEqualTilde; &fjlig; &nvlt;"), "\u{2242}\u{0338} fj <\u{20D2}");
+
+        // Names longer than 12 characters.
+        assert_eq!(
+            html_to_text("&CounterClockwiseContourIntegral; &DifferentialD; &DoubleLongLeftRightArrow;"),
+            "\u{2233} \u{2146} \u{27FA}"
+        );
+
+        // Legacy names allowed without a semicolon (HTML5 data-state longest-match rule).
+        assert_eq!(html_to_text("&eacute &copy 2026"), "é © 2026");
+        assert_eq!(html_to_text("&notit; &notin; &notin"), "¬it; ∉ ¬in");
+        // Modern entities without a semicolon stay raw.
+        assert_eq!(html_to_text("&euro &rsquo &unknown"), "&euro &rsquo &unknown");
+
+        // Windows-1252 range 128..=159 (decimal and hex).
+        assert_eq!(
+            html_to_text("&#128; &#x80; &#133; &#145;&#146;&#147;&#148; &#150;&#151; &#153; &#159;"),
+            "€ € … ‘’“” –— ™ Ÿ"
+        );
+
+        // Zero, surrogates, and out-of-range numeric references -> U+FFFD, never panic.
+        assert_eq!(
+            html_to_text("&#0; &#x0; &#55296; &#xD800; &#xDFFF; &#x110000; &#99999999999999999999;"),
+            "\u{FFFD} \u{FFFD} \u{FFFD} \u{FFFD} \u{FFFD} \u{FFFD} \u{FFFD}"
+        );
+        // Numeric reference without trailing semicolon, and malformed numeric references.
+        assert_eq!(html_to_text("&#65 &#x42 &#; &#x; &#xZZ;"), "A B &#; &#x; &#xZZ;");
+
+        // Never decode twice.
+        assert_eq!(html_to_text("&amp;eacute; &amp;#65; &amp;amp;"), "&eacute; &#65; &amp;");
+    }
+
+    #[test]
+    fn html_entity_decoding_is_linear_on_hostile_input() {
+        let amps = "&".repeat(100_000);
+        assert_eq!(html_to_text(&amps), amps);
+        let almost = "&CounterClockwiseContourIntegra".repeat(5_000);
+        assert_eq!(html_to_text(&almost), almost);
+        let huge_num = format!("&#{};", "9".repeat(100_000));
+        assert_eq!(html_to_text(&huge_num), "\u{FFFD}");
+        let bad_hex = "&#x".repeat(50_000);
+        assert_eq!(html_to_text(&bad_hex), bad_hex);
     }
 
     #[test]
