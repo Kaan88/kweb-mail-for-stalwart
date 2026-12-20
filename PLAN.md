@@ -727,8 +727,11 @@ Owner (2026-12-20): "chatgpt sign in worked, if it works for kweb add it", and p
 2. Search with sender, unread, has-attachment and date filters; unread-only lists.
 3. Folders: rename, move, delete (delete always asks).
 4. Repeat and reminders on a new event or task.
+   - Built: `add_event` and `add_task` take `repeat` (daily, weekly on chosen days, monthly, yearly; every 1 to 99; until a date on or after the start, or 1 to 999 times, not both) and `reminders` (at most 3, 0 to 40320 minutes before), checked when suggested and again at the tap (`changes::extras_fit`); a task needs a due date for either. `save_event` writes them as the singular `recurrenceRule` and alerts. A new entry that repeats is never automatic (`changes::automatic`); reminders alone do not change that. The card says the repeat in the calendar's own words (`EventWording.repeat`).
 5. Scheduled sends: list, cancel (back to Drafts; always asks).
+   - Built (`assistant/scheduled.rs`): `list_scheduled` (read; `compose::later::scheduled_list`, so the sends that wait out the undo window are never listed or reached) and `cancel_scheduled`, a Confirm card (subject, recipients, time), never automatic, never in a batch, checked against the server's list again at the tap and done by `compose::later::cancel_scheduled` under the send lock: only a cancel the server confirmed makes it a draft, a lost answer leaves the note for the next pass. It waits in Drafts (not opened in Compose). No Undo, and no reschedule or new time from the chat: either would send mail through the chat, which never sends; the user does that from Drafts.
 6. Trusted senders (pictures): list, trust (always asks), untrust. Never for a shared account or S/MIME.
+   - Built (`assistant/pictures.rs`): `list_trusted_senders` (read), `trust_sender` (a Confirm card from one message's sender of the user's own account; refused for mail in Junk or the Trash and for encrypted or S/MIME mail; never in a batch) and `untrust_sender` (a card that asks, an address of the list). Both with Undo. The list is the account's own (`remote_allow`), and `reading::may_load` still never loads pictures in a shared account or S/MIME content.
 7. Delete a label (always asks).
 8. Filters: move a rule, remove a rule (always ask).
 9. Not spam; delete for good (always asks).
