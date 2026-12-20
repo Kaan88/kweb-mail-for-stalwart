@@ -1055,8 +1055,8 @@ pub fn describe(call: &ToolCall) -> Option<AiStep> {
     Some(AiStep { tool: kind, risk: risk_of(kind), detail: detail_of(kind, &call.args) })
 }
 
-/// The raw argument that says most about a call, as one line of at most 80 characters. Never
-/// the text of a reply.
+/// The human-readable argument that says most about a call, as one line of at most 80 characters.
+/// Never an opaque id, and never the text of a reply.
 fn detail_of(kind: AiToolKind, args: &Value) -> String {
     let text = |key: &str| args.get(key).and_then(Value::as_str).unwrap_or("").to_string();
     let raw = match kind {
@@ -1064,9 +1064,6 @@ fn detail_of(kind: AiToolKind, args: &Value) -> String {
             query if query.trim().is_empty() => text("from"),
             query => query,
         },
-        AiToolKind::ListMessages => text("folder_id"),
-        AiToolKind::ReadMessage | AiToolKind::OpenMessage | AiToolKind::DraftReply => text("message_id"),
-        AiToolKind::ReadThread => text("thread_id"),
         AiToolKind::ListFolders
         | AiToolKind::ListLabels
         | AiToolKind::ListFilters
@@ -1075,62 +1072,84 @@ fn detail_of(kind: AiToolKind, args: &Value) -> String {
         | AiToolKind::ListScheduled
         | AiToolKind::ListTrustedSenders
         | AiToolKind::ListSendingAddresses
-        | AiToolKind::ListMaskedAddresses => String::new(),
-        AiToolKind::CancelScheduled => text("scheduled_id"),
-        AiToolKind::TrustSender => text("message_id"),
+        | AiToolKind::ListMaskedAddresses
+        | AiToolKind::ListMessages
+        | AiToolKind::ReadMessage
+        | AiToolKind::ReadThread
+        | AiToolKind::ReadEvent
+        | AiToolKind::OpenMessage
+        | AiToolKind::DraftReply
+        | AiToolKind::CancelScheduled
+        | AiToolKind::TrustSender
+        | AiToolKind::DeleteMaskedAddress
+        | AiToolKind::ToggleFilter
+        | AiToolKind::MoveFilter
+        | AiToolKind::RemoveFilter
+        | AiToolKind::MoveFolder
+        | AiToolKind::DeleteFolder
+        | AiToolKind::FolderNotifications
+        | AiToolKind::DeleteContact
+        | AiToolKind::MarkTask
+        | AiToolKind::ChangeTaskDue
+        | AiToolKind::DeleteTask
+        | AiToolKind::DeleteEvent
+        | AiToolKind::AnswerInvitation
+        | AiToolKind::BlockSender
+        | AiToolKind::Unsubscribe
+        | AiToolKind::MarkFolderRead => String::new(),
         AiToolKind::UntrustSender => text("sender"),
-        AiToolKind::ChangeSendingAddress => text("sender_id"),
+        AiToolKind::ChangeSendingAddress => text("name"),
         AiToolKind::CreateMaskedAddress => match text("description") {
             note if note.is_empty() => text("for_domain"),
             note => note,
         },
-        AiToolKind::ChangeMaskedAddress | AiToolKind::DeleteMaskedAddress => text("masked_id"),
-        AiToolKind::AddFilter | AiToolKind::ChangeFilter | AiToolKind::CreateLabel | AiToolKind::CreateFolder => {
-            text("name")
-        }
-        AiToolKind::ToggleFilter | AiToolKind::MoveFilter | AiToolKind::RemoveFilter => text("rule_id"),
-        AiToolKind::RenameFolder => text("name"),
-        AiToolKind::MoveFolder | AiToolKind::DeleteFolder | AiToolKind::FolderNotifications => text("folder_id"),
-        AiToolKind::DeleteLabel => text("label_id"),
+        AiToolKind::ChangeMaskedAddress => text("description"),
+        AiToolKind::AddFilter
+        | AiToolKind::ChangeFilter
+        | AiToolKind::CreateLabel
+        | AiToolKind::CreateFolder
+        | AiToolKind::RenameFolder => text("name"),
+        AiToolKind::DeleteLabel => label_detail(&text("label_id")),
         AiToolKind::FindContacts => text("query"),
-        AiToolKind::SaveDraft => match text("subject") {
-            subject if subject.is_empty() => text("kind"),
-            subject => subject,
-        },
-        AiToolKind::AddContact => match text("name") {
+        AiToolKind::SaveDraft => text("subject"),
+        AiToolKind::AddContact | AiToolKind::ChangeContact => match text("name") {
             name if name.is_empty() => text("email"),
             name => name,
         },
-        AiToolKind::ChangeContact | AiToolKind::DeleteContact => text("contact_id"),
-        AiToolKind::MarkTask | AiToolKind::ChangeTaskDue | AiToolKind::DeleteTask => text("task_id"),
-        AiToolKind::ChangeEvent | AiToolKind::DeleteEvent | AiToolKind::AnswerInvitation => text("event_id"),
-        AiToolKind::BlockSender | AiToolKind::Unsubscribe => text("message_id"),
-        AiToolKind::MarkFolderRead => text("folder_id"),
-        AiToolKind::ReportSpam | AiToolKind::MoveToTrash | AiToolKind::NotSpam | AiToolKind::DeleteForever => {
-            match args.get("message_ids").and_then(Value::as_array).map_or(0, Vec::len) {
-                1 => "1 message".to_string(),
-                n => format!("{n} messages"),
-            }
-        }
-        AiToolKind::SetAway => text("subject"),
-        AiToolKind::ListEvents | AiToolKind::FindFreeTime => match (text("from"), text("to")) {
-            (from, to) if to.is_empty() || to == from => from,
-            (from, to) => format!("{from} to {to}"),
+        AiToolKind::ChangeEvent | AiToolKind::AddEvent | AiToolKind::AddTask => text("title"),
+        AiToolKind::ReportSpam
+        | AiToolKind::MoveToTrash
+        | AiToolKind::NotSpam
+        | AiToolKind::DeleteForever
+        | AiToolKind::Archive
+        | AiToolKind::Move
+        | AiToolKind::Mark
+        | AiToolKind::Tag => match args.get("message_ids").and_then(Value::as_array).map_or(0, Vec::len) {
+            0 => String::new(),
+            1 => "1 message".to_string(),
+            n => format!("{n} messages"),
         },
-        AiToolKind::ReadEvent => text("event_id"),
-        AiToolKind::Archive | AiToolKind::Move | AiToolKind::Mark | AiToolKind::Tag => {
-            match args.get("message_ids").and_then(Value::as_array).map_or(0, Vec::len) {
-                1 => "1 message".to_string(),
-                n => format!("{n} messages"),
-            }
-        }
-        AiToolKind::AddEvent | AiToolKind::AddTask => text("title"),
-        AiToolKind::ListTasks => match (text("from"), text("to")) {
+        AiToolKind::SetAway => text("subject"),
+        AiToolKind::ListEvents | AiToolKind::FindFreeTime | AiToolKind::ListTasks => match (text("from"), text("to")) {
             (from, to) if to.is_empty() || to == from => from,
             (from, to) => format!("{from} to {to}"),
         },
     };
     prompts::flatten(&raw).trim().chars().take(DETAIL_CHARS).collect()
+}
+
+/// The display name carried by a label id (`$label:<name>`, `kweb-<hex>` or a plain keyword), or
+/// empty when it is a system keyword or an unreadable `kweb-` id.
+fn label_detail(id: &str) -> String {
+    let id = id.trim();
+    if id.is_empty() || crate::labels::is_system(id) {
+        return String::new();
+    }
+    let name = crate::labels::name_for(id);
+    if id.starts_with("kweb-") && name == id {
+        return String::new();
+    }
+    name
 }
 
 /// Runs one call. Err only for SignInNeeded and Store errors (they end the run); all else is Outcome::Error.
@@ -4123,7 +4142,7 @@ mod tests {
     }
 
     #[test]
-    fn a_step_names_its_tool_class_and_raw_argument() {
+    fn a_step_names_its_tool_class_and_human_readable_argument_never_an_id() {
         let step = |name: &str, args: Value| describe(&call(name, args)).unwrap();
         let search = step("search_mail", json!({ "query": format!("invoice\n{}", "x".repeat(200)) }));
         assert_eq!((search.tool, search.risk), (AiToolKind::SearchMail, AiRisk::Read));
@@ -4134,18 +4153,49 @@ mod tests {
             "2026-11-16 to 2026-11-18"
         );
         assert_eq!(step("list_folders", json!({})).detail, "");
-        // A reply's step never carries its text.
+        // A reply's step never carries its text, and id-only tools show no detail.
         let draft = step("draft_reply", json!({ "message_id": "m1", "text": "secret words" }));
-        assert_eq!((draft.risk, draft.detail.as_str()), (AiRisk::Ui, "m1"));
+        assert_eq!((draft.risk, draft.detail.as_str()), (AiRisk::Ui, ""));
         let archive = step("archive", json!({ "message_ids": ["a", "b", "c"] }));
         assert_eq!((archive.risk, archive.detail.as_str()), (AiRisk::Change, "3 messages"));
         assert_eq!(step("mark_messages", json!({ "message_ids": ["a"] })).detail, "1 message");
         assert_eq!(step("add_event", json!({ "title": "Lunch" })).detail, "Lunch");
+        assert_eq!(
+            step("rename_folder", json!({ "folder_id": "o", "name": "WalkAlphaRenamed" })).detail,
+            "WalkAlphaRenamed"
+        );
+        // Label ids strip `$label:` (and decode `kweb-` hex); raw ids on other tools show nothing.
+        assert_eq!(step("delete_label", json!({ "label_id": "$label:walk-test-label" })).detail, "walk-test-label");
+        assert_eq!(step("delete_label", json!({ "label_id": "kweb-546f20646f" })).detail, "To do");
+        assert_eq!(step("delete_label", json!({ "label_id": "$label:" })).detail, "");
+        assert_eq!(step("delete_label", json!({ "label_id": "kweb-nothex" })).detail, "");
+        assert_eq!(step("change_event", json!({ "event_id": "e1", "title": "Standup" })).detail, "Standup");
+        assert_eq!(step("change_event", json!({ "event_id": "e1", "start": "2026-11-20T10:00:00" })).detail, "");
+        assert_eq!(step("change_contact", json!({ "contact_id": "c1", "name": "Ada" })).detail, "Ada");
+        assert_eq!(step("change_contact", json!({ "contact_id": "c1", "phone": "555" })).detail, "");
+        for (name, args) in [
+            ("folder_notifications", json!({ "folder_id": "o", "on": true })),
+            ("move_folder", json!({ "folder_id": "o", "parent_id": "p" })),
+            ("delete_folder", json!({ "folder_id": "o" })),
+            ("mark_folder_read", json!({ "folder_id": "a" })),
+            ("move_filter_rule", json!({ "rule_id": "03856fbf4991c63e", "position": 1 })),
+            ("remove_filter_rule", json!({ "rule_id": "03856fbf4991c63e" })),
+            ("switch_filter", json!({ "rule_id": "03856fbf4991c63e", "on": false })),
+            ("cancel_scheduled", json!({ "scheduled_id": "bg" })),
+            ("list_messages", json!({ "folder_id": "a" })),
+            ("read_message", json!({ "message_id": "m1" })),
+            ("read_thread", json!({ "thread_id": "t1" })),
+            ("read_event", json!({ "event_id": "e1" })),
+            ("delete_masked_address", json!({ "masked_id": "mk1" })),
+            ("change_sending_address", json!({ "sender_id": "id1", "signature": "sig" })),
+        ] {
+            assert_eq!(step(name, args).detail, "", "{name} must not expose an id");
+        }
         assert_eq!(step("read_message", json!("odd")).detail, "");
         // What ran reports the same line.
         let fake = Fake::with_mail(1);
         let done =
             run(&fake, &env(AiActionMode::AskFirst), &call("read_message", json!({ "message_id": "m1" }))).unwrap();
-        assert_eq!((done.kind, done.detail.as_str()), (Some(AiToolKind::ReadMessage), "m1"));
+        assert_eq!((done.kind, done.detail.as_str()), (Some(AiToolKind::ReadMessage), ""));
     }
 }

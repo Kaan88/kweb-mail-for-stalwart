@@ -140,7 +140,7 @@ class AssistantSettingsViewModel(app: Application, private val session: AccountS
      */
     fun reset() {
         val s = stateFlow.value
-        if (s.resetting || s.saving || s.switching || s.removing || s.phase != AssistantPhase.READY) return
+        if (s.resetting || s.saving || s.switching || s.removing || s.signingIn || s.phase != AssistantPhase.READY) return
         switchJob?.cancel()
         modelsJob?.cancel()
         stateFlow.update { it.copy(resetting = true, models = null, error = null) }
@@ -240,6 +240,7 @@ class AssistantSettingsViewModel(app: Application, private val session: AccountS
      * to Default when the model, by the loaded list, does not offer it.
      */
     fun edit(change: (AssistantRules.Form) -> AssistantRules.Form) {
+        if (stateFlow.value.signingIn) return
         val before = stateFlow.value.form
         stateFlow.update { s ->
             val form = s.form ?: return@update s
@@ -278,7 +279,7 @@ class AssistantSettingsViewModel(app: Application, private val session: AccountS
 
     private fun showService(id: String) {
         val s = stateFlow.value
-        if (s.phase != AssistantPhase.READY || s.saving || s.removing || s.resetting) return
+        if (s.phase != AssistantPhase.READY || s.saving || s.removing || s.resetting || s.signingIn) return
         if (s.form == null) return
         val shown = stored?.serviceId ?: return
         if (id == shown && !s.switching) return
@@ -319,7 +320,7 @@ class AssistantSettingsViewModel(app: Application, private val session: AccountS
      */
     fun removeService(id: String) {
         val s = stateFlow.value
-        if (id.isEmpty() || s.removing || s.saving || s.switching || s.resetting || s.phase != AssistantPhase.READY) return
+        if (id.isEmpty() || s.removing || s.saving || s.switching || s.resetting || s.signingIn || s.phase != AssistantPhase.READY) return
         switchJob?.cancel()
         modelsJob?.cancel()
         stateFlow.update { it.copy(removing = true, models = null, error = null) }
@@ -339,7 +340,7 @@ class AssistantSettingsViewModel(app: Application, private val session: AccountS
     }
 
     fun setKey(text: String) {
-        if (stateFlow.value.switching) return
+        if (stateFlow.value.switching || stateFlow.value.signingIn) return
         keyText = text
         // The address the key was typed for; empty while there is none yet (then typing the address keeps the key).
         keyAddress = stateFlow.value.form?.baseUrl.orEmpty()
@@ -357,7 +358,7 @@ class AssistantSettingsViewModel(app: Application, private val session: AccountS
         val s = stateFlow.value
         val form = s.form ?: return
         val base = stored ?: return
-        if (s.phase != AssistantPhase.READY || s.switching || s.removing) return
+        if (s.phase != AssistantPhase.READY || s.switching || s.removing || s.signingIn) return
         modelsJob?.cancel()
         stateFlow.update { it.copy(models = ModelsState.Loading) }
         val key = AssistantRules.keyToSend(keyText, form.removeKey)
@@ -396,7 +397,7 @@ class AssistantSettingsViewModel(app: Application, private val session: AccountS
         val s = stateFlow.value
         val form = s.form ?: return
         val base = stored ?: return
-        if (s.saving || s.switching || s.removing || s.phase != AssistantPhase.READY) return
+        if (s.saving || s.switching || s.removing || s.resetting || s.signingIn || s.phase != AssistantPhase.READY) return
         stateFlow.update { it.copy(saving = true, error = null) }
         val key = AssistantRules.keyToSend(keyText, form.removeKey)
         viewModelScope.launch {

@@ -1646,7 +1646,7 @@ mod tests {
     }
 
     fn proposal(risk: AiRisk, change: AiChange) -> AiProposal {
-        AiProposal { id: "p1".into(), risk, change }
+        AiProposal { id: "p1".into(), risk, change, can_auto: false }
     }
 
     #[test]

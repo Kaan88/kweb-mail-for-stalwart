@@ -134,8 +134,9 @@ class ThreadViewModel(app: Application, private val acct: AccountSession, privat
     private var startingDraft = false
     private var blocking = false
 
-    /** The server was asked this visit for the messages it holds for later (or is being asked). */
-    private var scheduledAsked = false
+    /** Candidate message ids the server was already asked about this visit (see [OutgoingRules.scheduledCandidates]). */
+    private var scheduledAsked: Set<String> = emptySet()
+    private var scheduledJob: Job? = null
 
     private val extras = CoreMailExtrasBackend { acct.core }
     private val prefs = ovh.kweb.mail.ui.UiPrefs(app)
@@ -198,7 +199,8 @@ class ThreadViewModel(app: Application, private val acct: AccountSession, privat
         active = false
         heldBack.clear()
         closeSent = false
-        scheduledAsked = false
+        scheduledAsked = emptySet()
+        scheduledJob = null
         pendingSave = null
         labels.reset()
         unsubscribe.reset()
@@ -508,9 +510,9 @@ class ThreadViewModel(app: Application, private val acct: AccountSession, privat
     }
 
     /**
-     * Asks the server once per visit which of the thread's messages it holds for a later time, when one may be (mail of the
-     * user's in Sent from the last days, see [OutgoingRules.mayHoldScheduled]). A failure shows nothing: the cards then
-     * look as they did before.
+     * Asks the server which of the thread's messages it holds for a later time whenever a recent own message in Sent
+     * without a cache mark appears that was not checked yet (see [OutgoingRules.scheduledCandidates]). A failure shows
+     * nothing: the cards then look as they did before.
      */
     private fun askScheduled() {
         val scope = session ?: return
@@ -518,9 +520,13 @@ class ThreadViewModel(app: Application, private val acct: AccountSession, privat
         if (!active) return
         val s = stateFlow.value
         val now = System.currentTimeMillis() / 1000
-        if (scheduledAsked || !OutgoingRules.mayHoldScheduled(s.messages, s.outgoing, s.mailboxes, s.ownAddresses, now)) return
-        scheduledAsked = true
-        scope.launch {
+        val candidates = OutgoingRules.scheduledCandidates(s.messages, s.outgoing, s.mailboxes, s.ownAddresses, now)
+        // Drop ids that are no longer candidates (e.g. cancelled back to a draft), so scheduling again asks again.
+        scheduledAsked = scheduledAsked.intersect(candidates)
+        if (!OutgoingRules.shouldAskScheduled(candidates, scheduledAsked)) return
+        scheduledAsked = candidates
+        scheduledJob?.cancel()
+        scheduledJob = scope.launch {
             try {
                 val list = withContext(Dispatchers.IO) { acct.core.scheduledSends() }
                 stateFlow.update { it.copy(scheduled = OutgoingRules.scheduledIn(list, it.messages.map { m -> m.id }.toSet(), System.currentTimeMillis() / 1000)) }

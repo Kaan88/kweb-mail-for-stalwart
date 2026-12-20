@@ -193,7 +193,7 @@
     <string name="att_settings_ask_detail">Says what will be sent and waits for Send</string>
     <string name="att_settings_cost">Show the cost note</string>
     <string name="att_settings_cost_detail">What was sent and the tokens, under each result</string>
-    <string name="att_settings_foot">The phone looks for these by itself and sends nothing. Mail leaves the phone only when you tap a button with a sparkle, and only the mail it names. A change is made only when you tap Add on the card that shows it, with Undo. The assistant never sends mail and never changes an existing event: Move and Edit open the editor for you.</string>
+    <string name="att_settings_foot">The phone looks for these by itself and sends nothing. Mail leaves the phone only when you tap a button with a sparkle, and only the mail it names. A change is made only when you tap Add on the card that shows it, with Undo. These buttons never send mail and never change an existing event: Move and Edit open the editor for you.</string>
     <string name="att_settings_failed">The settings could not be saved. Try again.</string>
     <string name="att_settings_reset">Bring back dismissed findings</string>
     <string name="att_settings_reset_done">Dismissed findings are back</string>

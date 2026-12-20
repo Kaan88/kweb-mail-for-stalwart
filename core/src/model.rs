@@ -1468,6 +1468,10 @@ pub struct AiProposal {
     pub id: String,
     pub risk: AiRisk,
     pub change: AiChange,
+    /// Whether the core's allow-list (`changes::automatic`) permits this suggestion to run
+    /// without a tap when the user switches automatic changes on for the chat.
+    #[uniffi(default = false)]
+    pub can_auto: bool,
 }
 
 /// Something the user may open by tapping; nothing opens by itself.

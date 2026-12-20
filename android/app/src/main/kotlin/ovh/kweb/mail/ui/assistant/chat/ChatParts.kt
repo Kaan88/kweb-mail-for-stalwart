@@ -597,6 +597,8 @@ private fun DetailFields(change: AiChange, words: ChatWords) {
                         when (line.field) {
                             ChatRules.DetailField.NAME -> R.string.chat_detail_name
                             ChatRules.DetailField.STATE -> R.string.chat_detail_state
+                            ChatRules.DetailField.NEW_STATE -> R.string.chat_detail_new_state
+                            ChatRules.DetailField.ALSO -> R.string.chat_detail_also
                             ChatRules.DetailField.MATCH -> R.string.chat_detail_match
                             ChatRules.DetailField.CONDITION -> R.string.chat_detail_condition
                             ChatRules.DetailField.ACTION -> R.string.chat_detail_action

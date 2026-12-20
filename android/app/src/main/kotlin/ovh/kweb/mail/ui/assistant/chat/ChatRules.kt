@@ -248,12 +248,12 @@ object ChatRules {
     }
 
     /**
-     * Whether a waiting card offers "Accept, and accept the rest in this chat". It mirrors the core's list of changes
-     * that may become automatic (the core decides, and checks again): not a card that warns about many messages, and
-     * not while automatic changes are already on.
+     * Whether a waiting card offers "Accept, and accept the rest in this chat". The core sets [AiProposal.canAuto]
+     * from its own allow-list (`changes::automatic`), so the UI and the core cannot differ; never offered while
+     * automatic changes are already on.
      */
     fun canAcceptRest(card: ChatItem.Card, auto: Boolean): Boolean =
-        !auto && card.state == CardState.Pending && card.proposal.risk == AiRisk.CHANGE
+        !auto && card.state == CardState.Pending && card.proposal.canAuto
 
     /** The chip can be taken away until the first message went out: after it the text has been sent. */
     fun aboutRemovable(state: ChatState): Boolean = state.about != null && state.items.none { it is ChatItem.Mine }
@@ -623,7 +623,7 @@ object ChatRules {
 
     // ---- the fields of a filter, away or new label or folder card ----
 
-    enum class DetailField { NAME, STATE, MATCH, CONDITION, ACTION, STOP, SPAM, PERIOD, BEFORE, SUBJECT, TEXT, FROM, UNTIL, IN, DUE, WHICH, WHEN, PLACE, NOTES, SENT_TO, ANSWER, SENDER, ANSWERS, TO, CC, MAIL, PHONE, POSITION, SIGNATURE, SITE }
+    enum class DetailField { NAME, STATE, NEW_STATE, ALSO, MATCH, CONDITION, ACTION, STOP, SPAM, PERIOD, BEFORE, SUBJECT, TEXT, FROM, UNTIL, IN, DUE, WHICH, WHEN, PLACE, NOTES, SENT_TO, ANSWER, SENDER, ANSWERS, TO, CC, MAIL, PHONE, POSITION, SIGNATURE, SITE }
 
     data class DetailLine(val field: DetailField, val value: String)
 
@@ -696,7 +696,7 @@ object ChatRules {
             is AiChange.BlockSender -> {
                 add(DetailLine(DetailField.SENDER, change.address))
                 add(DetailLine(DetailField.ACTION, words.blockAction()))
-                change.startsFilters?.let { add(DetailLine(DetailField.STATE, words.filtersStart(it.toInt()))) }
+                change.startsFilters?.let { add(DetailLine(DetailField.ALSO, words.filtersStart(it.toInt()))) }
             }
             is AiChange.Unsubscribe -> {
                 change.oneClickHost?.let { add(DetailLine(DetailField.SENT_TO, words.unsubscribeRequest(it))) }
@@ -763,7 +763,7 @@ object ChatRules {
             }
             is AiChange.FolderNotify -> {
                 add(DetailLine(DetailField.NAME, change.name))
-                add(DetailLine(DetailField.STATE, words.ruleState(change.on)))
+                add(DetailLine(DetailField.NEW_STATE, words.ruleState(change.on)))
             }
             is AiChange.DeleteLabel -> add(DetailLine(DetailField.NAME, change.name))
             is AiChange.MoveFilter -> {
@@ -806,7 +806,7 @@ object ChatRules {
                 val (old, new) = change.before to change.after
                 add(DetailLine(DetailField.MAIL, change.email))
                 add(DetailLine(DetailField.NOTES, new.description.ifBlank { words.none() }))
-                add(DetailLine(DetailField.STATE, words.ruleState(new.enabled)))
+                add(DetailLine(DetailField.NEW_STATE, words.ruleState(new.enabled)))
                 val was = buildList {
                     if (old.description != new.description) add(old.description.ifBlank { words.none() })
                     if (old.enabled != new.enabled) add(words.ruleState(old.enabled))
@@ -908,7 +908,8 @@ object ChatRules {
     fun title(change: AiChange, words: ChatWords): String = words.title(kind(change), messages(change).size, target(change))
 
     /** "Archived 3 messages": the row a card becomes once it was done. */
-    fun doneLine(change: AiChange, words: ChatWords): String = words.done(kind(change), messages(change).size, target(change))
+    fun doneLine(change: AiChange, words: ChatWords): String =
+        words.done(kind(change), messages(change).size, target(change), if (change is AiChange.RenameFolder) change.name else "")
 
     /** The warning line of a change the core classed as Confirm (many messages at once); none otherwise. */
     fun warning(proposal: AiProposal, words: ChatWords): String? = when {

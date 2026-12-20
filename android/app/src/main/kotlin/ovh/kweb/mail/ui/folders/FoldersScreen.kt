@@ -5,10 +5,15 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -82,6 +87,8 @@ fun FoldersScreen(route: Route.Folders, onBack: () -> Unit, vm: FoldersViewModel
             )
         },
         containerColor = MaterialTheme.colorScheme.background,
+        // The list runs behind the gesture bar and ends above it.
+        contentWindowInsets = WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal),
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
             // A refusal of a name shows in its own dialog; everything else is a bar here.
@@ -109,7 +116,7 @@ fun FoldersScreen(route: Route.Folders, onBack: () -> Unit, vm: FoldersViewModel
 @Composable
 private fun FolderTree(state: FoldersState, c: FoldersController) {
     val entries = remember(state.mailboxes) { Folders.ordered(state.mailboxes) }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 32.dp)) {
         if (entries.isEmpty()) {
             Text(
                 stringResource(R.string.folders_empty),

@@ -92,7 +92,9 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalResources
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -415,12 +417,28 @@ fun ComposeScreen(draftId: String, prefillTo: Address?, onLeave: () -> Unit, onS
         }
     }
 
+    val focusManager = LocalFocusManager.current
+    val keyboard = LocalSoftwareKeyboardController.current
+    val leaveNow = {
+        focusManager.clearFocus()
+        keyboard?.hide()
+        onLeave()
+    }
     // Leaving the screen for good saves what is left and lets go; a rotation keeps everything.
-    DisposableEffect(vm) { onDispose { if (activity?.isChangingConfigurations != true) vm.close() } }
+    DisposableEffect(vm) {
+        onDispose {
+            if (activity?.isChangingConfigurations != true) {
+                keyboard?.hide()
+                vm.close()
+            }
+        }
+    }
     // Android may kill the process once the app is in the background: write the draft now.
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { vm.flush() }
     LaunchedEffect(vm) {
         vm.events.collect { event ->
+            focusManager.clearFocus()
+            keyboard?.hide()
             when (event) {
                 ComposeEvent.Leave -> onLeave()
                 ComposeEvent.Sent -> onSent()
@@ -432,7 +450,7 @@ fun ComposeScreen(draftId: String, prefillTo: Address?, onLeave: () -> Unit, onS
     LaunchedEffect(ready) {
         if (ready && s.to.isEmpty() && !bodyHadFocus) runCatching { toFocus.requestFocus() }
     }
-    BackHandler { if (s.ready) vm.leave() else onLeave() }
+    BackHandler { if (s.ready) vm.leave() else leaveNow() }
     var confirmDiscard by rememberSaveable { mutableStateOf(false) }
     if (confirmDiscard) {
         AlertDialog(
@@ -456,7 +474,7 @@ fun ComposeScreen(draftId: String, prefillTo: Address?, onLeave: () -> Unit, onS
                 ),
                 canSend = s.canSend,
                 canAttach = s.ready && !s.sending,
-                onClose = { if (s.ready) vm.leave() else onLeave() },
+                onClose = { if (s.ready) vm.leave() else leaveNow() },
                 onAttach = { picker.launch("*/*") },
                 onSend = vm::send,
                 onSendLater = vm::scheduleSend,
