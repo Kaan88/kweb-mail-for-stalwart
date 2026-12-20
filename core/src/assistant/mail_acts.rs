@@ -1,10 +1,12 @@
 //! Changes of the chat that act on mail beyond filing it, or answer for the user: answering an
-//! invitation (a reply goes to the organiser), reporting spam, blocking a sender (a filter rule),
-//! leaving a mailing list (a request goes out) and moving mail to the Trash. Each is a Confirm card
-//! that says what is sent or removed and to whom, done only by its own tap: never automatic, never
-//! in a batch. Each uses the app's own path (`respond_to_event`, `report_spam`, the filter editor's
-//! rules, `unsubscribe`, the Trash action) and is checked again at the tap against what the card
-//! showed. Own account only. No network code here.
+//! invitation (a reply goes to the organiser), reporting spam and marking mail not spam, blocking a
+//! sender (a filter rule), leaving a mailing list (a request goes out), moving mail to the Trash,
+//! deleting mail in the Trash or Junk for good, and marking a whole folder read. Each is a Confirm
+//! card that says what is sent or removed and to whom, done only by its own tap: never automatic,
+//! never in a batch. Each uses the app's own path (`respond_to_event`, `report_spam`, the filter
+//! editor's rules, `unsubscribe`, the Trash action, the Destroy action, the folder's "Mark all
+//! read") and is checked again at the tap against what the card showed. Own account only. No
+//! network code here.
 
 use serde_json::Value;
 
@@ -12,7 +14,7 @@ use super::{
     abilities,
     changes::{ids_arg, message_ref, movable, role_of, Applied, ListWay, Undo, Writer},
     tasks::{other_zone, shown},
-    tools::{id_arg, text_arg, Env, Look, MESSAGES_PER_CHANGE, NO_MESSAGE},
+    tools::{id_arg, text_arg, Env, Look, MESSAGES_PER_CHANGE, NO_FOLDER, NO_MESSAGE},
 };
 use crate::{
     filters::bulwark::{store::rules_to_json, Rule},
@@ -28,6 +30,15 @@ const REPEATS: &str = "the assistant answers a whole invitation only; that one r
 pub(crate) const CHANGED: &str = "it changed since it was suggested";
 const NO_TRASH: &str = "the account has no Trash folder";
 const NO_JUNK: &str = "the account has no Junk folder";
+const NO_INBOX: &str = "the account has no Inbox";
+const NOT_IN_JUNK: &str = "only mail in Junk can be marked as not spam";
+const NO_UNREAD: &str = "there is no unread mail in that folder";
+const MORE_UNREAD: &str = "more unread mail arrived in that folder since it was suggested";
+const NOT_BINNED: &str =
+    "only mail in the Trash or Junk can be deleted for good; suggest move_to_trash first for any other message";
+const TOO_MANY_TO_DESTROY: &str = "at most 20 messages can be deleted for good in one suggestion";
+/// The most messages one card deletes for good.
+pub(crate) const DESTROY_MOST: usize = 20;
 const IN_TRASH: &str = "one of these messages is in the Trash already";
 const NO_SENDER: &str = "that message has no sender address to block";
 const OWN_ADDRESS: &str = "that is one of the user's own addresses; blocking it would send their own mail to the Trash";
@@ -59,6 +70,9 @@ pub fn is_own(change: &AiChange) -> bool {
             | AiChange::BlockSender { .. }
             | AiChange::Unsubscribe { .. }
             | AiChange::MoveToTrash { .. }
+            | AiChange::MarkFolderRead { .. }
+            | AiChange::NotSpam { .. }
+            | AiChange::DeleteForever { .. }
     )
 }
 
@@ -100,6 +114,20 @@ fn folder_with_role<'a>(folders: &'a [Mailbox], role: &str) -> Option<&'a Mailbo
 /// The host of an https address, for a card (the rest may carry the user's identity).
 fn host_of(url: &str) -> Option<String> {
     url::Url::parse(url).ok().and_then(|u| u.host_str().map(str::to_string))
+}
+
+/// In the Trash or Junk and in no other folder: only such mail is deleted for good.
+pub(crate) fn binned(header: &MessageHeader, folders: &[Mailbox]) -> bool {
+    !header.mailbox_ids.is_empty()
+        && header
+            .mailbox_ids
+            .iter()
+            .all(|m| folders.iter().any(|f| &f.id == m && matches!(role_of(f).as_deref(), Some("junk" | "trash"))))
+}
+
+/// In Junk and in no other folder: only such mail is marked not spam.
+fn only_in(header: &MessageHeader, folder: &Mailbox) -> bool {
+    header.mailbox_ids.as_slice() == std::slice::from_ref(&folder.id)
 }
 
 fn in_junk_or_trash(header: &MessageHeader, folders: &[Mailbox]) -> bool {
@@ -206,6 +234,41 @@ pub(super) fn propose(look: &Look<'_>, env: &Env<'_>, kind: AiToolKind, args: &V
                 AiToolKind::ReportSpam => AiChange::ReportSpam { messages },
                 _ => AiChange::MoveToTrash { messages },
             })
+        }
+        AiToolKind::MarkFolderRead => {
+            let id = id_arg(args, "folder_id")?;
+            let folder = look.folders()?.into_iter().find(|f| f.id == id).ok_or_else(|| Error::invalid(NO_FOLDER))?;
+            if folder.unread_emails == 0 {
+                return refuse(NO_UNREAD);
+            }
+            Ok(AiChange::MarkFolderRead {
+                mailbox_id: folder.id,
+                mailbox_name: folder.name,
+                unread: folder.unread_emails,
+            })
+        }
+        AiToolKind::NotSpam => {
+            let ids = ids_arg(args)?;
+            let found = headers(look, &ids)?;
+            let folders = look.folders()?;
+            let junk = folder_with_role(&folders, "junk").ok_or_else(|| Error::invalid(NO_JUNK))?;
+            folder_with_role(&folders, "inbox").ok_or_else(|| Error::invalid(NO_INBOX))?;
+            if !found.iter().all(|h| only_in(h, junk)) {
+                return refuse(NOT_IN_JUNK);
+            }
+            Ok(AiChange::NotSpam { messages: found.iter().map(|h| message_ref(h, &folders)).collect() })
+        }
+        AiToolKind::DeleteForever => {
+            let ids = ids_arg(args)?;
+            if ids.len() > DESTROY_MOST {
+                return refuse(TOO_MANY_TO_DESTROY);
+            }
+            let found = headers(look, &ids)?;
+            let folders = look.folders()?;
+            if !found.iter().all(|h| binned(h, &folders)) {
+                return refuse(NOT_BINNED);
+            }
+            Ok(AiChange::DeleteForever { messages: found.iter().map(|h| message_ref(h, &folders)).collect() })
         }
         AiToolKind::BlockSender => {
             let id = id_arg(args, "message_id")?;
@@ -342,6 +405,28 @@ fn back_moves(look: &Look<'_>, messages: &[AiMessageRef]) -> Result<(Vec<String>
     Ok((ids, back))
 }
 
+/// The ids of the messages a card named, each still in the cache and still as `holds` wants it.
+fn checked_ids(
+    look: &Look<'_>,
+    messages: &[AiMessageRef],
+    most: usize,
+    holds: impl Fn(&MessageHeader, &[Mailbox]) -> bool,
+) -> Result<Vec<String>> {
+    if messages.is_empty() || messages.len() > most {
+        return refuse(CHANGED);
+    }
+    let folders = look.folders()?;
+    let mut ids = Vec::with_capacity(messages.len());
+    for m in messages {
+        let header = look.header(&m.id)?.ok_or_else(|| Error::invalid("one of these messages is no longer there"))?;
+        if !holds(&header, &folders) {
+            return refuse(CHANGED);
+        }
+        ids.push(m.id.clone());
+    }
+    Ok(ids)
+}
+
 fn act(look: &Look<'_>, writer: &dyn Writer, change: &AiChange) -> Result<Option<Undo>> {
     match change {
         AiChange::AnswerInvitation {
@@ -386,6 +471,33 @@ fn act(look: &Look<'_>, writer: &dyn Writer, change: &AiChange) -> Result<Option
             let (ids, back) = back_moves(look, messages)?;
             writer.move_to_trash(&ids)?;
             Ok(Some(Undo::Actions(back)))
+        }
+        AiChange::MarkFolderRead { mailbox_id, unread, .. } => {
+            let folder =
+                look.folders()?.into_iter().find(|f| &f.id == mailbox_id).ok_or_else(|| Error::invalid(CHANGED))?;
+            if folder.unread_emails == 0 {
+                return Ok(None);
+            }
+            // Fewer is fine (the user read some meanwhile); more is mail the card did not count.
+            if folder.unread_emails > *unread {
+                return refuse(MORE_UNREAD);
+            }
+            let marked = writer.mark_folder_read(mailbox_id)?;
+            let back: Vec<Action> = marked.into_iter().map(|message_id| Action::MarkUnread { message_id }).collect();
+            Ok((!back.is_empty()).then_some(Undo::Actions(back)))
+        }
+        AiChange::NotSpam { messages } => {
+            let ids = checked_ids(look, messages, MESSAGES_PER_CHANGE, |h, folders| {
+                folder_with_role(folders, "junk").is_some_and(|junk| only_in(h, junk))
+                    && folder_with_role(folders, "inbox").is_some()
+            })?;
+            writer.report_spam(&ids, false)?;
+            Ok(Some(Undo::Spam { ids }))
+        }
+        AiChange::DeleteForever { messages } => {
+            let ids = checked_ids(look, messages, DESTROY_MOST, binned)?;
+            writer.destroy_messages(&ids)?;
+            Ok(None)
         }
         AiChange::Unsubscribe { messages, one_click_host, mail_to, mail_subject, mail_body } => {
             let [message] = messages.as_slice() else { return refuse(CHANGED) };
@@ -583,6 +695,115 @@ mod tests {
         assert_eq!(fake.get("m2").mailbox_ids, ["work"]);
         // A message the cache does not have is no card.
         assert!(suggest(&fake, AiToolKind::ReportSpam, json!({ "message_ids": ["elsewhere"] })).is_err());
+    }
+
+    #[test]
+    fn a_folder_is_marked_read_as_the_card_counted_and_undo_marks_exactly_those_unread() {
+        let fake = Fake::with_mail(3);
+        fake.folders.borrow_mut()[0].unread_emails = 3;
+        let card = suggest(&fake, AiToolKind::MarkFolderRead, json!({ "folder_id": "in" })).unwrap();
+        every_one_asks(&card);
+        assert_eq!(card, AiChange::MarkFolderRead { mailbox_id: "in".into(), mailbox_name: "Inbox".into(), unread: 3 });
+        assert!(changes::actions_of(&card).is_empty(), "not a batch of mail actions");
+        // More unread mail came in between: refused, nothing marked.
+        fake.folders.borrow_mut()[0].unread_emails = 4;
+        assert_eq!(refused(&fake, &card), MORE_UNREAD);
+        assert!(!fake.calls.borrow().iter().any(|c| matches!(c, Call::MarkFolderRead(_))));
+        fake.folders.borrow_mut()[0].unread_emails = 3;
+        let applied = changes::apply(&fake, &fake, &card);
+        assert!(applied.result.unwrap().can_undo);
+        assert!(matches!(fake.calls.borrow().last(), Some(Call::MarkFolderRead(id)) if id == "in"));
+        assert!((1..=3).all(|i| !fake.get(&format!("m{i}")).is_unread));
+        // A message read before the tap is not marked unread by the Undo.
+        let undo = applied.undo.unwrap();
+        assert_eq!(
+            undo,
+            Undo::Actions(
+                ["m1", "m2", "m3"].iter().map(|id| Action::MarkUnread { message_id: id.to_string() }).collect()
+            )
+        );
+        changes::undo(&fake, &undo).unwrap();
+        assert!((1..=3).all(|i| fake.get(&format!("m{i}")).is_unread));
+
+        // Nothing unread, no such folder, no folder named: a sentence.
+        assert_eq!(
+            suggest(&fake, AiToolKind::MarkFolderRead, json!({ "folder_id": "work" })).map(|_| ()),
+            Ok(()),
+            "the fake's folders have two unread"
+        );
+        fake.folders.borrow_mut()[5].unread_emails = 0;
+        assert_eq!(
+            suggest(&fake, AiToolKind::MarkFolderRead, json!({ "folder_id": "work" })).unwrap_err().to_string(),
+            NO_UNREAD
+        );
+        assert_eq!(
+            suggest(&fake, AiToolKind::MarkFolderRead, json!({ "folder_id": "gone" })).unwrap_err().to_string(),
+            NO_FOLDER
+        );
+        assert!(suggest(&fake, AiToolKind::MarkFolderRead, json!({})).unwrap_err().to_string().contains("folder_id"));
+        // Read meanwhile: done, with nothing to take back.
+        fake.folders.borrow_mut()[0].unread_emails = 0;
+        let applied = changes::apply(&fake, &fake, &card);
+        assert!(!applied.result.unwrap().can_undo && applied.undo.is_none());
+    }
+
+    #[test]
+    fn mail_in_junk_is_marked_not_spam_and_the_undo_reports_it_again() {
+        let fake = Fake::with_mail(2);
+        fake.edit("m1", |m| m.mailbox_ids = vec!["junk".into()]);
+        assert_eq!(
+            suggest(&fake, AiToolKind::NotSpam, json!({ "message_ids": ["m1", "m2"] })).unwrap_err().to_string(),
+            NOT_IN_JUNK
+        );
+        let card = suggest(&fake, AiToolKind::NotSpam, json!({ "message_ids": ["m1"] })).unwrap();
+        every_one_asks(&card);
+        assert!(
+            matches!(&card, AiChange::NotSpam { messages } if messages.len() == 1 && messages[0].mailbox_name == "Junk")
+        );
+        // Taken out of Junk between the card and the tap: refused.
+        fake.edit("m1", |m| m.mailbox_ids = vec!["work".into()]);
+        assert_eq!(refused(&fake, &card), CHANGED);
+        fake.edit("m1", |m| m.mailbox_ids = vec!["junk".into()]);
+        let applied = changes::apply(&fake, &fake, &card);
+        assert!(applied.result.unwrap().can_undo);
+        assert_eq!(fake.get("m1").mailbox_ids, ["in"]);
+        assert!(matches!(fake.calls.borrow().last(), Some(Call::Spam(ids, false)) if ids == &["m1"]));
+        changes::undo(&fake, &applied.undo.unwrap()).unwrap();
+        assert_eq!(fake.get("m1").mailbox_ids, ["junk"]);
+        assert!(matches!(fake.calls.borrow().last(), Some(Call::Spam(ids, true)) if ids == &["m1"]));
+        assert!(suggest(&fake, AiToolKind::NotSpam, json!({ "message_ids": [] })).is_err());
+    }
+
+    #[test]
+    fn only_a_few_messages_in_the_trash_or_junk_are_deleted_for_good_with_no_undo() {
+        let fake = Fake::with_mail(3);
+        fake.edit("m1", |m| m.mailbox_ids = vec!["bin".into()]);
+        fake.edit("m2", |m| m.mailbox_ids = vec!["junk".into()]);
+        // Mail anywhere else is moved to the Trash first, never deleted for good from where it is.
+        assert_eq!(
+            suggest(&fake, AiToolKind::DeleteForever, json!({ "message_ids": ["m1", "m3"] })).unwrap_err().to_string(),
+            NOT_BINNED
+        );
+        let many: Vec<String> = (1..=21).map(|i| format!("x{i}")).collect();
+        assert_eq!(
+            suggest(&fake, AiToolKind::DeleteForever, json!({ "message_ids": many })).unwrap_err().to_string(),
+            TOO_MANY_TO_DESTROY
+        );
+        let card = suggest(&fake, AiToolKind::DeleteForever, json!({ "message_ids": ["m1", "m2"] })).unwrap();
+        every_one_asks(&card);
+        assert!(changes::actions_of(&card).is_empty(), "never a Destroy through submit_all");
+        // Put back in the Inbox between the card and the tap: refused, nothing deleted.
+        fake.edit("m2", |m| m.mailbox_ids = vec!["junk".into(), "in".into()]);
+        assert_eq!(refused(&fake, &card), CHANGED);
+        assert!(!fake.calls.borrow().iter().any(|c| matches!(c, Call::Destroy(_))));
+        fake.edit("m2", |m| m.mailbox_ids = vec!["junk".into()]);
+        let applied = changes::apply(&fake, &fake, &card);
+        assert!(!applied.result.unwrap().can_undo && applied.undo.is_none(), "it cannot be undone");
+        assert!(matches!(fake.calls.borrow().last(), Some(Call::Destroy(ids)) if ids == &["m1", "m2"]));
+        assert_eq!(fake.mail.borrow().len(), 1);
+        // Gone now: a second tap deletes nothing.
+        assert!(changes::apply(&fake, &fake, &card).result.is_err());
+        assert_eq!(fake.calls.borrow().iter().filter(|c| matches!(c, Call::Destroy(_))).count(), 1);
     }
 
     #[test]

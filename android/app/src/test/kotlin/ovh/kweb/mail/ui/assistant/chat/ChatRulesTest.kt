@@ -140,6 +140,10 @@ class ChatRulesTest {
         override fun unknownAddress(address: String) = "$address (unknown)"
         override fun unknownWarning() = "unknown"
         override fun filtersStart(rules: Int) = "filters on, $rules rules"
+        override fun folderUnread(count: Int) = "$count unread"
+        override fun markFolderWarning() = "whole folder"
+        override fun notSpamWarning(count: Int) = "not spam $count"
+        override fun deleteForeverWarning(count: Int) = "for good $count"
     }
 
     private fun settings(enabled: Boolean = true, consented: Boolean = true, allowChat: Boolean = true, chatConsented: Boolean = true) = AiSettings(
@@ -516,6 +520,30 @@ class ChatRulesTest {
         val block = AiChange.BlockSender("x@example.test", listOf(ref("m1")), 3u)
         assertEquals(ChangeKind.BLOCK_SENDER, ChatRules.kind(block))
         assertEquals("filters on, 3 rules", ChatRules.detailLines(block, Words, Locale.UK, zone).last().value)
+    }
+
+    @Test fun aWholeFolderNotSpamAndDeletingForGoodSayWhatTheyDo() {
+        val zone = java.time.ZoneId.of("UTC")
+        val folder = AiChange.MarkFolderRead("in", "Inbox", 7u)
+        assertEquals(ChangeKind.MARK_FOLDER_READ, ChatRules.kind(folder))
+        assertTrue(ChatRules.isSetting(folder))
+        assertTrue(ChatRules.messages(folder).isEmpty())
+        assertEquals("MARK_FOLDER_READ Inbox?", ChatRules.title(folder, Words))
+        assertEquals(listOf(DetailLine(DetailField.IN, "Inbox"), DetailLine(DetailField.STATE, "7 unread")),
+            ChatRules.detailLines(folder, Words, Locale.UK, zone))
+        assertEquals("whole folder", ChatRules.warning(AiProposal("p", AiRisk.CONFIRM, folder), Words))
+        val back = AiChange.NotSpam(listOf(ref("m1")))
+        assertEquals(ChangeKind.NOT_SPAM, ChatRules.kind(back))
+        assertFalse(ChatRules.isSetting(back))
+        assertEquals(1, ChatRules.messages(back).size)
+        assertEquals("not spam 1", ChatRules.warning(AiProposal("p", AiRisk.CONFIRM, back), Words))
+        val gone = AiChange.DeleteForever(listOf(ref("m1"), ref("m2")))
+        assertEquals(ChangeKind.DELETE_FOREVER, ChatRules.kind(gone))
+        assertEquals(2, ChatRules.messages(gone).size)
+        assertEquals("for good 2", ChatRules.warning(AiProposal("p", AiRisk.CONFIRM, gone), Words))
+        for (tool in listOf(AiToolKind.MARK_FOLDER_READ, AiToolKind.NOT_SPAM, AiToolKind.DELETE_FOREVER)) {
+            assertEquals(StepKind.SUGGEST, ChatRules.stepKind(tool))
+        }
     }
 
     @Test fun draftAndContactCardsShowEveryFieldAndFlagUnknownAddresses() {

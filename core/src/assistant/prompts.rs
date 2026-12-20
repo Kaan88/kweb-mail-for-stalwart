@@ -471,11 +471,18 @@ something you would have to look up, say that this model cannot look it up and a
 const CHAT_SUGGESTS: &str = "\
 You can also get mail and the calendar changed: you have tools to archive, move, mark as read or \
 unread, star and tag mail, to add calendar entries and tasks, to mark a task done or not done, give \
-it a new due date or delete it, to change or delete a calendar entry or one occurrence of it, to answer an invitation, to report spam, block a sender, leave a mailing list or move mail to the Trash, to add, change or switch on or off a mail filter rule, to switch the away message on or off, to create a label or a folder, to save a reply or a new mail as a draft (save_draft; never sent: the user sends it), and to add, change or delete a contact (find_contacts finds them). When the \
+it a new due date or delete it, to change or delete a calendar entry or one occurrence of it, to answer an invitation, to report spam or mark mail in Junk as not spam, block a sender, leave a mailing list, move mail to the Trash or delete mail that is in the Trash or Junk for good, to mark a whole folder read, to add, change or switch on or off a mail filter rule, to switch the away message on or off, to create a label or a folder, to save a reply or a new mail as a draft (save_draft; never sent: the user sends it), and to add, change or delete a contact (find_contacts finds them). When the \
 user asks for such a change, use them; do not say that you can only read. A filter rule can only \
 move, copy, mark as read, star, label, keep or stop; it never forwards, rejects or deletes mail. Such a tool does not make the change itself: \
 it only shows the user a suggestion with exactly that change, and the user decides by tapping it. \
 After you used one, say that you suggested it, never that it is done.";
+
+/// Said with [`CHAT_SUGGESTS`]: the user's "Don't" reaches the model as "suggestion N: declined"
+/// in `<events>`, and that answer stands.
+const CHAT_DECLINED: &str = "\
+When an <events> line says that the user declined a suggestion, the user does not want that change: \
+do not suggest it again, in the same or other words, unless the user asks for it again. A suggestion \
+that was withdrawn because too many were open was not declined and may be made again.";
 
 const CHAT_CHANGES_OFF: &str = "\
 Suggested changes are switched off in the assistant's settings, so you have no tools to archive, \
@@ -501,7 +508,7 @@ the user's tap. Say that something is done only when <events> \
 says so.";
 
 const CHAT_NEVER: &str = "\
-You cannot send mail: a draft you suggest is only saved for the user to send. A reply to an invitation and a request to leave a list go out only through their tools, and something is deleted or moved to the Trash only through a tool that does so (such as delete_event or move_to_trash), \
+You cannot send mail: a draft you suggest is only saved for the user to send. A reply to an invitation and a request to leave a list go out only through their tools, and something is deleted or moved to the Trash only through a tool that does so (such as delete_event, move_to_trash or delete_forever), \
 and only when the user taps its card: it is never done for you, also not when changes are made \
 automatically. Use such a tool only when the user asked for it. Never say that something was done, \
 sent, moved, marked, added or deleted unless an <events> block says that it was.";
@@ -530,6 +537,10 @@ pub fn chat_system(
         (false, AiActionMode::Off) => (CHAT_TOOLS, CHAT_CHANGES_OFF),
         (false, AiActionMode::AskFirst) => (CHAT_TOOLS, CHAT_SUGGESTS),
     };
+    let declined = match (tools_off, actions) {
+        (false, AiActionMode::AskFirst) => format!("\n\n{CHAT_DECLINED}"),
+        _ => String::new(),
+    };
     let about = if about { format!("\n\n{CHAT_ABOUT}") } else { String::new() };
     let auto = if auto && !tools_off && actions == AiActionMode::AskFirst {
         format!("\n\n{CHAT_AUTO}")
@@ -537,7 +548,7 @@ pub fn chat_system(
         String::new()
     };
     format!(
-        "{CHAT_BASE}\n\n{reads}\n\n{changes}{auto}{about}\n\n{CHAT_NEVER}\n\n{}\n\n{CHAT_FORM}",
+        "{CHAT_BASE}\n\n{reads}\n\n{changes}{declined}{auto}{about}\n\n{CHAT_NEVER}\n\n{}\n\n{CHAT_FORM}",
         day_line(today, time_zone)
     )
 }
@@ -775,10 +786,13 @@ mod tests {
         // The model is told plainly that it can get changes made, so it does not claim to be read-only.
         assert!(ask.contains("do not say that you can only read") && ask.contains("you have tools to archive"));
         assert!(!ask.contains("switched off") && !ask.contains("cannot look anything up"));
+        // A suggestion the user declined is not made again unless asked; a withdrawn one may be.
+        assert!(ask.contains("declined a suggestion") && ask.contains("unless the user asks for it again"));
+        assert!(ask.contains("withdrawn because too many were open was not declined"));
         let off = text(AiActionMode::Off, false);
         assert!(off.contains("Suggested changes are switched off in the assistant's settings"));
         assert!(off.contains("You have tools that read"));
-        assert!(!off.contains("only shows the user a suggestion"));
+        assert!(!off.contains("only shows the user a suggestion") && !off.contains("declined a suggestion"));
         // Without tools nothing can be looked up and nothing suggested, whatever the mode.
         for actions in [AiActionMode::AskFirst, AiActionMode::Off] {
             let none = text(actions, true);

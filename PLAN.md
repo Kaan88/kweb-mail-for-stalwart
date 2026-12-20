@@ -736,6 +736,12 @@ Owner (2026-12-20): "chatgpt sign in worked, if it works for kweb add it", and p
 11. Folder notifications on or off.
 12. The prompt tells the model not to suggest again what the user declined unless asked.
 
+Built (group A, mail; branch `m14-a`):
+- 1 and 2: `mark_folder_read`, a Confirm card (folder, unread count) that runs the folder's own Mark all read (`Writer::mark_folder_read` -> `Core::mark_all_read`); refused at the tap when more unread mail arrived than the card counted; Undo marks exactly the ids the phone marked unread again (older server mail marked too is not undone, and the card says so). `search_mail` takes `from`, `unread_only`, `has_attachment`, `after`, `before` (local days; no words needed when one narrows) through the app's own `SearchFilter`, which gains `before_secs` (server `before`, cache `received_at <`); `list_messages` takes `unread_only` (the search with the folder and unread). Read only.
+- 9: `not_spam`, a Confirm card for mail in Junk only: `report_spam(ids, false)`, back to the Inbox; Undo reports it as spam again (`Undo::Spam`). `delete_forever`, a Confirm card for at most 20 messages that are in the Trash or Junk and nowhere else (others: "suggest move_to_trash first"), through its own `Writer::destroy_messages` (the core checks the folders and the count again; `submit_all` still refuses Destroy); no Undo, and the card says it cannot be undone. Both are mail_acts cards: never automatic, never in `ai_apply_all`.
+- 12: `CHAT_DECLINED` with the suggestions: a declined suggestion is not made again unless the user asks; a withdrawn one may be.
+- Not checked: the Kotlin cards were not compiled here (no Android SDK in the session); CI is the compile check.
+
 Skipped, with the reason: files and raw JMAP (rule: no tool reaches files or a shared account), other accounts (one core per account), sending and scheduling (rule: the chat never sends), memory notes (left out in M7), display settings (they live in the Android app, not the core), copy, pin, saved searches, label colours, calendars management, guests, contact merge and vCard, attachment text (no core operation yet; each would be new core work).
 
 Sources: https://developers.openai.com/cookbook/articles/sign-in-with-chatgpt, https://developers.openai.com/siwc/token-sharing-open-source, https://developers.openai.com/siwc/llms-full.txt, Claude Switch `docs/NATIVE-CHATGPT-SIGNIN.md`.

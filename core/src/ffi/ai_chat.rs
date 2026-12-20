@@ -36,7 +36,7 @@ use crate::{
     model::{
         Action, Agenda, AiAbout, AiActionMode, AiApplied, AiAutoResult, AiChange, AiChatEnd, AiChatMessage,
         AiChatOpened, AiChatSummary, AiChatTurn, AiDraftEdit, AiFinding, AiSettings, AiStep, AwayMessage, Calendar,
-        EventDetail, EventInput, Label, Mailbox, MessageBody, MessageHeader, SearchResult,
+        EventDetail, EventInput, Label, Mailbox, MessageBody, MessageHeader, SearchFilter, SearchResult,
     },
     sync, Error, Result,
 };
@@ -94,27 +94,28 @@ impl Reader for CoreReader<'_> {
         self.core.store.list_messages(self.check()?, mailbox_id, limit, 0)
     }
 
-    fn search(&self, query: &str, mailbox_id: Option<&str>, limit: u32) -> Result<SearchResult> {
+    fn search(&self, query: &str, narrow: &SearchFilter, limit: u32) -> Result<SearchResult> {
         let account_id = self.check()?;
         let query = query.trim();
-        if query.is_empty() {
+        // No words and nothing that narrows: nothing is asked for, as in `Core::search_with`.
+        if query.is_empty() && !narrow.narrows() {
             return Ok(SearchResult { messages: Vec::new(), from_cache: false });
         }
         let store = &self.core.store;
         // A folder that is not there is refused in words, as in `Core::search_with`.
-        if let Some(id) = mailbox_id {
+        for id in &narrow.mailbox_ids {
             if store.get_mailbox(account_id, id)?.is_none() {
                 return Err(Error::invalid("that folder no longer exists"));
             }
         }
         let found = self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move {
-            sync::search(&conn, store, account_id, query, mailbox_id, limit as usize).await
+            sync::search_with(&conn, store, account_id, query, narrow, limit as usize).await
         });
         match found {
             Ok(messages) => Ok(SearchResult { messages, from_cache: false }),
             Err(e @ (Error::SignInNeeded { .. } | Error::Invalid { .. })) => Err(e),
             Err(_) => {
-                let messages = store.search_messages(self.check()?, query, mailbox_id, limit)?;
+                let messages = store.search_messages_with(self.check()?, query, narrow, limit)?;
                 Ok(SearchResult { messages, from_cache: true })
             }
         }
@@ -291,9 +292,10 @@ impl Reader for CoreReader<'_> {
     }
 }
 
-/// What an approved suggestion is done with. Made by `ai_apply` and `ai_undo` only. It cannot
-/// delete mail; of events it can add one and take that one back, and of the user's own tasks it
-/// can mark, move the due time or delete one (each only through `assistant::tasks`).
+/// What an approved suggestion is done with. Made by `ai_apply` and `ai_undo` only. It deletes
+/// mail only through `destroy_messages` (a few messages already in the Trash or Junk, from its own
+/// card); of events it can add one and take that one back, and of the user's own tasks it can
+/// mark, move the due time or delete one (each only through `assistant::tasks`).
 struct CoreWriter<'a> {
     core: &'a Core,
     account_id: String,
@@ -606,6 +608,38 @@ impl Writer for CoreWriter<'_> {
             moves.push(Action::Move { message_id: id.clone(), mailbox_id: trash.id.clone() });
         }
         let result = actions::submit_all(&self.core.store, account_id, &moves);
+        self.core.poke();
+        result
+    }
+
+    fn mark_folder_read(&self, mailbox_id: &str) -> Result<Vec<String>> {
+        let account_id = self.check()?;
+        if self.core.store.get_mailbox(account_id, mailbox_id)?.is_none() {
+            return Err(Error::invalid("that folder no longer exists"));
+        }
+        self.core.mark_all_read(vec![mailbox_id.to_string()])
+    }
+
+    fn destroy_messages(&self, ids: &[String]) -> Result<()> {
+        let account_id = self.check()?;
+        // Guarded here too, not only by the card: a few messages, each in the Trash or Junk alone.
+        if ids.is_empty() || ids.len() > crate::assistant::mail_acts::DESTROY_MOST {
+            return Err(Error::invalid("at most 20 messages are deleted for good at once"));
+        }
+        let folders = self.core.store.list_mailboxes(account_id)?;
+        let mut destroy = Vec::with_capacity(ids.len());
+        for id in ids {
+            let message = self
+                .core
+                .store
+                .get_message(account_id, id)?
+                .ok_or_else(|| Error::invalid("one of these messages is no longer there"))?;
+            if !crate::assistant::mail_acts::binned(&message, &folders) {
+                return Err(Error::invalid("only mail in the Trash or Junk is deleted for good"));
+            }
+            destroy.push(Action::Destroy { message_id: id.clone() });
+        }
+        let result = actions::submit_all(&self.core.store, account_id, &destroy);
         self.core.poke();
         result
     }

@@ -1168,7 +1168,7 @@ mod tests {
         fn list(&self, _: &str, _: u32) -> Result<Vec<MessageHeader>> {
             Ok(Vec::new())
         }
-        fn search(&self, _: &str, _: Option<&str>, _: u32) -> Result<SearchResult> {
+        fn search(&self, _: &str, _: &crate::model::SearchFilter, _: u32) -> Result<SearchResult> {
             Ok(SearchResult { messages: Vec::new(), from_cache: false })
         }
         fn header(&self, _: &str) -> Result<Option<MessageHeader>> {

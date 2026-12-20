@@ -125,6 +125,17 @@ interface ChatWords {
     fun unknownWarning(): String
 
     fun filtersStart(rules: Int): String
+
+    /** "3 messages are unread now", on a card that marks a folder read. */
+    fun folderUnread(count: Int): String
+
+    /** The warning of a card that marks a whole folder read: older mail on the server too, Undo for what the phone keeps. */
+    fun markFolderWarning(): String
+
+    fun notSpamWarning(count: Int): String
+
+    /** The warning of a card that deletes mail for good: it cannot be undone. */
+    fun deleteForeverWarning(count: Int): String
 }
 
 /** The chat's wording from the string resources. */
@@ -185,6 +196,9 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
         ChangeKind.ADD_CONTACT -> resources.getString(R.string.chat_add_contact_q, target)
         ChangeKind.CHANGE_CONTACT -> resources.getString(R.string.chat_change_contact_q, target)
         ChangeKind.DELETE_CONTACT -> resources.getString(R.string.chat_delete_contact_q, target)
+        ChangeKind.MARK_FOLDER_READ -> resources.getString(R.string.chat_mark_folder_read_q, target)
+        ChangeKind.NOT_SPAM -> resources.getQuantityString(R.plurals.chat_not_spam_q, count, count)
+        ChangeKind.DELETE_FOREVER -> resources.getQuantityString(R.plurals.chat_delete_forever_q, count, count)
     }
 
     override fun done(kind: ChangeKind, count: Int, target: String): String = when (kind) {
@@ -221,6 +235,9 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
         ChangeKind.ADD_CONTACT -> resources.getString(R.string.chat_contact_added, target)
         ChangeKind.CHANGE_CONTACT -> resources.getString(R.string.chat_contact_changed, target)
         ChangeKind.DELETE_CONTACT -> resources.getString(R.string.chat_contact_deleted, target)
+        ChangeKind.MARK_FOLDER_READ -> resources.getString(R.string.chat_folder_marked_read, target)
+        ChangeKind.NOT_SPAM -> resources.getQuantityString(R.plurals.chat_not_spam_done, count, count)
+        ChangeKind.DELETE_FOREVER -> resources.getQuantityString(R.plurals.chat_delete_forever_done, count, count)
     }
 
     override fun warning(count: Int): String = resources.getQuantityString(R.plurals.chat_warning, count, count)
@@ -306,6 +323,15 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
     override fun filtersStart(rules: Int): String = resources.getQuantityString(R.plurals.chat_block_filters_on, rules, rules)
 
     override fun trashWarning(count: Int): String = resources.getQuantityString(R.plurals.chat_trash_warning, count, count)
+
+    override fun folderUnread(count: Int): String = resources.getQuantityString(R.plurals.chat_folder_unread, count, count)
+
+    override fun markFolderWarning(): String = resources.getString(R.string.chat_mark_folder_warning)
+
+    override fun notSpamWarning(count: Int): String = resources.getQuantityString(R.plurals.chat_not_spam_warning, count, count)
+
+    override fun deleteForeverWarning(count: Int): String =
+        resources.getQuantityString(R.plurals.chat_delete_forever_warning, count, count)
 
     override fun andMore(list: String, more: Int): String =
         resources.getQuantityString(R.plurals.chat_guests_more, more, list, more)

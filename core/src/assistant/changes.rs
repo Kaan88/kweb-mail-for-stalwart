@@ -110,6 +110,17 @@ pub trait Writer {
     fn report_spam(&self, ids: &[String], is_spam: bool) -> Result<()>;
     /// Moves the messages to the Trash (never destroys one).
     fn move_to_trash(&self, ids: &[String]) -> Result<()>;
+    /// Marks every unread message of the folder read, as the folder's own "Mark all read" does,
+    /// and returns the ids of the ones the phone kept: an Undo marks exactly those unread again.
+    fn mark_folder_read(&self, _mailbox_id: &str) -> Result<Vec<String>> {
+        Err(Error::invalid("mail cannot be changed here"))
+    }
+    /// Deletes these messages for good: at most [`mail_acts::DESTROY_MOST`], and only while each
+    /// is in the Trash or Junk and nowhere else. The one way the assistant deletes mail; it is
+    /// never part of `submit_all`.
+    fn destroy_messages(&self, _ids: &[String]) -> Result<()> {
+        Err(Error::invalid("mail cannot be deleted here"))
+    }
     /// Answers an invitation; the server sends the reply to the organiser. With `expect`, only
     /// while the user's answer is still that one.
     fn respond_to_event(&self, id: &str, answer: &str, expect: Option<&str>) -> Result<()>;
@@ -256,6 +267,10 @@ pub enum Undo {
         ids: Vec<String>,
         back: Vec<Action>,
     },
+    /// Messages the chat marked not spam, reported as spam again (back into Junk).
+    Spam {
+        ids: Vec<String>,
+    },
     /// A block rule taken out again (the filters as they were), and the filters stopped again when
     /// they did not run before.
     Unblock {
@@ -366,7 +381,10 @@ pub fn propose(reader: &dyn Reader, env: &Env<'_>, kind: AiToolKind, args: &serd
         | AiToolKind::ReportSpam
         | AiToolKind::BlockSender
         | AiToolKind::Unsubscribe
-        | AiToolKind::MoveToTrash => return mail_acts::propose(&look, env, kind, args),
+        | AiToolKind::MoveToTrash
+        | AiToolKind::MarkFolderRead
+        | AiToolKind::NotSpam
+        | AiToolKind::DeleteForever => return mail_acts::propose(&look, env, kind, args),
         AiToolKind::SaveDraft => return drafts::propose(&look, env, args),
         AiToolKind::AddContact | AiToolKind::ChangeContact | AiToolKind::DeleteContact => {
             return people::propose(&look, kind, args)
@@ -880,6 +898,7 @@ pub fn undo(writer: &dyn Writer, undo: &Undo) -> Result<()> {
             writer.report_spam(ids, false)?;
             writer.submit_all(back)
         }
+        Undo::Spam { ids } => writer.report_spam(ids, true),
         Undo::Answer { id, answer, expect } => writer.respond_to_event(id, answer, Some(expect)),
         Undo::Draft { saved } => writer.discard_chat_draft(saved),
         Undo::NewContact { id, fields } => writer.remove_new_contact(id, fields),
@@ -1570,6 +1589,10 @@ mod tests {
                 },
                 true,
             ),
+            // Marking a whole folder, marking not spam and deleting for good always ask.
+            (AiChange::MarkFolderRead { mailbox_id: "in".into(), mailbox_name: "Inbox".into(), unread: 1 }, false),
+            (AiChange::NotSpam { messages: messages.clone() }, false),
+            (AiChange::DeleteForever { messages: messages.clone() }, false),
         ];
         for (change, allowed) in kinds {
             assert_eq!(automatic(&change, AiRisk::Change), allowed, "{change:?}");

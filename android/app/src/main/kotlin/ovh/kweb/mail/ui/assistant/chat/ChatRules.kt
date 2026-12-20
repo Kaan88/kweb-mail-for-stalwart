@@ -487,6 +487,7 @@ object ChatRules {
         TASK_DONE, TASK_UNDONE, TASK_DUE, DELETE_TASK, CHANGE_EVENT, DELETE_EVENT,
         ANSWER_INVITATION, REPORT_SPAM, BLOCK_SENDER, UNSUBSCRIBE, MOVE_TO_TRASH,
         SAVE_DRAFT, ADD_CONTACT, CHANGE_CONTACT, DELETE_CONTACT,
+        MARK_FOLDER_READ, NOT_SPAM, DELETE_FOREVER,
     }
 
     fun kind(change: AiChange): ChangeKind = when (change) {
@@ -517,6 +518,9 @@ object ChatRules {
         is AiChange.AddContact -> ChangeKind.ADD_CONTACT
         is AiChange.ChangeContact -> ChangeKind.CHANGE_CONTACT
         is AiChange.DeleteContact -> ChangeKind.DELETE_CONTACT
+        is AiChange.MarkFolderRead -> ChangeKind.MARK_FOLDER_READ
+        is AiChange.NotSpam -> ChangeKind.NOT_SPAM
+        is AiChange.DeleteForever -> ChangeKind.DELETE_FOREVER
     }
 
     /** A change of the filters, the away message, or a new label or folder: shown as fields, never automatic. */
@@ -525,7 +529,7 @@ object ChatRules {
         is AiChange.CreateLabel, is AiChange.CreateFolder, is AiChange.TaskDone, is AiChange.TaskDue,
         is AiChange.DeleteTask, is AiChange.ChangeEvent, is AiChange.DeleteEvent, is AiChange.AnswerInvitation,
         is AiChange.BlockSender, is AiChange.Unsubscribe, is AiChange.SaveDraft, is AiChange.AddContact,
-        is AiChange.ChangeContact, is AiChange.DeleteContact -> true
+        is AiChange.ChangeContact, is AiChange.DeleteContact, is AiChange.MarkFolderRead -> true
         else -> false
     }
 
@@ -540,6 +544,8 @@ object ChatRules {
         is AiChange.MoveToTrash -> change.messages
         is AiChange.BlockSender -> change.messages
         is AiChange.Unsubscribe -> change.messages
+        is AiChange.NotSpam -> change.messages
+        is AiChange.DeleteForever -> change.messages
         else -> emptyList()
     }
 
@@ -563,6 +569,7 @@ object ChatRules {
         is AiChange.AddContact -> change.fields.name.ifBlank { change.fields.email }
         is AiChange.ChangeContact -> change.before.name.ifBlank { change.before.email }
         is AiChange.DeleteContact -> change.fields.name.ifBlank { change.fields.email }
+        is AiChange.MarkFolderRead -> change.mailboxName
         else -> ""
     }
 
@@ -695,6 +702,10 @@ object ChatRules {
                 addAll(contactLines(change.fields))
                 add(DetailLine(DetailField.IN, change.bookName))
             }
+            is AiChange.MarkFolderRead -> {
+                add(DetailLine(DetailField.IN, change.mailboxName))
+                add(DetailLine(DetailField.STATE, words.folderUnread(change.unread.toInt())))
+            }
             else -> {}
         }
     }
@@ -797,6 +808,9 @@ object ChatRules {
         proposal.change is AiChange.BlockSender -> words.blockWarning((proposal.change as AiChange.BlockSender).address)
         proposal.change is AiChange.Unsubscribe -> words.unsubscribeWarning()
         proposal.change is AiChange.MoveToTrash -> words.trashWarning(messages(proposal.change).size)
+        proposal.change is AiChange.NotSpam -> words.notSpamWarning(messages(proposal.change).size)
+        proposal.change is AiChange.DeleteForever -> words.deleteForeverWarning(messages(proposal.change).size)
+        proposal.change is AiChange.MarkFolderRead -> words.markFolderWarning()
         proposal.change is AiChange.DeleteEvent -> words.deleteEventWarning((proposal.change as AiChange.DeleteEvent).role)
         proposal.change is AiChange.ChangeEvent -> words.guestsUpdateWarning()
         proposal.change is AiChange.SetAway -> words.awayWarning()
@@ -889,7 +903,8 @@ object ChatRules {
         AiToolKind.CREATE_LABEL, AiToolKind.CREATE_FOLDER, AiToolKind.MARK_TASK, AiToolKind.CHANGE_TASK_DUE,
         AiToolKind.DELETE_TASK, AiToolKind.CHANGE_EVENT, AiToolKind.DELETE_EVENT, AiToolKind.ANSWER_INVITATION,
         AiToolKind.REPORT_SPAM, AiToolKind.BLOCK_SENDER, AiToolKind.UNSUBSCRIBE, AiToolKind.MOVE_TO_TRASH,
-        AiToolKind.SAVE_DRAFT, AiToolKind.ADD_CONTACT, AiToolKind.CHANGE_CONTACT, AiToolKind.DELETE_CONTACT -> StepKind.SUGGEST
+        AiToolKind.SAVE_DRAFT, AiToolKind.ADD_CONTACT, AiToolKind.CHANGE_CONTACT, AiToolKind.DELETE_CONTACT,
+        AiToolKind.MARK_FOLDER_READ, AiToolKind.NOT_SPAM, AiToolKind.DELETE_FOREVER -> StepKind.SUGGEST
         AiToolKind.FIND_CONTACTS -> StepKind.CONTACTS
         AiToolKind.LIST_FILTERS -> StepKind.FILTERS
         AiToolKind.READ_AWAY -> StepKind.AWAY
