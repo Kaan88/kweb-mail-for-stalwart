@@ -711,6 +711,42 @@ Owner's request: long-press an entry or a task to choose several, tap to add or 
 - **Review fixes (Fable, 2026-12-06).** One notice per action carries both results and the Undo ("4 entries deleted, 1 could not be deleted"); the actions run one at a time (a busy flag, a thin progress line in the bar, the buttons off); the core decides whether guests are told (`notify_guests` from the caller only asks, the core also checks it organises the event just read) and `Core::delete_roles` is the one answer the selection's dialog and the event screen's delete both use (a lookup that fails is `Unknown`: that event is left alone and counted); a batch stops at the first failure and returns what was done with its Undo snapshots and how many were not done, and only deleted ids leave the cache; a whole delete names the state read (`ifInState`) and reads again once; an entry already gone counts as deleted; the assistant's Undo of an event it made deletes silently (`delete_event_silently`); moving a due date works in the task's zone (converted to the phone's zone, the date set, converted back; floating and all-day only get the date) and a task with a start and a due time keeps its span; tasks that have no date to move are reported; Select all says it chose the loaded entries and how many; no haptic on a read-only long press.
 - **Checked.** Core tests against the mock: batch delete and restore (an event gone counts as done, guests told only for an organised event, the core's own decision when a caller asks to notify), an invitation made again with participants, replyTo and the same uid, an edited occurrence put back with its override (non-null `previous`), a batch stopping at a refused entry, the span of a moved task. On the local Stalwart (replaying exactly what delete and restore send, with the tester login): a plain event, a series with an override, an invitation with participants, replyTo and sequence, and a task with start and due were each destroyed with `ifInState` and made again with the server-set properties left out; all four were accepted, with the same uid and every other property equal, so the `invalidProperties` retry (it drops the properties the server names and tries once more) was not needed there. On the emulator (first version): long press, select, delete of an agenda entry and a series occurrence with Undo, the guest dialog lines, tasks done, move date and delete with Undo. Not seen on a screen: the one-notice wording, the progress line, the event screen's dialog from the core's answer, and the phone.
 
+### M14: Sign in with ChatGPT, and more of mdmail's assistant (2026-12-20, branch `claude/project-thread-asca84`, in progress)
+
+Owner (2026-12-20): "chatgpt sign in worked, if it works for kweb add it", and pick what fits from mdmail's `docs/AI-AGENT.md` ("including all is okay"). Merge only after the owner's yes; no release.
+
+**Part 1: Sign in with ChatGPT.** Checked against OpenAI's docs (sources below):
+- Allowed: plan usage is open to open-source projects that run on the user's own device (kweb is MIT, free, runs on the phone); no client id, secret or API key. Mobile is not named either way; the docs' Android advice (App Links) is for registered commercial clients, which kweb is not. The open-source flow uses dynamic registration (`client_id=dynamic_agent_client`, `agent_name_hint`, a stable opaque `ext_agent_host_id`), PKCE, a loopback callback, scopes `openid profile email offline_access chatgpt.tokens.use.direct`, resource `https://api.openai.com/v1`.
+- The way back: the loopback callback on `127.0.0.1` in the core (as Claude Switch). The phone may freeze a cached process while the browser is in front (see `SignInReturn.kt`), so a short foreground service runs while the sign-in waits; the loopback page answers with a redirect to `ovh.kweb.mail:/oauth/chatgpt`, which brings the app back. Even if the process was frozen, the kernel keeps the browser's request queued and the sign-in finishes when the app is opened again.
+- Requests: the Responses API (`POST /v1/responses`), `store: false`, `stream: true`, the system text as `instructions`, the whole conversation in `input`, tools grouped in one namespace (falling back to plain function tools, then none), effort as `reasoning.effort`. Unsupported fields are never sent.
+- Storage: the grant (client id, access, refresh and ID token, expiry, scopes) is the service's "key" in the secret store, so every existing removal (service removed, reset, sign-out) removes it too; it goes only to `auth.openai.com` and `api.openai.com`. The host id is in the account's key/value table. Sign-out of the service revokes the refresh token. Refreshes are one at a time; a refresh error that says the grant is unusable asks for a new sign-in.
+- Every assistant rule stays: consent to exactly this service and model, the chat's second yes, tap-only changes.
+
+**Part 2: from mdmail's list**, only what the core already does and that keeps the assistant rules (tap cards, never sends, nothing of files or a shared account):
+1. Mark a folder read (with Undo).
+2. Search with sender, unread, has-attachment and date filters; unread-only lists.
+3. Folders: rename, move, delete (delete always asks).
+4. Repeat and reminders on a new event or task.
+5. Scheduled sends: list, cancel (back to Drafts; always asks).
+6. Trusted senders (pictures): list, trust (always asks), untrust. Never for a shared account or S/MIME.
+7. Delete a label (always asks).
+8. Filters: move a rule, remove a rule (always ask).
+9. Not spam; delete for good (always asks).
+10. Sending addresses: list, edit (always asks). Masked addresses: list, create, change, delete (always ask).
+11. Folder notifications on or off.
+12. The prompt tells the model not to suggest again what the user declined unless asked.
+
+Skipped, with the reason: files and raw JMAP (rule: no tool reaches files or a shared account), other accounts (one core per account), sending and scheduling (rule: the chat never sends), memory notes (left out in M7), display settings (they live in the Android app, not the core), copy, pin, saved searches, label colours, calendars management, guests, contact merge and vCard, attachment text (no core operation yet; each would be new core work).
+
+Sources: https://developers.openai.com/cookbook/articles/sign-in-with-chatgpt, https://developers.openai.com/siwc/token-sharing-open-source, https://developers.openai.com/siwc/llms-full.txt, Claude Switch `docs/NATIVE-CHATGPT-SIGNIN.md`.
+
+Progress (updated as it goes):
+- [ ] Part 1 core: sign-in, refresh, revoke, Responses protocol, settings
+- [ ] Part 1 FFI and Android: sign-in button, foreground wait, way back
+- [ ] Part 2 core tools and cards
+- [ ] Part 2 Android cards
+- [ ] Review, CI
+
 ## Scope
 
 | Phase | Included |
