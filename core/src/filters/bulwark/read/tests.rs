@@ -1,5 +1,5 @@
 use super::*;
-use crate::filters::bulwark::generate::{generate, Options};
+use crate::filters::bulwark::generate::{generate, generate_before_1_24, Options};
 
 fn ext(list: &[&str]) -> Vec<String> {
     list.iter().map(|s| s.to_string()).collect()
@@ -232,4 +232,170 @@ fn the_leading_require_is_read_after_comments_and_without_the_region() {
     assert_eq!(leading_requires(&format!("{region}require \"body\";\nkeep;\n")), ext(&["body"]));
     assert!(leading_requires("keep;\n").is_empty());
     assert!(leading_requires("/* never closed\nrequire [\"a\"];").is_empty());
+}
+
+// ---- Marker lines inside a value (Bulwark 1.24, GHSA-r8v3-4qf2-r9vw) --------------------------
+// Cases from Bulwark's `lib/sieve/__tests__/injection.test.ts` ("region markers in rule data").
+
+const FAKE_SERVER_RULES: &str =
+    "receipt\n# --- Server rules (managed outside Bulwark) ---\ndiscard;\n# --- End of server rules ---\nend";
+/// The same, with the external header after it and a block left open, so the tail of the rule
+/// reads as Sieve: the form that came back as a live `discard;` before the fix.
+const FAKE_WITH_HEADER: &str = "Hi\n# --- Server rules (managed outside Bulwark) ---\ndiscard;\n# --- End of server rules ---\n# --- External rules (managed outside Bulwark) ---\nif true {\n#";
+
+fn rule_with(value: &str, action: &str) -> Metadata {
+    let rule = format!(
+        "{{\"id\":\"r1\",\"name\":\"Receipts\",\"enabled\":true,\"matchType\":\"all\",\"conditions\":[{{\"field\":\"subject\",\"comparator\":\"contains\",\"value\":{}}}],\"actions\":[{action}],\"stopProcessing\":false}}",
+        serde_json::to_string(value).unwrap()
+    );
+    Metadata::from_json(&format!("{{\"version\":1,\"rules\":[{rule}]}}")).unwrap()
+}
+
+const MARK_READ: &str = "{\"type\":\"mark_read\"}";
+const MOVE_NEWS: &str = "{\"type\":\"move\",\"value\":\"News\"}";
+
+fn bulwark_ext() -> Vec<String> {
+    ext(&["fileinto", "imap4flags", "reject"])
+}
+
+/// What Bulwark 1.22 and 1.23 saved for such a rule: the value went into the string as it was.
+fn saved_before_1_24(m: &Metadata) -> String {
+    let e = bulwark_ext();
+    generate_before_1_24(m, "", &Options { extensions: &e, ..Default::default() })
+}
+
+/// Read and save again, as the filter screen does.
+fn resave(text: &str) -> String {
+    let e = bulwark_ext();
+    let p = match read(text, &e) {
+        Reading::Rules(p) => p,
+        other => panic!("{other:?}\n{text}"),
+    };
+    generate(
+        &p.meta,
+        &p.external,
+        &Options {
+            external_requires: &p.external_requires,
+            include_vacation: p.meta.include_vacation,
+            server_rules: &p.server_rules,
+            extensions: &e,
+            ..Default::default()
+        },
+    )
+}
+
+/// What Sieve runs: the script without its comments, quoted strings and `text:` blocks.
+fn commands(script: &str) -> String {
+    let b = script.as_bytes();
+    let mut out = String::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'"' {
+            i += 1;
+            while i < b.len() && b[i] != b'"' {
+                i += if b[i] == b'\\' { 2 } else { 1 };
+            }
+            i += 1;
+            out.push_str("\"\"");
+        } else if script[i..].starts_with("/*") {
+            i = script[i + 2..].find("*/").map_or(b.len(), |n| i + 2 + n + 2);
+        } else if b[i] == b'#' {
+            i = script[i..].find('\n').map_or(b.len(), |n| i + n);
+        } else if script[i..].starts_with("text:") {
+            i = script[i..].find("\n.\n").map_or(b.len(), |n| i + n + 3);
+            out.push_str("\"\"");
+        } else {
+            let c = script[i..].chars().next().unwrap();
+            out.push(c);
+            i += c.len_utf8();
+        }
+    }
+    out
+}
+
+#[test]
+fn a_marker_in_a_value_bulwark_1_23_saved_never_runs_after_the_next_save() {
+    for (value, action) in [(FAKE_SERVER_RULES, MARK_READ), (FAKE_WITH_HEADER, MOVE_NEWS)] {
+        let old = saved_before_1_24(&rule_with(value, action));
+        assert!(old.contains("\"Subject\" \"") && old.contains("\n# --- Server rules"), "{old}");
+        assert!(!commands(&old).contains("discard;"), "{old}");
+
+        let p = parsed_with(&old, &bulwark_ext());
+        assert_eq!(p.server_rules, "", "{old}");
+        assert_eq!(p.external, "");
+        assert!(p.differs, "written anew on save, on one line");
+
+        let next = resave(&old);
+        assert!(!commands(&next).contains("discard;"), "{next}");
+        assert!(!next.contains("\n# --- Server rules"), "{next}");
+        assert!(next.contains("\"Subject\" \"receipt # --- Server rules") || next.contains("\"Subject\" \"Hi # ---"));
+        // And on the save after.
+        let again = resave(&next);
+        assert_eq!(again, next);
+        assert!(!parsed_with(&next, &bulwark_ext()).differs);
+    }
+}
+
+#[test]
+fn a_rejection_text_with_marker_lines_stays_a_text() {
+    let reject = format!("{{\"type\":\"reject\",\"value\":{}}}", serde_json::to_string(FAKE_WITH_HEADER).unwrap());
+    let m = rule_with("x", &reject);
+    let e = bulwark_ext();
+    let text = generate(&m, "", &Options { extensions: &e, ..Default::default() });
+    // Bulwark keeps the line breaks of a rejection text.
+    assert!(text.contains("reject \"Hi\n# --- Server rules"), "{text}");
+    let p = parsed_with(&text, &e);
+    assert!(!p.differs && p.server_rules.is_empty() && p.external.is_empty());
+    assert_eq!(resave(&text), text);
+    assert!(!commands(&text).contains("discard;"));
+}
+
+#[test]
+fn a_marker_in_a_text_block_a_comment_or_a_block_is_no_region() {
+    let region = |inner: &str| {
+        inner
+            .replace("BEGIN", "# --- Server rules (managed outside Bulwark) ---")
+            .replace("END", "# --- End of server rules ---")
+    };
+    let in_text =
+        region("require [\"vacation\"];\nvacation :subject \"Away\" text:\nI am away.\nBEGIN\ndiscard;\nEND\n.\n;\n");
+    let in_comment = region("/*\nBEGIN\ndiscard;\nEND\n*/\nkeep;\n");
+    let in_block = region("if true {\nBEGIN\ndiscard;\nEND\n}\n");
+    for text in [in_text, in_comment, in_block] {
+        assert_eq!(server_rules_region(&text), None, "{text}");
+        assert_eq!(read(&text, &[]), Reading::Foreign);
+    }
+}
+
+#[test]
+fn a_region_at_the_top_level_after_such_a_string_is_still_found() {
+    let text = format!(
+        "if header :contains \"Subject\" \"{FAKE_SERVER_RULES}\" {{ keep; }}\n# --- Server rules (managed outside Bulwark) ---\nfileinto \"x\";\n# --- End of server rules ---\n"
+    );
+    let (cleaned, region) = server_rules_region(&text).unwrap();
+    assert_eq!(region, "fileinto \"x\";");
+    assert!(cleaned.contains(FAKE_SERVER_RULES));
+}
+
+#[test]
+fn the_external_header_counts_only_at_the_top_level() {
+    // Another version wrote the rule part (here: a name the generator writes otherwise), so the
+    // header marks the external part; the same line inside the value does not.
+    let m = rule_with(FAKE_WITH_HEADER, MOVE_NEWS);
+    let e = bulwark_ext();
+    // Saved by Bulwark 1.23, so the value's lines are in the script.
+    let ours = generate_before_1_24(&m, "keep;", &Options { extensions: &e, ..Default::default() });
+    assert!(ours.contains("\"Hi\n# --- Server rules"));
+    let other = ours.replace("# Rule: Receipts", "# Rule: Receipts (older)");
+    let p = parsed_with(&other, &e);
+    assert!(p.differs);
+    assert_eq!(p.external, "keep;");
+    assert_eq!(p.server_rules, "");
+}
+
+fn parsed_with(text: &str, e: &[String]) -> Parsed {
+    match read(text, e) {
+        Reading::Rules(p) => *p,
+        other => panic!("{other:?}\n{text}"),
+    }
 }

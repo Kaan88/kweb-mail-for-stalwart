@@ -9,6 +9,7 @@ pub mod migrate;
 pub mod model;
 pub mod period;
 pub mod read;
+pub mod scan;
 pub mod store;
 pub use generate::{generate, Options};
 pub use model::{Audience, Forward, Metadata, Rule};
