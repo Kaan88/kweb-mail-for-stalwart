@@ -14,7 +14,8 @@ Decided, not to be reopened: JMAP only, Stalwart only, the assistant speaks only
 
 ## Current state (2026-12-20)
 
-- M0 to M13 are built. Released: 0.3.7 (2026-12-10, version code 20). The owner uses the app daily.
+- M0 to M14 are built. Released: 0.3.7 (2026-12-10, version code 20). The owner uses the app daily.
+- 0.3.8 (version code 21: M14, drafts in a conversation, the Fable release-review fixes) is merged on `main` (2026-12-20) and approved by the owner, but not tagged or released: a cloud session can neither download CI's APK nor create a release. On this PC: CI's `kweb-mail-release-apk` from `main`, check its certificate equals 0.3.7's (`apksigner verify --print-certs`; CI's signing was never checked before), tag `v0.3.8`, release it, then the F-Droid steps the same day.
 - Next: the owner tries the current release on the phone (nothing of M9, encryption, has been seen there) and deletes the test API key on the real server.
 - Paused: the Android 17 move (`feat/android-17`). Never merge or release `exp/fancy-ui` unless the owner says so.
 - Everything open, set aside, or not yet seen on a screen: PLAN.md, "Owner's open list".
