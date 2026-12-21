@@ -5,6 +5,13 @@
 - Assistant: sign in with ChatGPT to use your ChatGPT plan, with no API key. The chat can now also search by sender, unread, files and dates; mark a folder read; rename, move or delete folders and delete labels; reorder or remove filter rules; take mail out of Spam, or delete it for good from Trash or Spam; list and cancel scheduled messages; manage trusted senders for pictures, sending addresses and masked addresses; switch folder notifications; and add a repeat or reminders to a new event or task. Each change waits for your tap on its card, and anything that deletes or cancels asks first.
 - Conversations: your drafts look like drafts (a pencil and "Draft") and open in Compose with a tap; a message on its way shows "Sending", and a scheduled one "Scheduled for …".
 - Fixes from the release review: a message just sent or scheduled can no longer be reopened as a draft before the next sync.
+- Signed and encrypted mail: a subject or a name with letters such as ğ or é no longer breaks the headers of a protected message, which used to push Message-ID and Content-Type into the text of the mail. Header values are also cleaned of line breaks.
+- Characters: é, €, curly quotes and every other named or numbered HTML character now show as the character itself in quotes, forwards, search results, the away message and what the assistant reads.
+- Stalwart 1.3: an event description written as HTML shows as text instead of tags, and editing one saves plain text; a filter pattern the server would refuse is caught before saving and names the rule; as an administrator you can no longer switch off the domain you sign in with.
+- Filters: a rule whose text contains the server's own rule markers stays harmless text (Bulwark 1.24), and rule values are written on one line as Bulwark writes them.
+- Assistant: the part of a request that does not change stays the same from turn to turn, so services that cache it answer faster and cost less.
+- Assistant: "Accept, and accept the rest in this chat" is offered only for the changes that may really happen by themselves; cards that switch something show the new state under "New state" rather than "Now"; a finished rename names the new folder; and the texts no longer claim the assistant never deletes mail, since it can offer to, on a card you tap.
+- Fixes: a reply you schedule from a conversation shows "Scheduled for …" straight away; Save and the switches wait while ChatGPT sign-in runs; the keyboard closes when you leave Compose; the helper text on Manage folders clears the gesture bar; and the assistant's step lines no longer show internal ids.
 
 ## 0.3.7
 
