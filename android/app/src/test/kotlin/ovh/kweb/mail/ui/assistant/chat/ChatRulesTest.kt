@@ -74,10 +74,11 @@ class ChatRulesTest {
             else -> "$kind $target?"
         }
 
-        override fun done(kind: ChangeKind, count: Int, target: String) = when (kind) {
+        override fun done(kind: ChangeKind, count: Int, target: String, second: String) = when (kind) {
             ChangeKind.ARCHIVE -> "Archived ${messages(count)}"
             ChangeKind.MOVE -> "Moved ${messages(count)} to $target"
             ChangeKind.ADD_EVENT -> "Added the event"
+            ChangeKind.RENAME_FOLDER -> "Renamed the folder “$target” to “$second”"
             else -> "$kind $count $target"
         }
 
@@ -172,7 +173,8 @@ class ChatRulesTest {
 
     private fun refs(count: Int) = (1..count).map { ref("m$it") }
 
-    private fun proposal(id: String, change: AiChange, risk: AiRisk = AiRisk.CHANGE) = AiProposal(id, risk, change)
+    private fun proposal(id: String, change: AiChange, risk: AiRisk = AiRisk.CHANGE, canAuto: Boolean = false) =
+        AiProposal(id, risk, change, canAuto)
 
     private fun turn(
         text: String = "Done.",
@@ -534,7 +536,7 @@ class ChatRulesTest {
         assertEquals("trash 2", ChatRules.warning(AiProposal("p", AiRisk.CONFIRM, trash), Words))
         val block = AiChange.BlockSender("x@example.test", listOf(ref("m1")), 3u)
         assertEquals(ChangeKind.BLOCK_SENDER, ChatRules.kind(block))
-        assertEquals("filters on, 3 rules", ChatRules.detailLines(block, Words, Locale.UK, zone).last().value)
+        assertEquals(DetailLine(DetailField.ALSO, "filters on, 3 rules"), ChatRules.detailLines(block, Words, Locale.UK, zone).last())
     }
 
     @Test fun aWholeFolderNotSpamAndDeletingForGoodSayWhatTheyDo() {
@@ -647,7 +649,9 @@ class ChatRulesTest {
         assertTrue(lost is CardState.Failed && !lost.canRetry && !lost.canUndo)
         val on = uniffi.kweb_core.AiMaskedFields("Shop", true)
         val off = AiChange.ChangeMaskedAddress("mk1", "x@mask.test", on, on.copy(enabled = false))
-        assertEquals(DetailLine(DetailField.BEFORE, "On"), ChatRules.detailLines(off, Words, Locale.UK, zone).last())
+        val offLines = ChatRules.detailLines(off, Words, Locale.UK, zone)
+        assertEquals(DetailLine(DetailField.NEW_STATE, "Off"), offLines[2])
+        assertEquals(DetailLine(DetailField.BEFORE, "On"), offLines.last())
         assertEquals("masked off", ChatRules.warning(AiProposal("p", AiRisk.CONFIRM, off), Words))
         val delete = AiChange.DeleteMaskedAddress("mk1", "x@mask.test", "shop.test", on)
         assertEquals(ChangeKind.DELETE_MASKED, ChatRules.kind(delete))
@@ -886,14 +890,18 @@ class ChatRulesTest {
     }
 
     @Test
-    fun the_rest_is_offered_on_a_waiting_card_only_while_automatic_changes_are_off() {
-        val plain = ChatItem.Card(proposal("c:1", AiChange.Archive(refs(1))), CardState.Pending)
+    fun the_rest_is_offered_on_a_waiting_card_only_when_the_core_allows_it_and_auto_is_off() {
+        val plain = ChatItem.Card(proposal("c:1", AiChange.Archive(refs(1)), canAuto = true), CardState.Pending)
         assertTrue(ChatRules.canAcceptRest(plain, auto = false))
         assertFalse(ChatRules.canAcceptRest(plain, auto = true))
         assertFalse(ChatRules.canAcceptRest(plain.copy(state = CardState.Applying), auto = false))
-        // A change the card warns about (many messages) always asks by itself.
-        val warned = ChatItem.Card(proposal("c:2", AiChange.Archive(refs(11)), AiRisk.CONFIRM), CardState.Pending)
+        // A change the core marks not automatic (e.g. Confirm, folder/filter settings, repeating events) never offers it.
+        val warned = ChatItem.Card(proposal("c:2", AiChange.Archive(refs(11)), AiRisk.CONFIRM, canAuto = false), CardState.Pending)
         assertFalse(ChatRules.canAcceptRest(warned, auto = false))
+        val folderNotify = ChatItem.Card(proposal("c:3", AiChange.FolderNotify("w", "Work", true), AiRisk.CHANGE, canAuto = false), CardState.Pending)
+        assertFalse(ChatRules.canAcceptRest(folderNotify, auto = false))
+        val renameFolder = ChatItem.Card(proposal("c:4", AiChange.RenameFolder("w", "Work", "Jobs", ""), AiRisk.CHANGE, canAuto = false), CardState.Pending)
+        assertFalse(ChatRules.canAcceptRest(renameFolder, auto = false))
     }
 
     @Test
@@ -1010,6 +1018,7 @@ class ChatRulesTest {
         val rename = AiChange.RenameFolder("w", "Work", "Jobs", "")
         assertEquals(ChangeKind.RENAME_FOLDER, ChatRules.kind(rename))
         assertTrue(ChatRules.isSetting(rename))
+        assertEquals("Renamed the folder “Work” to “Jobs”", ChatRules.doneLine(rename, Words))
         assertEquals(
             listOf(DetailLine(DetailField.NAME, "Jobs"), DetailLine(DetailField.BEFORE, "Work"), DetailLine(DetailField.IN, "Top level")),
             ChatRules.detailLines(rename, Words, Locale.UK, utc),
@@ -1026,7 +1035,7 @@ class ChatRulesTest {
         assertEquals(listOf(DetailLine(DetailField.NAME, "To do")), ChatRules.detailLines(label, Words, Locale.UK, utc))
         val bell = AiChange.FolderNotify("w", "Work", false)
         assertEquals(ChangeKind.FOLDER_NOTIFY_OFF, ChatRules.kind(bell))
-        assertEquals(DetailLine(DetailField.STATE, "Off"), ChatRules.detailLines(bell, Words, Locale.UK, utc)[1])
+        assertEquals(DetailLine(DetailField.NEW_STATE, "Off"), ChatRules.detailLines(bell, Words, Locale.UK, utc)[1])
 
         val moved = AiChange.MoveFilter("r1", rule, listOf("r1", "r2", "r3"), 1u, 3u)
         assertEquals(ChangeKind.MOVE_FILTER, ChatRules.kind(moved))

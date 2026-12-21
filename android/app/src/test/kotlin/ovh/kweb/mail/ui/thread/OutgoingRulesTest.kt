@@ -47,12 +47,33 @@ class OutgoingRulesTest {
     @Test fun theServerIsAskedOnlyForRecentOwnMailInSentWithoutAMark() {
         val kept = OutgoingRules.kept(marks)
         assertTrue(OutgoingRules.mayHoldScheduled(listOf(msg("a")), kept, boxes, me, now))
+        assertEquals(setOf("a"), OutgoingRules.scheduledCandidates(listOf(msg("a")), kept, boxes, me, now))
         // Someone else's, in the Inbox, too old, already marked, or no Sent folder: no request.
         assertFalse(OutgoingRules.mayHoldScheduled(listOf(msg("a", from = "bo@example.test")), kept, boxes, me, now))
         assertFalse(OutgoingRules.mayHoldScheduled(listOf(msg("a", boxes = listOf("in"))), kept, boxes, me, now))
         assertFalse(OutgoingRules.mayHoldScheduled(listOf(msg("a", at = now - OutgoingRules.HELD_AT_MOST_SECS - 1)), kept, boxes, me, now))
         assertFalse(OutgoingRules.mayHoldScheduled(listOf(msg("s")), kept, boxes, me, now))
         assertFalse(OutgoingRules.mayHoldScheduled(listOf(msg("a")), kept, boxes.take(2), me, now))
+    }
+
+    @Test fun aNewOwnSentMessageAsksAgainWhileUnchangedCandidatesDoNot() {
+        val first = OutgoingRules.scheduledCandidates(listOf(msg("a")), emptyMap(), boxes, me, now)
+        assertTrue(OutgoingRules.shouldAskScheduled(first, emptySet()))
+        // Same candidates on reload or recomposition: do not ask again.
+        assertFalse(OutgoingRules.shouldAskScheduled(first, first))
+        // A newly scheduled reply arrives in Sent: ask again.
+        val withReply = OutgoingRules.scheduledCandidates(listOf(msg("a"), msg("b")), emptyMap(), boxes, me, now)
+        assertTrue(OutgoingRules.shouldAskScheduled(withReply, first))
+        assertFalse(OutgoingRules.shouldAskScheduled(withReply, withReply))
+        // A draft in Drafts does not trigger a new check.
+        val withDraft = OutgoingRules.scheduledCandidates(
+            listOf(msg("a"), msg("d", boxes = listOf("dr"))),
+            mapOf("d" to OutgoingKind.DRAFT),
+            boxes,
+            me,
+            now,
+        )
+        assertFalse(OutgoingRules.shouldAskScheduled(withDraft, first))
     }
 
     @Test fun onlyScheduledMessagesOfThisConversationThatAreAheadAreKept() {

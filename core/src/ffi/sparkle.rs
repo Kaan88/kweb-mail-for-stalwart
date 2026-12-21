@@ -682,8 +682,7 @@ impl Core {
         for change in cards {
             let number = book.next;
             book.next += 1;
-            let proposal =
-                AiProposal { id: format!("{RUN_CARD}{run_id}:{number}"), risk: changes::risk(&change), change };
+            let proposal = changes::proposal(format!("{RUN_CARD}{run_id}:{number}"), change);
             book.entries.push(Entry { proposal: proposal.clone(), state: State::Pending });
             out.push(proposal);
         }

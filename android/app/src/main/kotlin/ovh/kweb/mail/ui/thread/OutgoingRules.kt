@@ -49,22 +49,34 @@ object OutgoingRules {
         }
 
     /**
-     * Whether the server may hold one of [messages] for later, so that it is worth asking it once: a message of the
-     * user's ([own], lower case) in Sent, with no mark of the cache, whose copy was made within [HELD_AT_MOST_SECS].
-     * Asking costs a request, so a conversation without such mail never asks.
+     * The messages of the conversation that the server may hold for later: own messages ([own], lower case) in Sent,
+     * with no mark of the cache, whose copy was made within [HELD_AT_MOST_SECS]. Asking costs a request, so a
+     * conversation without such mail never asks, and a visit asks again only when a new candidate appears.
      */
+    fun scheduledCandidates(
+        messages: List<MessageHeader>,
+        marks: Map<String, OutgoingKind>,
+        mailboxes: List<Mailbox>,
+        own: Set<String>,
+        nowSecs: Long,
+    ): Set<String> {
+        val sent = mailboxes.firstOrNull { it.role == "sent" }?.id ?: return emptySet()
+        return messages.filter { m ->
+            sent in m.mailboxIds && m.id !in marks && ThreadRules.isOwn(m.fromEmail, own) && m.receivedAt >= nowSecs - HELD_AT_MOST_SECS
+        }.mapTo(HashSet()) { it.id }
+    }
+
+    /** Whether the server may hold one of [messages] for later, so that it is worth asking it. */
     fun mayHoldScheduled(
         messages: List<MessageHeader>,
         marks: Map<String, OutgoingKind>,
         mailboxes: List<Mailbox>,
         own: Set<String>,
         nowSecs: Long,
-    ): Boolean {
-        val sent = mailboxes.firstOrNull { it.role == "sent" }?.id ?: return false
-        return messages.any { m ->
-            sent in m.mailboxIds && m.id !in marks && ThreadRules.isOwn(m.fromEmail, own) && m.receivedAt >= nowSecs - HELD_AT_MOST_SECS
-        }
-    }
+    ): Boolean = scheduledCandidates(messages, marks, mailboxes, own, nowSecs).isNotEmpty()
+
+    /** Whether [candidates] contains at least one message id the server has not yet been asked about ([asked]). */
+    fun shouldAskScheduled(candidates: Set<String>, asked: Set<String>): Boolean = candidates.any { it !in asked }
 
     /** The times the server holds messages of the conversation until, by message id; only those still ahead. */
     fun scheduledIn(list: List<ScheduledSend>, messageIds: Set<String>, nowSecs: Long): Map<String, Long> =

@@ -130,7 +130,10 @@ fun AssistantScreen(
                 },
                 actions = {
                     // Save is in the top bar, not three screens down.
-                    TextButton(onClick = vm::save, enabled = state.phase == AssistantPhase.READY && state.form != null && !state.saving && !state.switching && !state.removing) {
+                    TextButton(
+                        onClick = vm::save,
+                        enabled = state.phase == AssistantPhase.READY && state.form != null && !state.saving && !state.switching && !state.removing && !state.resetting && !state.signingIn,
+                    ) {
                         if (state.saving) {
                             CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                         } else {
@@ -290,36 +293,34 @@ private fun Form(
     onReset: () -> Unit,
 ) {
     val colors = MaterialTheme.colorScheme
+    val controlsEnabled = !state.saving && !state.removing && !state.resetting && !state.signingIn
     Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(bottom = 32.dp)) {
         GroupColumn {
-            SwitchRow(Groups.shape(0, 1), stringResource(R.string.assistant_switch), form.enabled, switchDetail(form)) { v ->
+            SwitchRow(Groups.shape(0, 1), stringResource(R.string.assistant_switch), form.enabled, switchDetail(form), enabled = controlsEnabled) { v ->
                 vm.edit { it.copy(enabled = v) }
             }
         }
 
-        // The list of services: tap one to edit it; saving makes the shown one the service in use.
-        if (state.services.isNotEmpty()) {
+        // The list of services, "Add a service" and "Sign in with ChatGPT" share one group under Services.
+        val context = LocalContext.current
+        val canAdd = AssistantRules.canAddService(state.services.size)
+        val showChatGpt = canAdd || state.signingIn
+        if (state.services.isNotEmpty() || showChatGpt) {
             SectionLabel(stringResource(R.string.assistant_services))
-            val canAdd = AssistantRules.canAddService(state.services.size)
-            val rowCount = state.services.size + (if (canAdd) 1 else 0)
-            val listEnabled = !state.saving && !state.removing && !state.resetting
+            val showAdd = state.services.isNotEmpty() && canAdd
+            val rowCount = state.services.size + (if (showAdd) 1 else 0) + (if (showChatGpt) 1 else 0)
             GroupColumn {
-                state.services.forEachIndexed { index, entry ->
-                    ServiceEntryRow(Groups.shape(index, rowCount), entry, selected = entry.id == form.serviceId, enabled = listEnabled) {
+                var at = 0
+                state.services.forEach { entry ->
+                    ServiceEntryRow(Groups.shape(at++, rowCount), entry, selected = entry.id == form.serviceId, enabled = controlsEnabled) {
                         onSwitchService(entry.id)
                     }
                 }
-                if (canAdd) AddServiceRow(Groups.shape(rowCount - 1, rowCount), enabled = listEnabled, onClick = { onSwitchService("") })
-            }
-        }
-
-        // Sign in with ChatGPT: a service that uses the user's ChatGPT plan, with no address or key to type.
-        val context = LocalContext.current
-        if (AssistantRules.canAddService(state.services.size) || state.signingIn) {
-            if (state.services.isEmpty()) SectionLabel(stringResource(R.string.assistant_services))
-            GroupColumn {
-                ChatGptRow(Groups.shape(0, 1), state, enabled = !state.saving && !state.removing && !state.resetting && !state.switching) {
-                    vm.signInChatGpt(again = false) { url -> ovh.kweb.mail.ui.signin.openInBrowser(context, url) }
+                if (showAdd) AddServiceRow(Groups.shape(at++, rowCount), enabled = controlsEnabled, onClick = { onSwitchService("") })
+                if (showChatGpt) {
+                    ChatGptRow(Groups.shape(at, rowCount), state, enabled = controlsEnabled && !state.switching) {
+                        vm.signInChatGpt(again = false) { url -> ovh.kweb.mail.ui.signin.openInBrowser(context, url) }
+                    }
                 }
             }
             if (state.signingIn) {
@@ -435,13 +436,13 @@ private fun Form(
 
         SectionLabel(stringResource(R.string.assistant_allow))
         GroupColumn {
-            SwitchRow(Groups.shape(0, 7), stringResource(R.string.assistant_allow_summaries), form.allowSummaries) { v -> vm.edit { it.copy(allowSummaries = v) } }
-            SwitchRow(Groups.shape(1, 7), stringResource(R.string.assistant_allow_drafts), form.allowDrafts) { v -> vm.edit { it.copy(allowDrafts = v) } }
-            SwitchRow(Groups.shape(2, 7), stringResource(R.string.assistant_allow_rewrites), form.allowRewrites) { v -> vm.edit { it.copy(allowRewrites = v) } }
-            SwitchRow(Groups.shape(3, 7), stringResource(R.string.assistant_allow_ideas), form.allowIdeas) { v -> vm.edit { it.copy(allowIdeas = v) } }
-            SwitchRow(Groups.shape(4, 7), stringResource(R.string.assistant_allow_extract), form.allowExtract) { v -> vm.edit { it.copy(allowExtract = v) } }
-            SwitchRow(Groups.shape(5, 7), stringResource(R.string.assistant_allow_explain), form.allowExplain) { v -> vm.edit { it.copy(allowExplain = v) } }
-            SwitchRow(Groups.shape(6, 7), stringResource(R.string.assistant_allow_chat), form.allowChat, stringResource(R.string.assistant_allow_chat_detail)) { v ->
+            SwitchRow(Groups.shape(0, 7), stringResource(R.string.assistant_allow_summaries), form.allowSummaries, enabled = controlsEnabled) { v -> vm.edit { it.copy(allowSummaries = v) } }
+            SwitchRow(Groups.shape(1, 7), stringResource(R.string.assistant_allow_drafts), form.allowDrafts, enabled = controlsEnabled) { v -> vm.edit { it.copy(allowDrafts = v) } }
+            SwitchRow(Groups.shape(2, 7), stringResource(R.string.assistant_allow_rewrites), form.allowRewrites, enabled = controlsEnabled) { v -> vm.edit { it.copy(allowRewrites = v) } }
+            SwitchRow(Groups.shape(3, 7), stringResource(R.string.assistant_allow_ideas), form.allowIdeas, enabled = controlsEnabled) { v -> vm.edit { it.copy(allowIdeas = v) } }
+            SwitchRow(Groups.shape(4, 7), stringResource(R.string.assistant_allow_extract), form.allowExtract, enabled = controlsEnabled) { v -> vm.edit { it.copy(allowExtract = v) } }
+            SwitchRow(Groups.shape(5, 7), stringResource(R.string.assistant_allow_explain), form.allowExplain, enabled = controlsEnabled) { v -> vm.edit { it.copy(allowExplain = v) } }
+            SwitchRow(Groups.shape(6, 7), stringResource(R.string.assistant_allow_chat), form.allowChat, stringResource(R.string.assistant_allow_chat_detail), enabled = controlsEnabled) { v ->
                 vm.edit { it.copy(allowChat = v) }
             }
         }
@@ -457,14 +458,14 @@ private fun Form(
                 stringResource(R.string.assistant_actions_off),
                 stringResource(R.string.assistant_actions_off_detail),
                 selected = form.actions == AiActionMode.OFF,
-                enabled = form.allowChat,
+                enabled = form.allowChat && controlsEnabled,
             ) { vm.edit { it.copy(actions = AiActionMode.OFF) } }
             ChoiceRow(
                 Groups.shape(1, 2),
                 stringResource(R.string.assistant_actions_ask),
                 stringResource(R.string.assistant_actions_ask_detail),
                 selected = form.actions == AiActionMode.ASK_FIRST,
-                enabled = form.allowChat,
+                enabled = form.allowChat && controlsEnabled,
             ) { vm.edit { it.copy(actions = AiActionMode.ASK_FIRST) } }
         }
 
@@ -474,6 +475,7 @@ private fun Form(
             TextField(
                 value = form.instructions,
                 onValueChange = { v -> vm.edit { it.copy(instructions = v.take(AssistantRules.INSTRUCTIONS_MAX)) } },
+                enabled = controlsEnabled,
                 label = { Text(stringResource(R.string.assistant_instructions_label)) },
                 supportingText = { Text(stringResource(R.string.assistant_instructions_count, form.instructions.length, AssistantRules.INSTRUCTIONS_MAX)) },
                 minLines = 3,
@@ -513,7 +515,7 @@ private fun Form(
         if (form.serviceId.isNotEmpty()) {
             TextButton(
                 onClick = onRemoveService,
-                enabled = !state.saving && !state.switching && !state.removing && !state.resetting,
+                enabled = controlsEnabled && !state.switching,
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
             ) {
                 if (state.removing) {
@@ -533,14 +535,14 @@ private fun Form(
         )
         TextButton(
             onClick = onDeleteChats,
-            enabled = !state.saving && !state.switching && !state.resetting,
+            enabled = controlsEnabled && !state.switching,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
         ) { Text(stringResource(R.string.assistant_chats_delete)) }
 
         // Quiet, below the main action: it throws the settings, the keys and the agreements away.
         TextButton(
             onClick = onReset,
-            enabled = !state.saving && !state.switching && !state.resetting,
+            enabled = controlsEnabled && !state.switching,
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
         ) {
             if (state.resetting) {
@@ -579,15 +581,18 @@ private fun RowFrame(shape: Shape, modifier: Modifier = Modifier, color: Color =
 }
 
 @Composable
-private fun SwitchRow(shape: Shape, title: String, checked: Boolean, detail: String? = null, onChange: (Boolean) -> Unit) {
-    RowFrame(shape, Modifier.toggleable(value = checked, role = Role.Switch, onValueChange = onChange)) {
+private fun SwitchRow(shape: Shape, title: String, checked: Boolean, detail: String? = null, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val titleColor = if (enabled) colors.onSurface else colors.onSurface.copy(alpha = 0.38f)
+    val detailColor = if (enabled) colors.onSurfaceVariant else colors.onSurfaceVariant.copy(alpha = 0.38f)
+    RowFrame(shape, Modifier.toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange)) {
         Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
+            Text(title, color = titleColor, style = MaterialTheme.typography.bodyLarge)
             if (detail != null) {
-                Text(detail, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                Text(detail, color = detailColor, style = MaterialTheme.typography.bodyMedium)
             }
         }
-        KwebSwitch(checked = checked, onCheckedChange = null)
+        KwebSwitch(checked = checked, onCheckedChange = null, enabled = enabled)
     }
 }
 
@@ -595,16 +600,22 @@ private fun SwitchRow(shape: Shape, title: String, checked: Boolean, detail: Str
 @Composable
 private fun ServiceEntryRow(shape: Shape, entry: AiService, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
+    val titleColor = if (enabled) colors.onSurface else colors.onSurface.copy(alpha = 0.38f)
+    val detailColor = if (enabled) colors.onSurfaceVariant else colors.onSurfaceVariant.copy(alpha = 0.38f)
     RowFrame(shape, Modifier.selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)) {
         Column(Modifier.weight(1f)) {
-            Text(entry.name.ifBlank { AssistantRules.hostOf(entry.baseUrl) }, style = MaterialTheme.typography.bodyLarge)
+            Text(entry.name.ifBlank { AssistantRules.hostOf(entry.baseUrl) }, color = titleColor, style = MaterialTheme.typography.bodyLarge)
             val detail = AssistantRules.serviceDetail(entry)
             if (detail.isNotEmpty()) {
-                Text(detail, color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                Text(detail, color = detailColor, style = MaterialTheme.typography.bodyMedium)
             }
         }
         if (entry.active) {
-            Text(stringResource(R.string.assistant_service_in_use), color = colors.primary, style = MaterialTheme.typography.labelMedium)
+            Text(
+                stringResource(R.string.assistant_service_in_use),
+                color = if (enabled) colors.primary else colors.onSurface.copy(alpha = 0.38f),
+                style = MaterialTheme.typography.labelMedium,
+            )
         }
         RadioButton(selected = selected, onClick = null, enabled = enabled)
     }
@@ -613,9 +624,11 @@ private fun ServiceEntryRow(shape: Shape, entry: AiService, selected: Boolean, e
 @Composable
 private fun AddServiceRow(shape: Shape, enabled: Boolean, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
+    val iconTint = if (enabled) colors.primary else colors.onSurface.copy(alpha = 0.38f)
+    val titleColor = if (enabled) colors.onSurface else colors.onSurface.copy(alpha = 0.38f)
     RowFrame(shape, Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick)) {
-        Icon(Icons.Filled.Add, contentDescription = null, tint = colors.primary)
-        Text(stringResource(R.string.assistant_service_add), style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+        Icon(Icons.Filled.Add, contentDescription = null, tint = iconTint)
+        Text(stringResource(R.string.assistant_service_add), color = titleColor, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
     }
 }
 
@@ -735,11 +748,14 @@ private fun contextSizeLabel(size: AiContextSize): String = stringResource(
 /** How much mail one request may carry: a row that opens the three sizes, each with what it means. */
 @Composable
 private fun ContextSizeRow(shape: Shape, size: AiContextSize, enabled: Boolean, onPick: (AiContextSize) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val titleColor = if (enabled) colors.onSurface else colors.onSurface.copy(alpha = 0.38f)
+    val detailColor = if (enabled) colors.onSurfaceVariant else colors.onSurfaceVariant.copy(alpha = 0.38f)
     var open by rememberSaveable { mutableStateOf(false) }
     RowFrame(shape, Modifier.clickable(enabled = enabled, role = Role.Button) { open = true }) {
         Column(Modifier.weight(1f)) {
-            Text(stringResource(R.string.assistant_context), style = MaterialTheme.typography.bodyLarge)
-            Text(contextSizeLabel(size), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+            Text(stringResource(R.string.assistant_context), color = titleColor, style = MaterialTheme.typography.bodyLarge)
+            Text(contextSizeLabel(size), color = detailColor, style = MaterialTheme.typography.bodyMedium)
         }
     }
     if (open) {
@@ -790,11 +806,14 @@ private fun ContextSizeRow(shape: Shape, size: AiContextSize, enabled: Boolean, 
 /** The effort: a row that opens a choice of the levels the service listed for the model ([offered]). */
 @Composable
 private fun EffortRow(shape: Shape, offered: List<AiEffort>, form: AssistantRules.Form, enabled: Boolean, onPick: (AiEffort) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val titleColor = if (enabled) colors.onSurface else colors.onSurface.copy(alpha = 0.38f)
+    val detailColor = if (enabled) colors.onSurfaceVariant else colors.onSurfaceVariant.copy(alpha = 0.38f)
     var open by rememberSaveable { mutableStateOf(false) }
     RowFrame(shape, Modifier.clickable(enabled = enabled, role = Role.Button) { open = true }) {
         Column(Modifier.weight(1f)) {
-            Text(stringResource(R.string.assistant_effort), style = MaterialTheme.typography.bodyLarge)
-            Text(effortLabel(form.effort), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+            Text(stringResource(R.string.assistant_effort), color = titleColor, style = MaterialTheme.typography.bodyLarge)
+            Text(effortLabel(form.effort), color = detailColor, style = MaterialTheme.typography.bodyMedium)
         }
     }
     if (open) {
@@ -957,8 +976,14 @@ private fun ServiceRow(shape: Shape, selected: AssistantRules.Service, enabled: 
 private fun KeyRow(shape: Shape, state: AssistantSettingsState, form: AssistantRules.Form, vm: AssistantSettingsViewModel, enabled: Boolean) {
     val keepStored = state.hasKey && !form.removeKey
     if (keepStored) {
+        val colors = MaterialTheme.colorScheme
         RowFrame(shape) {
-            Text(stringResource(R.string.assistant_key_stored), modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+            Text(
+                stringResource(R.string.assistant_key_stored),
+                modifier = Modifier.weight(1f),
+                color = if (enabled) colors.onSurface else colors.onSurface.copy(alpha = 0.38f),
+                style = MaterialTheme.typography.bodyLarge,
+            )
             TextButton(onClick = { vm.removeKey(true) }, enabled = enabled) { Text(stringResource(R.string.assistant_key_remove)) }
         }
         return

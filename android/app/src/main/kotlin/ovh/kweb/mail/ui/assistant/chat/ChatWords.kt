@@ -23,8 +23,8 @@ interface ChatWords {
     /** The question of a card: "Archive 3 messages?", "Move 2 messages to Bills?" ([target] is the folder or the label). */
     fun title(kind: ChangeKind, count: Int, target: String): String
 
-    /** What a card says once it was done: "Archived 3 messages". */
-    fun done(kind: ChangeKind, count: Int, target: String): String
+    /** What a card says once it was done: "Archived 3 messages". [second] is the new name when renaming a folder. */
+    fun done(kind: ChangeKind, count: Int, target: String, second: String = ""): String
 
     /** The warning of a change over many messages. */
     fun warning(count: Int): String
@@ -262,7 +262,7 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
         ChangeKind.DELETE_MASKED -> resources.getString(R.string.chat_delete_masked_q, target)
     }
 
-    override fun done(kind: ChangeKind, count: Int, target: String): String = when (kind) {
+    override fun done(kind: ChangeKind, count: Int, target: String, second: String): String = when (kind) {
         ChangeKind.ARCHIVE -> resources.getQuantityString(R.plurals.chat_archived, count, count)
         ChangeKind.MOVE -> resources.getQuantityString(R.plurals.chat_moved, count, count, target)
         ChangeKind.MARK_READ -> resources.getQuantityString(R.plurals.chat_marked_read, count, count)
@@ -299,7 +299,7 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
         ChangeKind.MARK_FOLDER_READ -> resources.getString(R.string.chat_folder_marked_read, target)
         ChangeKind.NOT_SPAM -> resources.getQuantityString(R.plurals.chat_not_spam_done, count, count)
         ChangeKind.DELETE_FOREVER -> resources.getQuantityString(R.plurals.chat_delete_forever_done, count, count)
-        ChangeKind.RENAME_FOLDER -> resources.getString(R.string.chat_folder_renamed, target)
+        ChangeKind.RENAME_FOLDER -> resources.getString(R.string.chat_folder_renamed, target, second)
         ChangeKind.MOVE_FOLDER -> resources.getString(R.string.chat_folder_moved, target)
         ChangeKind.DELETE_FOLDER -> resources.getString(R.string.chat_folder_deleted, target)
         ChangeKind.FOLDER_NOTIFY_ON -> resources.getString(R.string.chat_folder_notify_on_done, target)

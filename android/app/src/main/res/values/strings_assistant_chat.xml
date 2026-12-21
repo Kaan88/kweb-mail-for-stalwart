@@ -12,8 +12,8 @@
 
     <!-- Empty state -->
     <string name="chat_empty_title">Ask about your mail and calendar</string>
-    <string name="chat_empty_text">The assistant reads what it needs to answer and sends that to %1$s. It never sends or deletes mail.</string>
-    <string name="chat_empty_text_no_host">The assistant reads what it needs to answer and sends that to the service you chose. It never sends or deletes mail.</string>
+    <string name="chat_empty_text">The assistant reads what it needs to answer and sends that to %1$s. Nothing is sent, deleted or changed without your tap on a card that shows exactly that.</string>
+    <string name="chat_empty_text_no_host">The assistant reads what it needs to answer and sends that to the service you chose. Nothing is sent, deleted or changed without your tap on a card that shows exactly that.</string>
 
     <!-- The chat cannot be used -->
     <string name="chat_gate_off">The assistant is switched off.</string>
@@ -149,6 +149,8 @@
     <string name="chat_folder_created">Created the folder “%1$s”</string>
     <string name="chat_detail_name">Name</string>
     <string name="chat_detail_state">Now</string>
+    <string name="chat_detail_new_state">New state</string>
+    <string name="chat_detail_also">Also</string>
     <string name="chat_detail_match">Match</string>
     <string name="chat_detail_condition">If</string>
     <string name="chat_detail_action">Then</string>
@@ -333,7 +335,7 @@
     <string name="chat_delete_label_q">Delete the label “%1$s”?</string>
     <string name="chat_move_filter_q">Move the filter rule “%1$s”?</string>
     <string name="chat_remove_filter_q">Remove the filter rule “%1$s”?</string>
-    <string name="chat_folder_renamed">Renamed the folder “%1$s”</string>
+    <string name="chat_folder_renamed">Renamed the folder “%1$s” to “%2$s”</string>
     <string name="chat_folder_moved">Moved the folder “%1$s”</string>
     <string name="chat_folder_deleted">Deleted the folder “%1$s”</string>
     <string name="chat_folder_notify_on_done">New mail in “%1$s” notifies now</string>

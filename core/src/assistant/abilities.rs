@@ -1117,7 +1117,7 @@ mod tests {
         },
         *,
     };
-    use crate::model::{AiActionMode, AiProposal, AiRisk, AiToolKind as K, Label, MessageHeader};
+    use crate::model::{AiActionMode, AiRisk, AiToolKind as K, Label, MessageHeader};
 
     const ENV: Env<'static> = Env {
         zone: "Europe/Istanbul",
@@ -1411,7 +1411,8 @@ mod tests {
             assert!(is_own(&change));
             assert!(!changes::automatic(&change, AiRisk::Change), "{change:?}");
             assert!(!changes::automatic(&change, changes::risk(&change)), "{change:?}");
-            let proposal = AiProposal { id: "1".into(), risk: AiRisk::Change, change };
+            let proposal = changes::proposal("1".into(), change);
+            assert!(!proposal.can_auto, "{proposal:?}");
             assert!(!chat.applies_itself(&proposal), "{proposal:?}");
         }
         assert!(calls(&fake).is_empty());

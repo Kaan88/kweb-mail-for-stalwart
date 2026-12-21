@@ -24,8 +24,8 @@ use super::{
 use crate::{
     compose::rules,
     model::{
-        Action, Address, AiActionMode, AiApplied, AiChange, AiContactFields, AiMessageRef, AiRisk, AiToolKind,
-        AwayMessage, Calendar, EventInput, Frequency, Mailbox, MessageHeader, RepeatRule,
+        Action, Address, AiActionMode, AiApplied, AiChange, AiContactFields, AiMessageRef, AiProposal, AiRisk,
+        AiToolKind, AwayMessage, Calendar, EventInput, Frequency, Mailbox, MessageHeader, RepeatRule,
     },
     Error, Result,
 };
@@ -987,6 +987,14 @@ pub fn automatic(change: &AiChange, risk: AiRisk) -> bool {
             AiChange::AddEvent { input, .. } => input.repeat.is_none(),
             _ => false,
         }
+}
+
+/// Builds a suggestion with its core-decided risk and automatic-change flag, so the UI never
+/// duplicates the allow-list in [`automatic`].
+pub fn proposal(id: String, change: AiChange) -> AiProposal {
+    let risk = risk(&change);
+    let can_auto = automatic(&change, risk);
+    AiProposal { id, risk, change, can_auto }
 }
 
 /// The one mail action a change means for one message; None for a tag and a calendar entry.
@@ -2035,6 +2043,52 @@ mod tests {
             assert_eq!(automatic(&change, AiRisk::Change), allowed, "{change:?}");
             // A change that needs the user's eye (more than ten messages) asks, whatever it is.
             assert!(!automatic(&change, AiRisk::Confirm), "{change:?}");
+            let built = proposal("p".into(), change.clone());
+            assert_eq!(built.can_auto, allowed, "{change:?}");
+        }
+        // More than ten messages turns an otherwise automatic kind into Confirm and can_auto false.
+        let many: Vec<AiMessageRef> = (0..=CONFIRM_ABOVE)
+            .map(|i| AiMessageRef {
+                id: format!("m{i}"),
+                thread_id: "t1".into(),
+                subject: "s".into(),
+                from: "f".into(),
+                mailbox_name: "Inbox".into(),
+            })
+            .collect();
+        let big = proposal("big".into(), AiChange::Archive { messages: many });
+        assert_eq!((big.risk, big.can_auto), (AiRisk::Confirm, false));
+        // Settings and folder/label/filter changes have risk Change but are never automatic.
+        let never = [
+            AiChange::RenameFolder {
+                mailbox_id: "w".into(),
+                before: "Work".into(),
+                name: "Jobs".into(),
+                parent_name: String::new(),
+            },
+            AiChange::MoveFolder {
+                mailbox_id: "w".into(),
+                name: "Work".into(),
+                from_parent_id: None,
+                from_parent_name: String::new(),
+                parent_id: None,
+                parent_name: String::new(),
+            },
+            AiChange::FolderNotify { mailbox_id: "w".into(), name: "Work".into(), on: true },
+            AiChange::CreateFolder { name: "Tax".into(), parent_id: None, parent_name: String::new() },
+            AiChange::CreateLabel { name: "todo".into() },
+            AiChange::AddFilter { rule_json: "{}".into() },
+            AiChange::MoveFilter {
+                rule_id: "r1".into(),
+                rule_json: "{}".into(),
+                order: vec!["r1".into(), "r2".into()],
+                from: 2,
+                position: 1,
+            },
+        ];
+        for change in never {
+            let built = proposal("s".into(), change.clone());
+            assert_eq!((built.risk, built.can_auto), (AiRisk::Change, false), "{change:?}");
         }
     }
 }

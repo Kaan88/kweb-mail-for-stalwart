@@ -461,8 +461,7 @@ fn drive(
                 Outcome::Proposal(change, sentence) => {
                     let number = chat.next;
                     chat.next += 1;
-                    let proposal =
-                        AiProposal { id: format!("{}:{number}", chat.id), risk: changes::risk(&change), change };
+                    let proposal = changes::proposal(format!("{}:{number}", chat.id), change);
                     chat.entries.push(Entry { proposal: proposal.clone(), state: State::Pending });
                     out.proposals.push(proposal);
                     (format!("{sentence} (suggestion {number})"), false)
