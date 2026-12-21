@@ -7,9 +7,6 @@
 
 use crate::model::{MarkRange, Marked};
 
-/// The longest entity looked at, `&#x10FFFF;`.
-const ENTITY_MAX: usize = 10;
-
 /// Turns the server's text into [`Marked`]: the entities are unescaped, `<mark>` and `</mark>`
 /// become ranges, any other tag stays as the text it is. Marks that touch are one. With
 /// `cut_trailing_space` the white space at the end of the text goes (the server leaves one
@@ -29,10 +26,16 @@ pub fn marked(escaped: &str, cut_trailing_space: bool) -> Marked {
                 marks.push(MarkRange { start, end: units });
             }
             rest = after;
-        } else if let Some((decoded, after)) = entity(rest) {
-            if keep(decoded, text.chars().last(), after.chars().next()) {
-                text.push(decoded);
-                units += decoded.len_utf16() as u32;
+        } else if let Some((decoded, used)) = crate::compose::rules::decode_html_entity(rest) {
+            let after = &rest[used..];
+            let chars = decoded.as_slice();
+            for (idx, &ch) in chars.iter().enumerate() {
+                let ch = if ch == '\u{00A0}' { ' ' } else { ch };
+                let next = chars.get(idx + 1).copied().or_else(|| after.chars().next());
+                if keep(ch, text.chars().last(), next) {
+                    text.push(ch);
+                    units += ch.len_utf16() as u32;
+                }
             }
             rest = after;
         } else {
@@ -240,32 +243,6 @@ fn tag<'a>(rest: &'a str, tag: &str) -> Option<&'a str> {
     head.eq_ignore_ascii_case(tag).then(|| &rest[tag.len()..])
 }
 
-/// The character an entity at the start of `rest` stands for, and what follows it.
-fn entity(rest: &str) -> Option<(char, &str)> {
-    let body = rest.strip_prefix('&')?;
-    let end = body.char_indices().take(ENTITY_MAX + 1).find(|(_, c)| *c == ';')?.0;
-    let (name, after) = (&body[..end], &body[end + 1..]);
-    let decoded = match name {
-        "lt" => '<',
-        "gt" => '>',
-        "amp" => '&',
-        "quot" => '"',
-        "apos" => '\'',
-        "shy" => '\u{00AD}',
-        "zwnj" => '\u{200C}',
-        "zwj" => '\u{200D}',
-        _ => {
-            let number = name.strip_prefix('#')?;
-            let code = match number.strip_prefix(['x', 'X']) {
-                Some(hex) => u32::from_str_radix(hex, 16).ok()?,
-                None => number.parse().ok()?,
-            };
-            char::from_u32(code).filter(|c| *c != '\0')?
-        }
-    };
-    Some((decoded, after))
-}
-
 /// Empty ranges dropped, ranges that touch or overlap joined.
 fn merged(marks: Vec<MarkRange>) -> Vec<MarkRange> {
     let mut out: Vec<MarkRange> = Vec::new();
@@ -303,6 +280,10 @@ mod tests {
         assert!(m.marks.is_empty());
         // Not an entity: left alone.
         assert_eq!(marked("fish &chips; &#xZZ; & &", false).text, "fish &chips; &#xZZ; & &");
+        // Full HTML5 entities, two-char entities, Windows-1252, no double decode, UTF-16 marks intact.
+        let m = marked("Caf&eacute;&nbsp;&euro;10 &NotEqualTilde; &#128; &amp;eacute; <mark>hi</mark>", false);
+        assert_eq!(m.text, "Café €10 \u{2242}\u{0338} € &eacute; hi");
+        assert_eq!(m.marks, [r(23, 25)]);
     }
 
     #[test]

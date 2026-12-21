@@ -482,4 +482,360 @@ mod tests {
         }
         assert_eq!(expand(&json!("daily"), start, at("2026-12-31")), None);
     }
+
+    // ---- cross-check against stalwartlabs/calcard -----------------------------------------------
+
+    struct Case {
+        name: &'static str,
+        tz: &'static str,
+        start: &'static str,
+        window_end: &'static str,
+        rule: Value,
+        rrule: &'static str,
+        exclusions: &'static [&'static str],
+        /// When `Some`, `kweb-core` and `calcard` are known to differ; the string explains why and
+        /// the test verifies `kweb-core`'s timestamps directly against the RFC-expected values.
+        expected_if_diff: Option<&'static [&'static str]>,
+    }
+
+    fn compact_local(local: &str) -> String {
+        local.replace(['-', ':'], "")
+    }
+
+    fn expand_app(c: &Case) -> Vec<i64> {
+        use std::collections::BTreeSet;
+
+        use crate::jmap::{clock, jscal};
+
+        let tz = clock::zone(c.tz).unwrap();
+        let from = clock::unix(clock::parse_strict(c.start).unwrap(), tz) - 86_400;
+        let to = clock::unix(clock::parse_strict(c.window_end).unwrap(), tz);
+        let mut event = json!({
+            "@type": "Event",
+            "id": "e1",
+            "calendarIds": { "cal": true },
+            "title": c.name,
+            "start": c.start,
+            "timeZone": c.tz,
+            "duration": "PT1H",
+            "recurrenceRule": c.rule,
+        });
+        if !c.exclusions.is_empty() {
+            let mut overrides = serde_json::Map::new();
+            for ex in c.exclusions {
+                overrides.insert((*ex).to_string(), json!({ "excluded": true }));
+            }
+            event["recurrenceOverrides"] = Value::Object(overrides);
+        }
+        let visible = BTreeSet::from(["cal".to_string()]);
+        let view = jscal::View { zone: tz, visible: &visible, me: &[] };
+        let mut starts: Vec<i64> =
+            jscal::occurrences(&event, from, to, &view).into_iter().map(|o| o.starts_at).collect();
+        starts.sort_unstable();
+        starts
+    }
+
+    fn expand_calcard(c: &Case) -> Vec<i64> {
+        use crate::jmap::clock;
+
+        let tz = clock::zone(c.tz).unwrap();
+        let from = clock::unix(clock::parse_strict(c.start).unwrap(), tz) - 86_400;
+        let to = clock::unix(clock::parse_strict(c.window_end).unwrap(), tz);
+        let mut ics = format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:crosscheck@kweb\r\n\
+             DTSTART;TZID={}:{}\r\nDURATION:PT1H\r\nRRULE:{}\r\n",
+            c.tz,
+            compact_local(c.start),
+            c.rrule
+        );
+        for ex in c.exclusions {
+            ics.push_str(&format!("EXDATE;TZID={}:{}\r\n", c.tz, compact_local(ex)));
+        }
+        ics.push_str("END:VEVENT\r\nEND:VCALENDAR\r\n");
+
+        let ical = match calcard::Parser::new(&ics).entry() {
+            calcard::Entry::ICalendar(cal) => cal,
+            other => panic!("{}: calcard failed to parse ICS: {other:?}", c.name),
+        };
+        let expanded = ical.expand_dates(calcard::common::timezone::Tz::Tz(tz), 2_000);
+        assert!(expanded.errors.is_empty(), "{}: calcard errors: {:?}", c.name, expanded.errors);
+        let mut starts: Vec<i64> =
+            expanded.events.into_iter().map(|e| e.start.timestamp()).filter(|&ts| ts >= from && ts < to).collect();
+        starts.sort_unstable();
+        starts
+    }
+
+    #[test]
+    fn recurrence_expansion_matches_calcard_across_rule_table() {
+        let cases = [
+            Case {
+                name: "daily basic",
+                tz: "UTC",
+                start: "2026-01-05T09:30:00",
+                window_end: "2026-01-11T00:00:00",
+                rule: json!({"frequency": "daily"}),
+                rrule: "FREQ=DAILY",
+                exclusions: &[],
+                expected_if_diff: None,
+            },
+            Case {
+                name: "daily with interval and count",
+                tz: "UTC",
+                start: "2026-01-05T09:30:00",
+                window_end: "2026-02-01T00:00:00",
+                rule: json!({"frequency": "daily", "interval": 3, "count": 5}),
+                rrule: "FREQ=DAILY;INTERVAL=3;COUNT=5",
+                exclusions: &[],
+                expected_if_diff: None,
+            },
+            Case {
+                name: "daily with interval and until",
+                tz: "UTC",
+                start: "2026-06-05T09:30:00",
+                window_end: "2026-07-01T00:00:00",
+                rule: json!({"frequency": "daily", "interval": 2, "until": "2026-06-15T23:59:59"}),
+                rrule: "FREQ=DAILY;INTERVAL=2;UNTIL=20260615T235959Z",
+                exclusions: &[],
+                expected_if_diff: None,
+            },
+            Case {
+                name: "weekly with byDay and interval",
+                tz: "UTC",
+                start: "2026-11-18T09:00:00",
+                window_end: "2026-12-15T00:00:00",
+                rule: json!({"frequency": "weekly", "interval": 2, "byDay": [{"day": "mo"}, {"day": "we"}, {"day": "fr"}]}),
+                rrule: "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE,FR",
+                exclusions: &[],
+                expected_if_diff: None,
+            },
+            Case {
+                name: "weekly starting Sunday with interval 2 (Monday week start)",
+                tz: "UTC",
+                start: "2026-11-22T09:00:00",
+                window_end: "2026-12-20T00:00:00",
+                rule: json!({"frequency": "weekly", "interval": 2, "byDay": [{"day": "mo"}, {"day": "su"}]}),
+                rrule: "FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,SU",
+                exclusions: &[],
+                expected_if_diff: None,
+            },
+            // Known difference (kweb-core is right per RFC 8984 Section 4.3.3):
+            // RFC 8984 requires `start` (Tue 2026-11-17) to always be the first occurrence and
+            // count toward `count`; RFC 5545 Section 3.8.5.3 leaves unsynchronized DTSTART
+            // undefined, and calcard 0.3.14 drops Tue 2026-11-17 and adds Mon 2026-11-30.
+            Case {
+                name: "weekly with byDay where start is not in byDay and count",
+                tz: "UTC",
+                start: "2026-11-17T09:00:00",
+                window_end: "2026-12-31T00:00:00",
+                rule: json!({"frequency": "weekly", "byDay": [{"day": "mo"}, {"day": "fr"}], "count": 4}),
+                rrule: "FREQ=WEEKLY;BYDAY=MO,FR;COUNT=4",
+                exclusions: &[],
+                expected_if_diff: Some(&[
+                    "2026-11-17T09:00:00Z",
+                    "2026-11-20T09:00:00Z",
+                    "2026-11-23T09:00:00Z",
+                    "2026-11-27T09:00:00Z",
+                ]),
+            },
+            Case {
+                name: "monthly on the 31st skips shorter months",
+                tz: "UTC",
+                start: "2026-01-31T10:00:00",
+                window_end: "2026-08-01T00:00:00",
+                rule: json!({"frequency": "monthly"}),
+                rrule: "FREQ=MONTHLY",
+                exclusions: &[],
+                expected_if_diff: None,
+            },
+            Case {
+                name: "monthly by positive and negative month day",
+                tz: "UTC",
+                start: "2026-01-15T10:00:00",
+                window_end: "2026-05-01T00:00:00",
+                rule: json!({"frequency": "monthly", "byMonthDay": [1, 15, -1]}),
+                rrule: "FREQ=MONTHLY;BYMONTHDAY=1,15,-1",
+                exclusions: &[],
+                expected_if_diff: None,
+            },
+            Case {
+                name: "monthly combining byMonthDay and byDay (Friday the 13th)",
+                tz: "UTC",
+                start: "2026-02-13T12:00:00",
+                window_end: "2027-01-01T00:00:00",
+                rule: json!({"frequency": "monthly", "byMonthDay": [13], "byDay": [{"day": "fr"}]}),
+                rrule: "FREQ=MONTHLY;BYMONTHDAY=13;BYDAY=FR",
+                exclusions: &[],
+                expected_if_diff: None,
+            },
+            Case {
+                name: "last day of month across leap and non-leap February",
+                tz: "UTC",
+                start: "2024-01-31T08:00:00",
+                window_end: "2025-05-01T00:00:00",
+                rule: json!({"frequency": "monthly", "byMonthDay": [-1]}),
+                rrule: "FREQ=MONTHLY;BYMONTHDAY=-1",
+                exclusions: &[],
+                expected_if_diff: None,
+            },
+            Case {
+                name: "monthly by nth weekday (2nd Tuesday)",
+                tz: "UTC",
+                start: "2026-01-13T14:00:00",
+                window_end: "2026-06-01T00:00:00",
+                rule: json!({"frequency": "monthly", "byDay": [{"day": "tu", "nthOfPeriod": 2}]}),
+                rrule: "FREQ=MONTHLY;BYDAY=2TU",
+                exclusions: &[],
+                expected_if_diff: None,
+            },
+            Case {
+                name: "monthly by last weekday (last Friday)",
+                tz: "UTC",
+                start: "2026-01-30T16:00:00",
+                window_end: "2026-06-01T00:00:00",
+                rule: json!({"frequency": "monthly", "byDay": [{"day": "fr", "nthOfPeriod": -1}]}),
+                rrule: "FREQ=MONTHLY;BYDAY=-1FR",
+                exclusions: &[],
+                expected_if_diff: None,
+            },
+            Case {
+                name: "monthly bySetPosition (last business day)",
+                tz: "UTC",
+                start: "2026-01-30T17:00:00",
+                window_end: "2026-06-01T00:00:00",
+                rule: json!({
+                    "frequency": "monthly",
+                    "byDay": [{"day": "mo"}, {"day": "tu"}, {"day": "we"}, {"day": "th"}, {"day": "fr"}],
+                    "bySetPosition": [-1]
+                }),
+                rrule: "FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1",
+                exclusions: &[],
+                expected_if_diff: None,
+            },
+            Case {
+                name: "yearly on Feb 29 skips non-leap years",
+                tz: "UTC",
+                start: "2024-02-29T12:00:00",
+                window_end: "2033-01-01T00:00:00",
+                rule: json!({"frequency": "yearly"}),
+                rrule: "FREQ=YEARLY",
+                exclusions: &[],
+                expected_if_diff: None,
+            },
+            Case {
+                name: "yearly with interval, byMonth and nth weekday",
+                tz: "UTC",
+                start: "2024-11-28T18:00:00",
+                window_end: "2031-01-01T00:00:00",
+                rule: json!({"frequency": "yearly", "interval": 2, "byMonth": ["11"], "byDay": [{"day": "th", "nthOfPeriod": 4}]}),
+                rrule: "FREQ=YEARLY;INTERVAL=2;BYMONTH=11;BYDAY=4TH",
+                exclusions: &[],
+                expected_if_diff: None,
+            },
+            Case {
+                name: "Europe/Istanbul historical spring-forward DST (2016-03-27)",
+                tz: "Europe/Istanbul",
+                start: "2016-03-25T10:00:00",
+                window_end: "2016-03-31T00:00:00",
+                rule: json!({"frequency": "daily"}),
+                rrule: "FREQ=DAILY",
+                exclusions: &[],
+                expected_if_diff: None,
+            },
+            Case {
+                name: "Europe/Istanbul historical fall-back DST (2015-11-08)",
+                tz: "Europe/Istanbul",
+                start: "2015-11-06T10:00:00",
+                window_end: "2015-11-12T00:00:00",
+                rule: json!({"frequency": "daily"}),
+                rrule: "FREQ=DAILY",
+                exclusions: &[],
+                expected_if_diff: None,
+            },
+            Case {
+                name: "Europe/Berlin spring-forward DST (2026-03-29)",
+                tz: "Europe/Berlin",
+                start: "2026-03-27T09:00:00",
+                window_end: "2026-04-02T00:00:00",
+                rule: json!({"frequency": "daily"}),
+                rrule: "FREQ=DAILY",
+                exclusions: &[],
+                expected_if_diff: None,
+            },
+            Case {
+                name: "Europe/Berlin fall-back DST (2026-10-25)",
+                tz: "Europe/Berlin",
+                start: "2026-10-23T09:00:00",
+                window_end: "2026-10-29T00:00:00",
+                rule: json!({"frequency": "daily"}),
+                rrule: "FREQ=DAILY",
+                exclusions: &[],
+                expected_if_diff: None,
+            },
+            // Known difference (kweb-core is right per RFC 5545 Section 3.3.5):
+            // 2026-03-29 02:30 does not exist in Europe/Berlin (02:00->03:00). RFC 5545 uses the
+            // offset before the gap (UTC+1 -> 01:30Z = 03:30 CEST). calcard 0.3.14 calls
+            // `from_local_datetime().single().unwrap_or(date)`, falling back to Floating (02:30Z).
+            Case {
+                name: "Europe/Berlin spring-forward DST gap (02:30)",
+                tz: "Europe/Berlin",
+                start: "2026-03-28T02:30:00",
+                window_end: "2026-03-31T00:00:00",
+                rule: json!({"frequency": "daily"}),
+                rrule: "FREQ=DAILY",
+                exclusions: &[],
+                expected_if_diff: Some(&["2026-03-28T01:30:00Z", "2026-03-29T01:30:00Z", "2026-03-30T00:30:00Z"]),
+            },
+            // Known difference (kweb-core is right per RFC 5545 Section 3.3.5):
+            // 2026-10-25 02:30 occurs twice in Europe/Berlin (03:00->02:00). RFC 5545 picks the
+            // first occurrence (CEST UTC+2 -> 00:30Z). calcard 0.3.14's `.single().unwrap_or(date)`
+            // falls back to Floating (02:30Z) on ambiguous local times.
+            Case {
+                name: "Europe/Berlin fall-back DST fold (02:30)",
+                tz: "Europe/Berlin",
+                start: "2026-10-24T02:30:00",
+                window_end: "2026-10-27T00:00:00",
+                rule: json!({"frequency": "daily"}),
+                rrule: "FREQ=DAILY",
+                exclusions: &[],
+                expected_if_diff: Some(&["2026-10-24T00:30:00Z", "2026-10-25T00:30:00Z", "2026-10-26T01:30:00Z"]),
+            },
+            Case {
+                name: "exclusions on start, middle and end of counted daily series",
+                tz: "Europe/Berlin",
+                start: "2026-05-01T09:00:00",
+                window_end: "2026-05-15T00:00:00",
+                rule: json!({"frequency": "daily", "count": 6}),
+                rrule: "FREQ=DAILY;COUNT=6",
+                exclusions: &["2026-05-01T09:00:00", "2026-05-03T09:00:00", "2026-05-06T09:00:00"],
+                expected_if_diff: None,
+            },
+            Case {
+                name: "weekly byDay with exclusion across Europe/Berlin spring-forward",
+                tz: "Europe/Berlin",
+                start: "2026-03-25T10:00:00",
+                window_end: "2026-04-06T00:00:00",
+                rule: json!({"frequency": "weekly", "byDay": [{"day": "mo"}, {"day": "we"}, {"day": "fr"}]}),
+                rrule: "FREQ=WEEKLY;BYDAY=MO,WE,FR",
+                exclusions: &["2026-03-30T10:00:00"],
+                expected_if_diff: None,
+            },
+        ];
+
+        for c in &cases {
+            let app = expand_app(c);
+            let cal = expand_calcard(c);
+            assert!(!app.is_empty(), "{}: app returned no occurrences", c.name);
+            match c.expected_if_diff {
+                None => assert_eq!(app, cal, "{}: app vs calcard mismatch", c.name),
+                Some(expected_utc) => {
+                    let expected: Vec<i64> = expected_utc
+                        .iter()
+                        .map(|s| chrono::DateTime::parse_from_rfc3339(s).unwrap().timestamp())
+                        .collect();
+                    assert_eq!(app, expected, "{}: app does not match RFC-expected instants", c.name);
+                    assert_ne!(app, cal, "{}: calcard now agrees; remove known-difference marker", c.name);
+                }
+            }
+        }
+    }
 }

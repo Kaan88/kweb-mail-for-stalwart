@@ -204,9 +204,17 @@ fn base64_lines(bytes: &[u8]) -> String {
     out
 }
 
-/// A header value for text that may not be ASCII: RFC 2047 encoded words, folded.
+/// Drops control characters (including CR, LF and NUL) so header text cannot inject lines.
+fn clean_header_text(s: &str) -> String {
+    s.chars().filter(|c| !c.is_control()).collect()
+}
+
+/// A header value for text that may not be ASCII: space-separated RFC 2047 encoded words.
+/// Folding is left to [`header_line`]. Each chunk is at most 42 UTF-8 bytes (never splitting a
+/// character), so every encoded word is at most 68 characters (under RFC 2047's 75-char limit)
+/// and fits on the first line of `Subject:`, `From:`, `To:`, `Cc:` and `Reply-To:`.
 fn encode_text(text: &str) -> String {
-    let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+    let clean = clean_header_text(text);
     if is_plain_ascii(&clean) {
         return clean;
     }
@@ -221,21 +229,48 @@ fn encode_text(text: &str) -> String {
     if !chunk.is_empty() {
         words.push(chunk);
     }
-    words.iter().map(|w| format!("=?UTF-8?B?{}?=", STANDARD.encode(w.as_bytes()))).collect::<Vec<_>>().join("\r\n ")
+    words.iter().map(|w| format!("=?UTF-8?B?{}?=", STANDARD.encode(w.as_bytes()))).collect::<Vec<_>>().join(" ")
 }
 
-/// `Name: value`, folded at spaces so no line passes 78 columns (encoded words are already folded).
+/// `Name: value`, folded at spaces onto CRLF lines of at most 78 columns where foldable.
+/// Control characters in `value` are dropped so no caller can inject a line break or empty line.
 fn header_line(name: &str, value: &str) -> String {
+    let clean = clean_header_text(value);
     let mut out = String::new();
     let mut line = format!("{name}:");
-    for word in value.split(' ') {
-        if line.len() + 1 + word.len() > 76 && line.len() > name.len() + 1 {
-            out.push_str(&line);
-            out.push_str("\r\n");
-            line = String::new();
+    let bytes = clean.as_bytes();
+    let mut i = 0;
+    let mut first = true;
+    while i < bytes.len() {
+        let ws_start = i;
+        while i < bytes.len() && bytes[i] == b' ' {
+            i += 1;
         }
-        line.push(' ');
-        line.push_str(word);
+        let tok_start = i;
+        while i < bytes.len() && bytes[i] != b' ' {
+            i += 1;
+        }
+        let ws = &clean[ws_start..tok_start];
+        let tok = &clean[tok_start..i];
+        if first {
+            first = false;
+            if !tok.is_empty() && line.len() + 1 + ws.len() + tok.len() > 78 && 1 + ws.len() + tok.len() <= 78 {
+                out.push_str(&line);
+                out.push_str("\r\n");
+                line.clear();
+            }
+            line.push(' ');
+            line.push_str(ws);
+            line.push_str(tok);
+        } else {
+            if !tok.is_empty() && line.len() + ws.len() + tok.len() > 78 {
+                out.push_str(&line);
+                out.push_str("\r\n");
+                line.clear();
+            }
+            line.push_str(ws);
+            line.push_str(tok);
+        }
     }
     out.push_str(&line);
     out.push_str("\r\n");
@@ -243,10 +278,11 @@ fn header_line(name: &str, value: &str) -> String {
 }
 
 fn address_text(a: &Addr) -> String {
-    let email = a.email.trim();
-    let name = a.name.trim();
+    let email = clean_header_text(a.email.trim());
+    let name = clean_header_text(a.name.trim());
+    let name = name.trim();
     if name.is_empty() {
-        return email.to_string();
+        return email;
     }
     let shown = if is_plain_ascii(name) {
         if name.chars().any(|c| "\"(),.:;<>@[]\\".contains(c)) {
@@ -299,11 +335,14 @@ fn content_entity(text: &str, files: &[File]) -> Entity {
     body.extend_from_slice(format!("--{b}\r\n").as_bytes());
     body.extend_from_slice(&first.bytes());
     for file in files {
-        let kind = if file.mime_type.trim().is_empty() || !file.mime_type.contains('/') {
-            "application/octet-stream"
-        } else {
-            file.mime_type.as_str()
-        };
+        let mime = file.mime_type.trim();
+        let kind =
+            if mime.is_empty() || !mime.contains('/') || mime.bytes().any(|b| !(0x21..=0x7e).contains(&b) || b == b';')
+            {
+                "application/octet-stream"
+            } else {
+                mime
+            };
         body.extend_from_slice(format!("--{b}\r\n").as_bytes());
         body.extend_from_slice(
             format!(
@@ -752,17 +791,20 @@ pub fn build(headers: &Headers, text: &str, files: &[File], protect: &Protect<'_
     }
     out.push_str(&header_line("Subject", &encode_text(&headers.subject)));
     out.push_str(&header_line("Date", &date_text(headers.date)));
-    out.push_str(&format!("Message-ID: <{}>\r\n", headers.message_id));
+    out.push_str(&format!("Message-ID: <{}>\r\n", clean_header_text(headers.message_id.trim())));
     if !headers.in_reply_to.is_empty() {
-        let list: Vec<String> = headers.in_reply_to.iter().map(|i| format!("<{i}>")).collect();
+        let list: Vec<String> =
+            headers.in_reply_to.iter().map(|i| format!("<{}>", clean_header_text(i.trim()))).collect();
         out.push_str(&header_line("In-Reply-To", &list.join(" ")));
     }
     if !headers.references.is_empty() {
-        let list: Vec<String> = headers.references.iter().map(|i| format!("<{i}>")).collect();
+        let list: Vec<String> =
+            headers.references.iter().map(|i| format!("<{}>", clean_header_text(i.trim()))).collect();
         out.push_str(&header_line("References", &list.join(" ")));
     }
     out.push_str("MIME-Version: 1.0\r\n");
     if let Some((addr, keydata)) = &protect.autocrypt {
+        let addr = clean_header_text(addr.trim());
         let encoded = STANDARD.encode(keydata);
         let folded: Vec<&str> =
             encoded.as_bytes().chunks(72).map(|c| std::str::from_utf8(c).unwrap_or_default()).collect();
@@ -798,7 +840,11 @@ mod tests {
         assert_eq!(encode_text("Plain subject"), "Plain subject");
         let e = encode_text("Grüße aus Köln, ein langer Betreff mit vielen Wörtern");
         assert!(e.starts_with("=?UTF-8?B?"), "{e}");
-        assert!(e.lines().all(|l| l.len() <= 76), "{e}");
+        assert!(!e.contains(['\r', '\n']), "{e}");
+        assert!(e.split(' ').all(|w| w.len() <= 75), "{e}");
+        let line = header_line("Subject", &e);
+        assert!(!line.contains("\r\n\r\n"), "{line:?}");
+        assert!(line.strip_suffix("\r\n").unwrap().split("\r\n").all(|l| l.len() <= 78), "{line:?}");
         assert_eq!(
             address_text(&Addr { name: "Doe, Jane".into(), email: "j@x.org".into() }),
             "\"Doe, Jane\" <j@x.org>"
