@@ -41,7 +41,7 @@ use crate::{
     jmap,
     model::{
         Address, AiActionMode, AiBatchApplied, AiBatchFailure, AiBatchItem, AiBatchUndone, AiChange, AiFinding,
-        AiFound, AiProposal, AiSparkle, AiSparklePreview, AiSparkleResult, AiTask, AiToolKind, AiUsage, Occurrence,
+        AiFound, AiProposal, AiSparkle, AiSparklePreview, AiSparkleResult, AiTask, AiToolKind, Occurrence,
     },
     Error, Result,
 };
@@ -89,7 +89,6 @@ struct SparkleModel<'a> {
     core: &'a Core,
     endpoint: &'a Endpoint,
     running: &'a Running<'a>,
-    instructions: &'a str,
     usage: Usage,
 }
 
@@ -104,7 +103,6 @@ impl Model for SparkleModel<'_> {
         if self.running.is_cancelled() {
             return Err(cancelled());
         }
-        let system = &prompts::with_instructions(system, self.instructions);
         let (reply, refused, usage) = self.core.rt.block_on(async {
             tokio::select! {
                 biased;
@@ -115,6 +113,7 @@ impl Model for SparkleModel<'_> {
             }
         })?;
         self.usage = self.usage.plus(usage);
+        self.running.note_usage(usage);
         Ok((reply, refused))
     }
 
@@ -134,12 +133,6 @@ fn parse_day(text: &str) -> Result<NaiveDate> {
         .ok_or_else(|| Error::invalid("the day must be written like 2026-11-15"))
 }
 
-/// The `AiUsage` of a run; `None` when the service reported nothing.
-fn usage_of(usage: Usage) -> Option<AiUsage> {
-    (usage.input.is_some() || usage.output.is_some())
-        .then_some(AiUsage { input_tokens: usage.input, output_tokens: usage.output })
-}
-
 #[uniffi::export]
 impl Core {
     /// What `task` would send, without sending anything: the host, the model, how many mails,
@@ -156,7 +149,7 @@ impl Core {
             return Err(Error::invalid("no service is set up for the assistant yet"));
         }
         let host = assistant::settings::host_label(&assistant::settings::check_base_url(&settings.base_url)?);
-        let prep = self.sparkle_prepare(&account_id, &task)?;
+        let prep = self.sparkle_prepare(&account_id, &task, &settings)?;
         Ok(AiSparklePreview {
             host,
             model: settings.model,
@@ -194,7 +187,7 @@ impl Core {
         let account_id = self.account_id()?;
         let settings = assistant::load(&self.store, &*self.secrets, &account_id)?;
         logic::check_sparkle(&settings, &task)?;
-        let prep = self.sparkle_prepare(&account_id, &task)?;
+        let prep = self.sparkle_prepare(&account_id, &task, &settings)?;
         let endpoint = self.ai_endpoint(&settings)?;
         let host = assistant::settings::host_label(&assistant::settings::check_base_url(&settings.base_url)?);
         let reader = CoreReader { core: self, account_id: account_id.clone(), about: None, added: Vec::new() };
@@ -207,13 +200,8 @@ impl Core {
                     actions: AiActionMode::Off,
                     limits: request::Limits::SMALL,
                 };
-                let mut model = SparkleModel {
-                    core: self,
-                    endpoint: &endpoint,
-                    running: &running,
-                    instructions: &settings.instructions,
-                    usage: Usage::default(),
-                };
+                let mut model =
+                    SparkleModel { core: self, endpoint: &endpoint, running: &running, usage: Usage::default() };
                 // What the run reads never comes from Spam or Trash.
                 let reading = NoJunk::new(&reader)?;
                 let looked =
@@ -221,7 +209,6 @@ impl Core {
                 (looked.answer, model.usage, looked.steps)
             }
             _ => {
-                let system = prompts::with_instructions(&prep.prepared.system, &settings.instructions);
                 let mut quiet = |_: &str| {};
                 let (answer, usage) = self.rt.block_on(async {
                     tokio::select! {
@@ -229,7 +216,7 @@ impl Core {
                         () = running.cancel.notified() => Err(cancelled()),
                         done = provider::complete_with_usage(
                             &endpoint,
-                            &system,
+                            &prep.prepared.system,
                             &prep.prepared.user,
                             provider::TIMEOUTS,
                             &mut quiet,
@@ -237,6 +224,7 @@ impl Core {
                         ) => done,
                     }
                 })?;
+                running.note_usage(usage);
                 (answer, usage, 0)
             }
         };
@@ -248,7 +236,7 @@ impl Core {
             found: None,
             verdict: None,
             changes_allowed: settings.actions == AiActionMode::AskFirst,
-            usage: usage_of(usage),
+            usage: usage.reported(),
             host,
             model: settings.model.clone(),
             messages: prep.prepared.messages,
@@ -469,7 +457,8 @@ impl Core {
     /// Makes the request of `task` from the account's own cache (and server), and what the answer is
     /// checked against. Every id is looked up in the signed-in account's cache: an id of a shared
     /// account is not there (ids repeat between accounts, so this account's lookup is the only one).
-    fn sparkle_prepare(&self, account_id: &str, task: &AiSparkle) -> Result<Prep> {
+    fn sparkle_prepare(&self, account_id: &str, task: &AiSparkle, settings: &crate::model::AiSettings) -> Result<Prep> {
+        let prefix = prompts::instruction_prefix(&settings.instructions);
         let time_zone = match task {
             AiSparkle::AddDates { time_zone, .. }
             | AiSparkle::PlanMyDay { time_zone, .. }
@@ -517,7 +506,8 @@ impl Core {
                 order.sort_by_key(|&i| mails[i].date);
                 prep.senders = order.iter().map(|&i| prep.senders[i].clone()).collect();
                 let mails = order.iter().map(|&i| mails[i].clone()).collect();
-                prep.prepared = request::build_extract_mails(mails, today, time_zone)?;
+                let budget = request::REQUEST_CHARS.saturating_sub(prefix.chars().count());
+                prep.prepared = request::extract_with_budget(mails, today, time_zone, budget)?;
                 prep.kind = Kind::Dates;
             }
             AiSparkle::PlanMyDay { day, today, time_zone } => {
@@ -555,13 +545,14 @@ impl Core {
                 };
                 let (title, title_cut) = prompts::escape_cut(prompts::flatten(&found.title).trim(), 300);
                 let user = format!(
-                    "{}\n\n<event>\ntitle: {title}\ntime: {when}\ntime zone: {}\n</event>",
+                    "{} {}\n\n<event>\ntitle: {title}\ntime: {when}\ntime zone: {}\n</event>",
                     prompts::look_line(),
+                    prompts::day_line(today, time_zone),
                     prompts::escape_head(&prompts::flatten(time_zone), 64).0
                 );
                 prep.events = 1;
                 prep.reads_mail = true;
-                prep.prepared = request::done(prompts::look_system(today, time_zone), user, 0, title_cut);
+                prep.prepared = request::done(prompts::look_system(), user, 0, title_cut);
                 prep.kind = Kind::Look;
             }
             AiSparkle::CheckTheMail { task_id, message_id, today, time_zone } => {
@@ -570,17 +561,20 @@ impl Core {
                 let (header, body) = self.run_source(account_id, message_id)?;
                 prep.senders.push(sender(&header));
                 prep.tasks = 1;
-                prep.prepared = request::build_check(&found.title, &request::mail_input(&header, &body))?;
+                let budget = request::REQUEST_CHARS.saturating_sub(prefix.chars().count());
+                prep.prepared = request::check_with_budget(&found.title, &request::mail_input(&header, &body), budget)?;
                 prep.kind = Kind::Check;
             }
             AiSparkle::ReplyIdeas { message_id } => {
                 let task = AiTask::ReplyIdeas { message_id: message_id.clone() };
                 let (header, _) = self.run_source(account_id, message_id)?;
                 prep.senders.push(sender(&header));
-                prep.prepared = self.ai_prepare(account_id, &task)?;
+                prep.prepared = self.ai_prepare(account_id, &task, settings)?;
                 prep.kind = Kind::Ideas;
+                return Ok(prep);
             }
         }
+        prep.prepared.prepend(&prefix);
         Ok(prep)
     }
 

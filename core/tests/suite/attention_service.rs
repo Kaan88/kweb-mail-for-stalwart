@@ -670,3 +670,54 @@ fn a_run_can_be_stopped() {
     assert_eq!(refused(rig.core.ai_sparkle_run(dates(&[&mail]), "run-stopped".into())), "cancelled");
     assert_eq!(rig.ai.requests(), 0);
 }
+
+#[test]
+fn sparkle_counts_preferences_and_date_in_preview_and_budget_and_keeps_system_stable() {
+    let rig = ready();
+    let mail = rig.mail("Dinner", &"word ".repeat(14_000));
+    let task_id = rig.server.add_event(task("Pay invoice", "2026-11-18T10:00:00"));
+    let event_id = rig.server.add_event(event("Release review", "2026-11-18T11:00:00", 60, ""));
+
+    // Baseline without instructions.
+    let plain_dates = rig.core.ai_sparkle_preview(dates(&[&mail])).unwrap();
+    let plain_look = rig.core.ai_sparkle_preview(look(&event_id)).unwrap();
+    rig.ai.answer(&["NONE"]);
+    go(&rig, dates(&[&mail])).unwrap();
+    let plain_dates_system = rig.ai.last().system();
+    rig.ai.answer(&["NONE"]);
+    go(&rig, look(&event_id)).unwrap();
+    let plain_look_system = rig.ai.last().system();
+    assert!(!plain_look_system.contains("Today is "));
+
+    // With saved instructions: system stays identical, preview & result characters include prefix, budget respected.
+    let mut s = rig.core.ai_settings().unwrap();
+    s.instructions = "Keep titles short.".into();
+    rig.core.set_ai_settings(s, None).unwrap();
+
+    for (task_req, expected_ans, plain_sys) in
+        [(dates(&[&mail]), "NONE", &plain_dates_system), (look(&event_id), "NONE", &plain_look_system)]
+    {
+        let preview = rig.core.ai_sparkle_preview(task_req.clone()).unwrap();
+        assert!(preview.text.starts_with("<user_instructions>\nKeep titles short.\n</user_instructions>\n\n"));
+        assert_eq!(preview.characters as usize, preview.text.chars().count());
+        assert!(preview.characters <= 60_000);
+        rig.ai.answer(&[expected_ans]);
+        let res = go(&rig, task_req).unwrap();
+        let seen = rig.ai.last();
+        assert_eq!(seen.system(), *plain_sys);
+        assert_eq!(seen.user(), preview.text);
+        assert_eq!(res.characters, preview.characters);
+    }
+    assert!(plain_look.text.contains("Today is "));
+    assert!(plain_dates.characters <= 60_000);
+
+    // CheckTheMail also counts preferences in preview/result and keeps total within budget.
+    let preview = rig.core.ai_sparkle_preview(check(&task_id, &mail)).unwrap();
+    assert!(preview.text.starts_with("<user_instructions>\nKeep titles short.\n</user_instructions>\n\n"));
+    assert_eq!(preview.characters as usize, preview.text.chars().count());
+    assert!(preview.characters <= 60_000);
+    rig.ai.answer(&["VERDICT | UNRELATED | Different topic"]);
+    let res = go(&rig, check(&task_id, &mail)).unwrap();
+    assert_eq!(res.characters, preview.characters);
+    assert_eq!(rig.ai.last().user(), preview.text);
+}

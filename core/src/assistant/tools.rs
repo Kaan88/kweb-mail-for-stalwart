@@ -4198,4 +4198,50 @@ mod tests {
             run(&fake, &env(AiActionMode::AskFirst), &call("read_message", json!({ "message_id": "m1" }))).unwrap();
         assert_eq!((done.kind, done.detail.as_str()), (Some(AiToolKind::ReadMessage), ""));
     }
+
+    #[test]
+    fn tool_specs_have_fixed_order_and_deterministic_serialization() {
+        use crate::{
+            assistant::{provider, responses},
+            model::AiEffort,
+        };
+        let ep_chat = provider::Endpoint {
+            base_url: "https://api.example.com/v1".into(),
+            model: "m".into(),
+            effort: AiEffort::Default,
+            key: None,
+            responses: false,
+        };
+        let ep_gemini = provider::Endpoint {
+            base_url: "https://generativelanguage.googleapis.com/v1beta/openai".into(),
+            ..ep_chat.clone()
+        };
+        let ep_responses =
+            provider::Endpoint { base_url: "https://api.openai.com/v1".into(), responses: true, ..ep_chat.clone() };
+
+        for mode in [AiActionMode::AskFirst, AiActionMode::Off] {
+            let a = specs(mode);
+            let b = specs(mode);
+            let names_a: Vec<&str> = a.iter().map(|s| s.name).collect();
+            let names_b: Vec<&str> = b.iter().map(|s| s.name).collect();
+            assert_eq!(names_a, names_b);
+            let unique: std::collections::HashSet<&str> = names_a.iter().copied().collect();
+            assert_eq!(unique.len(), names_a.len(), "duplicate tool spec name");
+
+            assert_eq!(
+                provider::chat_parts(&ep_chat, "sys", &[], &a).body["tools"].to_string(),
+                provider::chat_parts(&ep_chat, "sys", &[], &b).body["tools"].to_string(),
+            );
+            assert_eq!(
+                provider::chat_parts(&ep_gemini, "sys", &[], &a).body["tools"].to_string(),
+                provider::chat_parts(&ep_gemini, "sys", &[], &b).body["tools"].to_string(),
+            );
+            for shape in [responses::Shape::Namespace, responses::Shape::Plain] {
+                assert_eq!(
+                    responses::parts(&ep_responses, "sys", &[], &a, shape).body["tools"].to_string(),
+                    responses::parts(&ep_responses, "sys", &[], &b, shape).body["tools"].to_string(),
+                );
+            }
+        }
+    }
 }

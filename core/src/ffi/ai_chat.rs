@@ -990,11 +990,15 @@ struct Live<'a> {
     core: &'a Core,
     endpoint: &'a Endpoint,
     running: &'a Running<'a>,
-    /// The user's own instructions, added after the app's system text of every turn.
+    /// Wire-only: prepended to the first user turn in each request, never kept in history.
     instructions: &'a str,
 }
 
 impl Model for Live<'_> {
+    fn preferences(&self) -> &str {
+        self.instructions
+    }
+
     fn turn(
         &mut self,
         system: &str,
@@ -1005,14 +1009,15 @@ impl Model for Live<'_> {
         if self.running.is_cancelled() {
             return Err(cancelled());
         }
-        let system = &prompts::with_instructions(system, self.instructions);
-        self.core.rt.block_on(async {
+        let (reply, refused, usage) = self.core.rt.block_on(async {
             tokio::select! {
                 biased;
                 () = self.running.cancel.notified() => Err(cancelled()),
-                reply = provider::converse(self.endpoint, system, turns, tools, provider::TIMEOUTS, on_text) => reply,
+                reply = provider::converse_with_usage(self.endpoint, system, turns, tools, provider::TIMEOUTS, on_text, true) => reply,
             }
-        })
+        })?;
+        self.running.note_usage(usage);
+        Ok((reply, refused))
     }
 
     fn cancelled(&self) -> bool {

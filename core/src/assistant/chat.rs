@@ -174,6 +174,10 @@ impl Chat {
 
 /// The model as the loop sees it.
 pub trait Model {
+    /// Wire-only context, included in the request budget but never in history.
+    fn preferences(&self) -> &str {
+        ""
+    }
     /// One model turn.
     fn turn(
         &mut self,
@@ -362,11 +366,13 @@ fn drive(
     let mut asked: HashMap<(String, String), usize> = HashMap::new();
     let mut sent = 0usize;
     let mut requests = 0u32;
+    let prefix =
+        format!("{}{}\n\n", prompts::instruction_prefix(model.preferences()), prompts::day_line(today, env.zone));
     out.end = loop {
         let specs = if chat.tools_off { Vec::new() } else { toolbox.specs() };
         let auto = chat.automatic() && env.actions == AiActionMode::AskFirst;
-        let system = prompts::chat_system(today, env.zone, env.actions, chat.tools_off, chat.about.is_some(), auto);
-        let fixed = chars(&system) + specs_chars(&specs);
+        let system = prompts::chat_system(env.actions, chat.tools_off, chat.about.is_some(), auto);
+        let fixed = chars(&system) + chars(&prefix) + specs_chars(&specs);
         if !fit(&mut chat.turns, fixed, env.limits.request) {
             break AiChatEnd::SizeLimit;
         }
@@ -379,7 +385,20 @@ fn drive(
         }
         sent += size;
         requests += 1;
-        let (reply, refused) = model.turn(&system, &chat.turns, &specs, on_text)?;
+        // fit keeps at least one user turn. Put the wire-only context on the first user turn
+        // so earlier turns stay byte-identical across tool rounds and follow-up turns (while
+        // never storing it in history or kept chats). Restore it even when the provider fails.
+        let Some(index) = chat.turns.iter().position(|t| matches!(t, Turn::User(_))) else {
+            break AiChatEnd::SizeLimit;
+        };
+        if let Turn::User(text) = &mut chat.turns[index] {
+            text.insert_str(0, &prefix);
+        }
+        let response = model.turn(&system, &chat.turns, &specs, on_text);
+        if let Turn::User(text) = &mut chat.turns[index] {
+            text.drain(..prefix.len());
+        }
+        let (reply, refused) = response?;
         if refused == ToolsRefused::Yes {
             chat.tools_off = true;
         }
@@ -740,9 +759,9 @@ mod tests {
         assert_eq!(chat.turns[0], Turn::User("<text>\nhi &lt;b&gt;\n</text>".into()));
         assert_eq!(chat.turns[1], Turn::Assistant { text: "Hello.".into(), calls: Vec::new(), raw: None });
         assert_eq!(model.sent[0].tools, ["look"]);
-        assert_eq!(
-            model.sent[0].system,
-            prompts::chat_system("2026-11-15, Sunday", "UTC", AiActionMode::AskFirst, false, false, false)
+        assert_eq!(model.sent[0].system, prompts::chat_system(AiActionMode::AskFirst, false, false, false));
+        assert!(
+            matches!(&model.sent[0].turns[0], Turn::User(s) if s.starts_with("Today is 2026-11-15, Sunday. The user's time zone is UTC."))
         );
     }
 
@@ -1127,10 +1146,7 @@ mod tests {
         let turn = go(&mut chat, "again", &mut model, &tools).0.unwrap();
         assert!(turn.tools_off);
         assert!(model.sent[0].tools.is_empty());
-        assert_eq!(
-            model.sent[0].system,
-            prompts::chat_system("2026-11-15, Sunday", "UTC", AiActionMode::AskFirst, true, false, false)
-        );
+        assert_eq!(model.sent[0].system, prompts::chat_system(AiActionMode::AskFirst, true, false, false));
     }
 
     #[test]
@@ -1231,5 +1247,104 @@ mod tests {
         assert_eq!(model.sent[0].tools, offered);
         assert_eq!(number_of("c1:7"), "7");
         assert_eq!(number_of("a:b:12"), "12");
+    }
+
+    #[test]
+    fn preferences_and_date_count_in_budget_stay_stable_across_rounds_and_vanish_on_error() {
+        struct PrefModel {
+            prefs: String,
+            replies: VecDeque<Result<(Reply, ToolsRefused)>>,
+            sent: Vec<Vec<Turn>>,
+        }
+        impl Model for PrefModel {
+            fn preferences(&self) -> &str {
+                &self.prefs
+            }
+            fn turn(
+                &mut self,
+                _: &str,
+                turns: &[Turn],
+                _: &[ToolSpec],
+                _: &mut (dyn FnMut(&str) + Send),
+            ) -> Result<(Reply, ToolsRefused)> {
+                self.sent.push(turns.to_vec());
+                self.replies.pop_front().unwrap()
+            }
+            fn cancelled(&self) -> bool {
+                false
+            }
+        }
+
+        let prefs = "Always answer concisely.";
+        let tools = Fake::default();
+        let mut chat = Chat::new("c1", "a");
+        let mut model = PrefModel {
+            prefs: prefs.into(),
+            replies: VecDeque::from([
+                Ok((asks(vec![call("1", "look", json!({}))]), ToolsRefused::No)),
+                Ok((says("Done 1."), ToolsRefused::No)),
+                Ok((says("Done 2."), ToolsRefused::No)),
+                Err(Error::temporary("boom")),
+            ]),
+            sent: Vec::new(),
+        };
+        let e = env(AiActionMode::AskFirst);
+        drive(&mut chat, "First", &e, "2026-11-15, Sunday", &mut model, &tools, &mut |_| {}, &mut |_| {}).unwrap();
+        drive(&mut chat, "Second", &e, "2026-11-15, Sunday", &mut model, &tools, &mut |_| {}, &mut |_| {}).unwrap();
+        // Round 1, Round 2, and Turn 2 all share the exact same first user turn with prefix.
+        assert_eq!(model.sent.len(), 3);
+        assert_eq!(model.sent[0][0], model.sent[1][0]);
+        assert_eq!(model.sent[1][..3], model.sent[2][..3]);
+        assert_eq!(model.sent[2].last().unwrap(), &user("<text>\nSecond\n</text>"));
+        // The stored in-memory history never retains the wire-only prefix.
+        assert_eq!(chat.turns[0], user("<text>\nFirst\n</text>"));
+
+        // On provider error, the prefix is still drained from chat.turns.
+        let err = drive(&mut chat, "Third", &e, "2026-11-15, Sunday", &mut model, &tools, &mut |_| {}, &mut |_| {});
+        assert!(err.is_err());
+        assert_eq!(chat.turns[0], user("<text>\nFirst\n</text>"));
+
+        // Preferences and date count toward both request and run limits.
+        let system = prompts::chat_system(AiActionMode::AskFirst, false, false, false);
+        let prefix =
+            format!("{}{}\n\n", prompts::instruction_prefix(prefs), prompts::day_line("2026-11-15, Sunday", "UTC"));
+        let base_fixed = chars(&system) + specs_chars(&tools.specs());
+        let user_turn = chars("<text>\nhi\n</text>");
+        let mut tight_env = env(AiActionMode::AskFirst);
+        // Fits without prefix, does not fit with prefix.
+        tight_env.limits.request = base_fixed + user_turn + chars(&prefix) - 1;
+        let mut tiny_chat = Chat::new("c2", "a");
+        let mut never_called = PrefModel { prefs: prefs.into(), replies: VecDeque::new(), sent: Vec::new() };
+        let turn = drive(
+            &mut tiny_chat,
+            "hi",
+            &tight_env,
+            "2026-11-15, Sunday",
+            &mut never_called,
+            &tools,
+            &mut |_| {},
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(turn.end, AiChatEnd::SizeLimit);
+        assert!(never_called.sent.is_empty());
+        assert!(tiny_chat.turns.is_empty());
+
+        // Fits request limit, exceeds run limit only because of prefix.
+        tight_env.limits.request = base_fixed + user_turn + chars(&prefix);
+        tight_env.limits.run = base_fixed + user_turn + chars(&prefix) - 1;
+        let turn = drive(
+            &mut tiny_chat,
+            "hi",
+            &tight_env,
+            "2026-11-15, Sunday",
+            &mut never_called,
+            &tools,
+            &mut |_| {},
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(turn.end, AiChatEnd::SizeLimit);
+        assert!(never_called.sent.is_empty());
     }
 }

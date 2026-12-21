@@ -40,6 +40,8 @@ pub struct MockCall {
 pub enum Script {
     /// A normal answer, one event per piece, ended properly.
     Answer(Vec<String>),
+    /// An error status with an empty body (no error text).
+    BareStatus(u16),
     /// An error status; the body echoes the credentials it was sent.
     Status(u16),
     /// An error status with this body, followed by the credentials it was sent.
@@ -409,6 +411,9 @@ fn respond(s: &Shared, headers: &HeaderMap, vendor: Vendor, tools: bool, usage: 
     let script = queued.unwrap_or_else(|| s.script.lock().unwrap().clone());
     let echoed = credentials(headers);
     let (pieces, tail) = match script {
+        Script::BareStatus(code) => {
+            return (StatusCode::from_u16(code).unwrap(), String::new()).into_response();
+        }
         Script::Status(code) => {
             let body = json!({"error": {"message": format!("Incorrect API key provided: {echoed}")}});
             return (StatusCode::from_u16(code).unwrap(), body.to_string()).into_response();
@@ -518,7 +523,7 @@ fn events(pieces: &[String], tail: &Tail, usage: bool, vendor: Vendor) -> Vec<St
         Tail::Done => {
             out.push(data(json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]})));
             if usage {
-                out.push(data(json!({"choices": [], "usage": {"prompt_tokens": USAGE_IN, "completion_tokens": USAGE_OUT, "total_tokens": USAGE_IN + USAGE_OUT}})));
+                out.push(data(json!({"choices": [], "usage": {"prompt_tokens": USAGE_IN, "prompt_tokens_details":{"cached_tokens":3}, "completion_tokens": USAGE_OUT, "total_tokens": USAGE_IN + USAGE_OUT}})));
             }
             out.push("data: [DONE]\n\n".into());
         }
@@ -542,7 +547,7 @@ fn events(pieces: &[String], tail: &Tail, usage: bool, vendor: Vendor) -> Vec<St
             out.push(data(json!({"choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]})));
             if usage {
                 out.push(data(
-                    json!({"choices": [], "usage": {"prompt_tokens": USAGE_IN, "completion_tokens": USAGE_OUT}}),
+                    json!({"choices": [], "usage": {"prompt_tokens": USAGE_IN, "prompt_tokens_details":{"cached_tokens":3}, "completion_tokens": USAGE_OUT}}),
                 ));
             }
             out.push("data: [DONE]\n\n".into());
