@@ -9,7 +9,9 @@ use std::collections::HashSet;
 /// Column list shared by every query that returns headers; `mailbox_ids` is filled separately.
 /// Callers that join must qualify the table as `m`.
 pub(super) const COLUMNS: &str = "m.id, m.thread_id, m.from_name, m.from_email, m.subject, m.preview, \
-     m.received_at, m.is_unread, m.is_flagged, m.has_attachment, m.size, m.to_json";
+     m.received_at, m.is_unread, m.is_flagged, m.has_attachment, m.size, m.to_json, \
+     EXISTS (SELECT 1 FROM message_keywords k WHERE k.account_id = m.account_id AND k.message_id = m.id AND k.keyword = '$answered'), \
+     EXISTS (SELECT 1 FROM message_keywords k WHERE k.account_id = m.account_id AND k.message_id = m.id AND k.keyword = '$forwarded')";
 
 pub(super) fn from_row(r: &Row) -> rusqlite::Result<MessageHeader> {
     Ok(MessageHeader {
@@ -27,6 +29,8 @@ pub(super) fn from_row(r: &Row) -> rusqlite::Result<MessageHeader> {
         is_flagged: r.get(8)?,
         has_attachment: r.get(9)?,
         size: r.get::<_, i64>(10)? as u64,
+        is_answered: r.get(12)?,
+        is_forwarded: r.get(13)?,
     })
 }
 
@@ -58,6 +62,28 @@ fn set_mailboxes(c: &Connection, account_id: &str, message_id: &str, mailbox_ids
     Ok(())
 }
 
+fn set_reply_keywords(
+    c: &Connection,
+    account_id: &str,
+    message_id: &str,
+    answered: bool,
+    forwarded: bool,
+) -> Result<()> {
+    let mut put = c.prepare_cached(
+        "INSERT OR IGNORE INTO message_keywords (account_id, message_id, keyword) VALUES (?1, ?2, ?3)",
+    )?;
+    let mut del =
+        c.prepare_cached("DELETE FROM message_keywords WHERE account_id = ?1 AND message_id = ?2 AND keyword = ?3")?;
+    for (kw, on) in [("$answered", answered), ("$forwarded", forwarded)] {
+        if on {
+            put.execute([account_id, message_id, kw])?;
+        } else {
+            del.execute([account_id, message_id, kw])?;
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn upsert(c: &Connection, account_id: &str, msgs: &[MessageHeader]) -> Result<()> {
     let mut stmt = c.prepare_cached(
         "INSERT INTO messages (account_id, id, thread_id, from_name, from_email, subject, preview,
@@ -85,6 +111,7 @@ pub(super) fn upsert(c: &Connection, account_id: &str, msgs: &[MessageHeader]) -
             to_json
         ])?;
         set_mailboxes(c, account_id, &m.id, &m.mailbox_ids)?;
+        set_reply_keywords(c, account_id, &m.id, m.is_answered, m.is_forwarded)?;
     }
     Ok(())
 }

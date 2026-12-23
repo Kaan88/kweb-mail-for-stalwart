@@ -8,6 +8,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.kweb_core.Address
+import uniffi.kweb_core.MessageHeader
+import uniffi.kweb_core.ThreadRow
 
 class RowFormatTest {
     private val zone = ZoneId.of("UTC")
@@ -99,5 +101,38 @@ class RowFormatTest {
         assertEquals("Monday is fine.", Preview.snippet("Monday is fine. On Mon, 3 Nov 2026, Ann wrote: > Shall we ship?"))
         assertEquals("Thanks", Preview.snippet("> old\nThanks"))
         assertEquals("It went on and on", Preview.snippet("It went on and on"))
+    }
+
+    @Test
+    fun replyMarkPicksAnsweredForwardedBothOrNone() {
+        assertNull(ReplyMarkRules.pick(answered = false, forwarded = false))
+        assertEquals(ReplyMark.ANSWERED, ReplyMarkRules.pick(answered = true, forwarded = false))
+        assertEquals(ReplyMark.FORWARDED, ReplyMarkRules.pick(answered = false, forwarded = true))
+        assertEquals(ReplyMark.BOTH, ReplyMarkRules.pick(answered = true, forwarded = true))
+    }
+
+    @Test
+    fun replyMarkReadsMessageHeaderAndThreadRow() {
+        val plain = MessageHeader("m1", "t1", listOf("in"), "Ann", "ann@x.org", emptyList(), "Hi", "", 0, false, false, false, 1u)
+        val answered = plain.copy(isAnswered = true)
+        val forwarded = plain.copy(isForwarded = true)
+        val both = plain.copy(isAnswered = true, isForwarded = true)
+        assertNull(ReplyMarkRules.forMessage(plain))
+        assertEquals(ReplyMark.ANSWERED, ReplyMarkRules.forMessage(answered))
+        assertEquals(ReplyMark.FORWARDED, ReplyMarkRules.forMessage(forwarded))
+        assertEquals(ReplyMark.BOTH, ReplyMarkRules.forMessage(both))
+
+        // Conversation row uses thread-level flags (like star and unread), even when the newest message itself has neither.
+        val thread = ThreadRow(
+            newest = plain,
+            messageIds = listOf("m0", "m1"),
+            unreadCount = 0u,
+            isFlagged = false,
+            hasAttachment = false,
+            senders = listOf("Ann"),
+            isAnswered = true,
+            isForwarded = true,
+        )
+        assertEquals(ReplyMark.BOTH, ReplyMarkRules.forThread(thread))
     }
 }

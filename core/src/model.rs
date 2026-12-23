@@ -56,6 +56,12 @@ pub struct MessageHeader {
     pub is_flagged: bool,
     pub has_attachment: bool,
     pub size: u64,
+    /// `$answered` keyword.
+    #[uniffi(default = false)]
+    pub is_answered: bool,
+    /// `$forwarded` keyword.
+    #[uniffi(default = false)]
+    pub is_forwarded: bool,
 }
 
 /// Something the user did that the server has to hear about. Queued when offline.
@@ -120,6 +126,12 @@ pub struct ThreadRow {
     pub has_attachment: bool,
     /// The distinct senders, oldest first: display name, or the address when there is none.
     pub senders: Vec<String>,
+    /// Any of them has `$answered`.
+    #[uniffi(default = false)]
+    pub is_answered: bool,
+    /// Any of them has `$forwarded`.
+    #[uniffi(default = false)]
+    pub is_forwarded: bool,
 }
 
 /// A file carried by a message.

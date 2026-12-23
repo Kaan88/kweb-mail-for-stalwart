@@ -463,6 +463,8 @@ mod tests {
             is_flagged: false,
             has_attachment: false,
             size: 0,
+            is_answered: false,
+            is_forwarded: false,
         };
         let rule = block_rule(&message).unwrap();
         assert_eq!(rule.name, "Blocked: Ann@Example.org");
@@ -505,6 +507,8 @@ mod tests {
             is_flagged: false,
             has_attachment: false,
             size: 0,
+            is_answered: false,
+            is_forwarded: false,
         };
         let rule = rule_from(&message, None).unwrap();
         assert_eq!(rule.name, "Ann Example");

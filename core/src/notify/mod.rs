@@ -264,6 +264,8 @@ mod store_tests {
             is_flagged: false,
             has_attachment: false,
             size: 1,
+            is_answered: false,
+            is_forwarded: false,
         }
     }
 
@@ -760,6 +762,8 @@ mod tests {
             is_flagged: false,
             has_attachment: false,
             size: 1024,
+            is_answered: false,
+            is_forwarded: false,
         }
     }
 

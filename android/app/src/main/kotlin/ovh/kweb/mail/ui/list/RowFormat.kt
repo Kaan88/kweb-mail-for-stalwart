@@ -7,6 +7,8 @@ import java.time.format.FormatStyle
 import java.time.temporal.ChronoUnit
 import java.util.Locale
 import uniffi.kweb_core.Address
+import uniffi.kweb_core.MessageHeader
+import uniffi.kweb_core.ThreadRow
 
 /** The time at the right of a message row. */
 object RowTime {
@@ -85,4 +87,23 @@ object SenderLine {
 
     /** " · n" after the names when the conversation has more than one message. */
     fun withCount(text: String, messageCount: Int): String = if (messageCount > 1) "$text · $messageCount" else text
+}
+
+/** What a mail list row shows when the user answered, forwarded, or did both. */
+enum class ReplyMark { ANSWERED, FORWARDED, BOTH }
+
+/** Picks the answered/forwarded mark for a row. */
+object ReplyMarkRules {
+    fun pick(answered: Boolean, forwarded: Boolean): ReplyMark? = when {
+        answered && forwarded -> ReplyMark.BOTH
+        answered -> ReplyMark.ANSWERED
+        forwarded -> ReplyMark.FORWARDED
+        else -> null
+    }
+
+    /** For a conversation row: computed across the conversation's messages in this folder, like star and unread. */
+    fun forThread(row: ThreadRow): ReplyMark? = pick(row.isAnswered, row.isForwarded)
+
+    /** For a single-message row (search, labels, shared folder, contact mail). */
+    fun forMessage(header: MessageHeader): ReplyMark? = pick(header.isAnswered, header.isForwarded)
 }

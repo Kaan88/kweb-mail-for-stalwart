@@ -803,6 +803,8 @@ class MailListViewModel(app: Application, private val session: AccountSession) :
         isFlagged = m.isFlagged,
         hasAttachment = m.hasAttachment,
         senders = listOf(m.fromName.ifBlank { m.fromEmail }),
+        isAnswered = m.isAnswered,
+        isForwarded = m.isForwarded,
     )
 
     /** The next read of a label asks the server (a pull to refresh, or the label was just chosen); the others read the cache. */

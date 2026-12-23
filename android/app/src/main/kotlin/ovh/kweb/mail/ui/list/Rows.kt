@@ -46,7 +46,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.platform.LocalContext
@@ -84,6 +86,8 @@ data class RowContent(
     val previewHighlight: Highlight? = null,
     /** A mail finding is about this conversation (Home is off): the small mark beside the time. */
     val attention: Boolean = false,
+    /** Whether the user answered, forwarded, or did both to this mail (or any message in the conversation). */
+    val replyMark: ReplyMark? = null,
 )
 
 /**
@@ -216,6 +220,10 @@ private fun RowText(row: RowContent, modifier: Modifier) {
     val previewLines = ovh.kweb.mail.ui.UiPrefs(LocalContext.current).previewLines
     Column(modifier) {
         Row(verticalAlignment = Alignment.CenterVertically) {
+            row.replyMark?.let { mark ->
+                ReplyMarkIcon(mark, muted)
+                Spacer(Modifier.width(4.dp))
+            }
             Text(
                 row.sender,
                 modifier = Modifier.weight(1f),
@@ -306,6 +314,35 @@ private fun RowText(row: RowContent, modifier: Modifier) {
             }
         }
         RowLabelChips(row.labels)
+    }
+}
+
+@Composable
+private fun ReplyMarkIcon(mark: ReplyMark, tint: Color) {
+    when (mark) {
+        ReplyMark.ANSWERED -> Icon(
+            painterResource(R.drawable.ic_reply),
+            contentDescription = stringResource(R.string.list_answered),
+            modifier = Modifier.size(14.dp),
+            tint = tint,
+        )
+        ReplyMark.FORWARDED -> Icon(
+            painterResource(R.drawable.ic_forward),
+            contentDescription = stringResource(R.string.list_forwarded),
+            modifier = Modifier.size(14.dp),
+            tint = tint,
+        )
+        ReplyMark.BOTH -> {
+            val label = stringResource(R.string.list_answered_and_forwarded)
+            Row(
+                Modifier.semantics(mergeDescendants = true) { contentDescription = label },
+                horizontalArrangement = Arrangement.spacedBy(1.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(painterResource(R.drawable.ic_reply), contentDescription = null, modifier = Modifier.size(13.dp), tint = tint)
+                Icon(painterResource(R.drawable.ic_forward), contentDescription = null, modifier = Modifier.size(13.dp), tint = tint)
+            }
+        }
     }
 }
 

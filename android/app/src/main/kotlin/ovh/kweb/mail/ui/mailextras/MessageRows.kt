@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
 import ovh.kweb.mail.R
 import ovh.kweb.mail.ui.list.Preview
+import ovh.kweb.mail.ui.list.ReplyMarkRules
 import ovh.kweb.mail.ui.list.RowContent
 import ovh.kweb.mail.ui.list.Sender
 import uniffi.kweb_core.MessageHeader
@@ -22,4 +23,5 @@ fun messageRowContent(m: MessageHeader, labelNames: List<String> = emptyList(), 
     labels = labelNames,
     subjectHighlight = highlighted?.subject,
     previewHighlight = highlighted?.preview,
+    replyMark = ReplyMarkRules.forMessage(m),
 )

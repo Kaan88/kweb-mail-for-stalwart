@@ -50,6 +50,8 @@ fn msg(id: &str, boxes: &[&str], at: i64, unread: bool) -> MessageHeader {
         is_flagged: false,
         has_attachment: true,
         size: 5_000_000_000,
+        is_answered: false,
+        is_forwarded: false,
     }
 }
 

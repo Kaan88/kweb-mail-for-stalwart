@@ -1421,6 +1421,8 @@ mod tests {
             is_flagged: false,
             has_attachment: false,
             size: 1,
+            is_answered: false,
+            is_forwarded: false,
         }
     }
 

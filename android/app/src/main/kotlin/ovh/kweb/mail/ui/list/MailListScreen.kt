@@ -1473,6 +1473,7 @@ private fun rowContent(row: ThreadRow, role: String?, labelNames: List<String>, 
         hasAttachment = row.hasAttachment,
         labels = labelNames,
         folder = folder,
+        replyMark = ReplyMarkRules.forThread(row),
     )
 }
 

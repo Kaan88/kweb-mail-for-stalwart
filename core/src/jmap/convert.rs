@@ -72,6 +72,8 @@ pub(super) fn to_header(e: &Email<Get>) -> Option<MessageHeader> {
         is_flagged: keywords.contains(&"$flagged"),
         has_attachment: e.has_attachment(),
         size: e.size() as u64,
+        is_answered: keywords.contains(&"$answered"),
+        is_forwarded: keywords.contains(&"$forwarded"),
     })
 }
 
@@ -325,9 +327,21 @@ mod tests {
     fn seen_keyword_means_read_and_missing_name_is_empty() {
         let e = email(r#"{"id":"e1","keywords":{"$seen":true},"from":[{"email":"a@b.c"}]}"#);
         let h = to_header(&e).unwrap();
-        assert!(!h.is_unread && !h.is_flagged);
+        assert!(!h.is_unread && !h.is_flagged && !h.is_answered && !h.is_forwarded);
         assert_eq!(h.from_name, "");
         assert_eq!(h.from_email, "a@b.c");
+    }
+
+    #[test]
+    fn answered_and_forwarded_keywords_are_converted() {
+        let ans = to_header(&email(r#"{"id":"e1","keywords":{"$seen":true,"$answered":true}}"#)).unwrap();
+        assert!(ans.is_answered && !ans.is_forwarded);
+        let fwd = to_header(&email(r#"{"id":"e2","keywords":{"$forwarded":true}}"#)).unwrap();
+        assert!(!fwd.is_answered && fwd.is_forwarded);
+        let both = to_header(&email(r#"{"id":"e3","keywords":{"$answered":true,"$forwarded":true}}"#)).unwrap();
+        assert!(both.is_answered && both.is_forwarded);
+        let off = to_header(&email(r#"{"id":"e4","keywords":{"$answered":false,"$forwarded":false}}"#)).unwrap();
+        assert!(!off.is_answered && !off.is_forwarded);
     }
 
     #[test]

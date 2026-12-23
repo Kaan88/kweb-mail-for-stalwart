@@ -923,6 +923,8 @@ mod tests {
             is_flagged: false,
             has_attachment: false,
             size: 0,
+            is_answered: false,
+            is_forwarded: false,
         };
         let body = MessageBody {
             message_id: "m".into(),

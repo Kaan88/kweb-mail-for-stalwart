@@ -13,6 +13,8 @@ use std::collections::HashMap;
 const CANDIDATES: &str = "
     candidates AS (
         SELECT m.id, m.from_name, m.from_email, m.received_at, m.is_unread, m.is_flagged, m.has_attachment,
+               EXISTS (SELECT 1 FROM message_keywords k WHERE k.account_id = m.account_id AND k.message_id = m.id AND k.keyword = '$answered') AS is_answered,
+               EXISTS (SELECT 1 FROM message_keywords k WHERE k.account_id = m.account_id AND k.message_id = m.id AND k.keyword = '$forwarded') AS is_forwarded,
                CASE WHEN m.thread_id = '' THEN 'm:' || m.id ELSE 't:' || m.thread_id END AS k
         FROM messages m
         WHERE m.account_id = ?1 AND EXISTS (
@@ -100,18 +102,21 @@ impl Store {
                            ROW_NUMBER() OVER (PARTITION BY k ORDER BY received_at DESC, id DESC) AS rn,
                            SUM(is_unread) OVER (PARTITION BY k) AS unread,
                            MAX(is_flagged) OVER (PARTITION BY k) AS flagged,
-                           MAX(has_attachment) OVER (PARTITION BY k) AS attached
+                           MAX(has_attachment) OVER (PARTITION BY k) AS attached,
+                           MAX(is_answered) OVER (PARTITION BY k) AS answered,
+                           MAX(is_forwarded) OVER (PARTITION BY k) AS forwarded
                     FROM candidates
                  )
-                 SELECT k, id, unread, flagged, attached FROM ranked
+                 SELECT k, id, unread, flagged, attached, answered, forwarded FROM ranked
                  WHERE rn = 1 AND received_at >= {WINDOW} AND CASE ?3 WHEN 1 THEN unread > 0 WHEN 2 THEN flagged = 1
                                           WHEN 3 THEN attached = 1 ELSE 1 END
                  ORDER BY received_at DESC, id DESC LIMIT ?4 OFFSET ?5"
             );
-            let page: Vec<(String, String, u32, bool, bool)> = c
+            type PageRow = (String, String, u32, bool, bool, bool, bool);
+            let page: Vec<PageRow> = c
                 .prepare(&page_sql)?
                 .query_map(params![account_id, mailbox_id, filter_code(filter), limit, offset], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?))
                 })?
                 .collect::<rusqlite::Result<_>>()?;
             if page.is_empty() {
@@ -155,7 +160,7 @@ impl Store {
 
             Ok(page
                 .into_iter()
-                .filter_map(|(key, id, unread, flagged, attached)| {
+                .filter_map(|(key, id, unread, flagged, attached, answered, forwarded)| {
                     let Members { message_ids, senders } = members.remove(&key)?;
                     Some(ThreadRow {
                         newest: newest.remove(&id)?,
@@ -164,6 +169,8 @@ impl Store {
                         is_flagged: flagged,
                         has_attachment: attached,
                         senders,
+                        is_answered: answered,
+                        is_forwarded: forwarded,
                     })
                 })
                 .collect())
