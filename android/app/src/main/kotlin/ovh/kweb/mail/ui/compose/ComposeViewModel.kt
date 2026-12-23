@@ -41,8 +41,11 @@ import uniffi.kweb_core.Exception as CoreException
 /** The three recipient fields. */
 enum class Field { To, Cc, Bcc }
 
-/** [Missing]: the core has no such draft. [Failed]: it could not be read, which says nothing about the draft. */
-enum class Phase { Loading, Ready, Missing, Failed }
+/**
+ * [Missing]: the core has no such draft. [OnItsWay]: the message was handed over for sending and cannot be edited unless
+ * the send is undone. [Failed]: it could not be read, which says nothing about the draft.
+ */
+enum class Phase { Loading, Ready, Missing, OnItsWay, Failed }
 
 /** What the compose screen shows. The text of a field is what the user is typing; the addresses before it are chips. */
 data class ComposeState(
@@ -252,7 +255,10 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
             val loaded = withContext(Dispatchers.IO) {
                 try {
                     val c = acct.core
-                    val draft = lock.withLock { c.draft(draftId) }
+                    val (draft, onItsWay) = lock.withLock {
+                        val editable = editable()
+                        editable to (editable == null && c.draft(draftId) != null)
+                    }
                     val identities = try {
                         c.identities()
                     } catch (e: CoreException) {
@@ -260,7 +266,7 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
                         Log.w(Background.TAG, "reading the identities failed", e)
                         emptyList()
                     }
-                    draft to identities
+                    Triple(draft, identities, onItsWay)
                 } catch (e: CoreException) {
                     Log.w(Background.TAG, "reading the draft failed", e)
                     null
@@ -272,9 +278,10 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
                 update { it.copy(phase = Phase.Failed) }
                 return@launch
             }
-            val (draft, identities) = loaded
+            val (draft, identities, onItsWay) = loaded
             if (draft == null) {
-                update { it.copy(phase = Phase.Missing) }
+                update { it.copy(phase = if (onItsWay) Phase.OnItsWay else Phase.Missing) }
+                if (onItsWay) openWhenBack(mine)
                 return@launch
             }
             base = draft
@@ -316,6 +323,31 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
                 canProtect = canProtect,
                 error = draft.sendError?.let { reason -> getApplication<Application>().getString(R.string.compose_send_failed_before, reason) },
             )
+        }
+    }
+
+    /**
+     * The draft when it may be edited. [uniffi.kweb_core.Core.draft] also gives one that is being sent: the core would refuse
+     * every save of it, and take a second Send for the first one, so new text would be lost without a word.
+     */
+    private fun editable(): Draft? = acct.core.drafts().firstOrNull { it.id == draftId }
+
+    /** Waits, while the screen says that the message is on its way, for an Undo or a refusal that makes it a draft again. */
+    private suspend fun openWhenBack(mine: Int) {
+        while (mine == epoch) {
+            delay(ON_ITS_WAY_MILLIS)
+            val back = withContext(Dispatchers.IO) {
+                try {
+                    editable() != null
+                } catch (e: CoreException) {
+                    false
+                }
+            }
+            if (back && mine == epoch && started) {
+                started = false
+                start()
+                return
+            }
         }
     }
 
@@ -1343,6 +1375,9 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
 
         /** How often a sender change is made again on newer text before the sender is changed alone. */
         private const val SENDER_TRIES = 5
+
+        /** How often a message on its way is looked at again: often enough that Undo seems to open it. */
+        private const val ON_ITS_WAY_MILLIS = 1_000L
 
         /** What must be finished though the screen, or this view model, is gone: the last save and the picked files. */
         private val lastSaveScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)

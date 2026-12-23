@@ -548,8 +548,11 @@ fun ComposeScreen(draftId: String, prefillTo: Address?, onLeave: () -> Unit, onS
                 Text(stringResource(R.string.compose_load_failed), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 TextButton(onClick = vm::retry) { Text(stringResource(R.string.retry)) }
             }
-            Phase.Missing -> Box(Modifier.padding(padding).fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
-                Text(stringResource(R.string.compose_missing), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Phase.Missing, Phase.OnItsWay -> Box(Modifier.padding(padding).fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+                Text(
+                    stringResource(if (s.phase == Phase.OnItsWay) R.string.compose_on_its_way else R.string.compose_missing),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
             Phase.Ready -> Column(Modifier.padding(padding).fillMaxSize()) {
                 Notices(s, vm)
