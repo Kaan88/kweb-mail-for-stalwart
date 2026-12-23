@@ -32,8 +32,10 @@ fn pgp_pub_row(name: &str) -> KeyRow {
     }
 }
 
-fn pgp_stored_secret(bin_name: &str, id: &str, stored: Option<&str>) -> SecretKey {
-    let material = Zeroizing::new(cfx(bin_name));
+/// The stored form of a secret key is raw bytes. The fixture holds them as base64: F-Droid refuses a
+/// source tree with binary `.bin` files.
+fn pgp_stored_secret(b64_name: &str, id: &str, stored: Option<&str>) -> SecretKey {
+    let material = Zeroizing::new(super::mime::base64_lenient(&cfx(b64_name)).unwrap());
     let key = openpgp::parse_secret(&material).unwrap().remove(0);
     SecretKey {
         id: id.into(),
@@ -69,7 +71,7 @@ fn open_at(raw: &[u8], keys: &[KeyRow], secrets: &[SecretKey], passphrase: Optio
 #[test]
 fn old_pgp_rsa2048_key_and_messages_still_work() {
     let pub_row = pgp_pub_row("pgp-rsa2048.pub.asc");
-    let sec = pgp_stored_secret("pgp-rsa2048.sec.bin", "rsa2048", None);
+    let sec = pgp_stored_secret("pgp-rsa2048.sec.b64", "rsa2048", None);
 
     let signed = open_at(&cfx("pgp-rsa2048-detached.eml"), std::slice::from_ref(&pub_row), &[], None, FIX_NOW);
     assert_eq!(signed.view.kind, CryptoKind::PgpSigned);
@@ -98,7 +100,7 @@ fn old_pgp_rsa3072_passphrase_protected_key_and_messages_still_work() {
     assert!(openpgp::passphrase_opens(&imported, RSA3072_PASS));
 
     let pub_row = pgp_pub_row("pgp-rsa3072.pub.asc");
-    let sec = pgp_stored_secret("pgp-rsa3072-locked.sec.bin", "rsa3072", None);
+    let sec = pgp_stored_secret("pgp-rsa3072-locked.sec.b64", "rsa3072", None);
 
     let signed = open_at(&cfx("pgp-rsa3072-detached.eml"), std::slice::from_ref(&pub_row), &[], None, FIX_NOW);
     assert_eq!(signed.view.signature, SignatureState::Verified, "{:?}", signed.view);
@@ -136,7 +138,7 @@ fn old_pgp_rsa3072_passphrase_protected_key_and_messages_still_work() {
 #[test]
 fn old_pgp_ed25519_x25519_key_and_messages_still_work() {
     let pub_row = pgp_pub_row("pgp-ed25519.pub.asc");
-    let sec = pgp_stored_secret("pgp-ed25519.sec.bin", "ed25519", None);
+    let sec = pgp_stored_secret("pgp-ed25519.sec.b64", "ed25519", None);
 
     let signed = open_at(&cfx("pgp-ed25519-detached.eml"), std::slice::from_ref(&pub_row), &[], None, FIX_NOW);
     assert_eq!(signed.view.signature, SignatureState::Verified, "{:?}", signed.view);
@@ -156,7 +158,7 @@ fn old_pgp_ed25519_x25519_key_and_messages_still_work() {
 #[test]
 fn old_pgp_p256_key_and_messages_still_work() {
     let pub_row = pgp_pub_row("pgp-p256.pub.asc");
-    let sec = pgp_stored_secret("pgp-p256.sec.bin", "p256", None);
+    let sec = pgp_stored_secret("pgp-p256.sec.b64", "p256", None);
 
     let signed = open_at(&cfx("pgp-p256-detached.eml"), std::slice::from_ref(&pub_row), &[], None, FIX_NOW);
     assert_eq!(signed.view.signature, SignatureState::Verified, "{:?}", signed.view);
