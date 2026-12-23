@@ -108,7 +108,7 @@ class ComposeRulesTest {
 
     @Test fun formatsAndChangedIdentityKeepTheDraft() {
         val ids = listOf(identity("i1", "Kaan"), identity("i2", "Work"))
-        val bold = TextFormat(FormatKind.BOLD, 0u, 4u, null)
+        val bold = TextFormat(0u, 4u, FormatKind.Bold)
         // Formatting alone keeps the draft, even if the body matches the signature.
         val formatted = draft(body = "\n\n-- \nKaan", formats = listOf(bold))
         assertFalse(ComposeRules.discardsOnLeave(formatted, formatted.copy(), identities = ids))
