@@ -100,6 +100,7 @@ def body_for(project, release):
     ]
     lines += [f"- [ ] {item}" for item in project.get("checklist", [])]
     lines += [
+        "- [ ] Suggest to the owner what is useful within the app's present scope, no company features (CLAUDE.md, \"How the owner wants to work\")",
         "- [ ] Write what was found in PLAN.md (and `dev/notes/` where probed), then close this issue",
         "",
         "## Release notes",
