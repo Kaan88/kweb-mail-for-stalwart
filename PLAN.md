@@ -1278,6 +1278,8 @@ Left, with the reason (each is narrow or pre-existing; none breaks a rule of CLA
 
 *Found in the emulator walk, 2026-12-23.* A sign-in the server refuses was said only in the account list, on Home, in the connection entry and in the Delivery check, which alone led to the sign-in. Now a bar stands over the mail list (`SignInNeededBar`) and a tap on such a row of the account list opens the sign-in (`AccountsUi.pick`, `AppViewModel.signInAgain`); the share's "Send from" sheet still only chooses. Checked on a real Stalwart 1.3.2: a deleted occurrence comes back from the server as exactly `{"excluded": true}`, and its undo puts the old override back.
 
+*Astra's last check, 2026-12-23.* A refused read is never "already gone" in the assistant's deletes either (events, tasks, contacts: `is_no_such_event`, `is_no_such_contact`). The sign-in bar follows the session on screen, not the account rows, which lag behind a switch. `ComposeViewModel.saved` is null while a write runs, so a cancelled one is written over. A share is never started from another account than the picked one. Left as it is: Undo of a deleted occurrence takes any entry that still says `excluded` for the server's own; if another client changed such an entry meanwhile, that change is written over (Stalwart 1.3.2 keeps nothing beside `excluded`).
+
 ## Owner's open list
 
 Moved here from CLAUDE.md on 2026-12-20. Take an item out when it is done (and say in its section above how).

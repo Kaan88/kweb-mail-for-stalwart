@@ -1981,6 +1981,18 @@ fn the_guests_are_named_on_the_card_and_a_second_try_of_a_done_delete_is_done() 
 }
 
 #[test]
+fn a_refused_read_is_never_a_done_delete_of_an_event() {
+    let rig = ready();
+    let lunch = rig.server.add_event(an_event("Lunch"));
+    rig.core.calendars().unwrap();
+    let delete = one_tool(&rig, "delete_event", json!({"event_id": lunch})).proposals[0].clone();
+    rig.server.fail_event_gets(true);
+    assert!(rig.core.ai_apply(delete.id).is_err(), "a refusal says nothing about the event");
+    rig.server.fail_event_gets(false);
+    assert!(rig.server.event(&lunch).is_some());
+}
+
+#[test]
 fn a_meeting_whose_guests_changed_after_its_card_is_left_alone() {
     let rig = ready();
     let id = rig.server.add_event(with_guests(future_event("Sync"), true));

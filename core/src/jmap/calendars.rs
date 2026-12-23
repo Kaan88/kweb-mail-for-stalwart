@@ -53,7 +53,7 @@ pub(super) const NO_SUCH_EVENT: &str = "the event no longer exists on the server
 
 /// Whether a read failed because the server does not have the event. A refused request is `Invalid` too, and says
 /// nothing about the event.
-pub(super) fn is_gone(e: &Error) -> bool {
+pub(crate) fn is_gone(e: &Error) -> bool {
     matches!(e, Error::Invalid { msg } if msg == NO_SUCH_EVENT)
 }
 

@@ -59,6 +59,7 @@ use crate::{
     model::{Action, Mailbox, MessageBody, MessageHeader},
     Error, Result,
 };
+pub(crate) use calendars::is_gone as is_no_such_event;
 pub use calendars::{task_facts, TaskFacts};
 pub use chat_events::card_addresses;
 pub(crate) use clock::local_naive as clock_local_naive;

@@ -10,6 +10,7 @@ use serde_json::{json, Map, Value};
 
 use super::{
     calendar::effective_locations,
+    calendars::is_gone,
     clock::{format_duration, now_unix},
     errors::is_state_mismatch,
     jscal,
@@ -205,7 +206,7 @@ impl Connection {
         for _ in 0..2 {
             let (event, state) = match self.event_get_in(&account, id).await {
                 Ok(read) => read,
-                Err(Error::Invalid { .. }) => return Ok(None),
+                Err(e) if is_gone(&e) => return Ok(None),
                 Err(e) => return Err(plain(e)),
             };
             let role = jscal::delete_role_at(&event, &me, recurrence_id, now_unix());
@@ -254,7 +255,7 @@ impl Connection {
                             Err(Error::Invalid { .. }) => Ok(keep),
                             _ => Err((e, None)),
                         },
-                        Err(Error::Invalid { .. }) => Ok(keep),
+                        Err(now) if is_gone(&now) => Ok(keep),
                         Err(_) => Err((e, keep)),
                     },
                 };
@@ -271,7 +272,7 @@ impl Connection {
                 // Changed since the read: read and check once more.
                 Err(e) if is_state_mismatch(&e) => continue,
                 Err(e) => match self.event_get_in(&account, id).await {
-                    Err(Error::Invalid { .. }) => Ok(keep),
+                    Err(now) if is_gone(&now) => Ok(keep),
                     Ok(_) => Err((e, None)),
                     Err(_) => Err((e, keep)),
                 },

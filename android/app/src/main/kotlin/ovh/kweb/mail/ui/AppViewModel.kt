@@ -450,8 +450,8 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
         val raw = pendingShareFlow.value ?: return
         pendingShareFlow.value = null
         viewModelScope.launch {
-            switchAccount(accountId)
-            startShare(raw)
+            // Never written from another account than the one that was picked.
+            if (switchAccount(accountId)) startShare(raw) else messageChannel.trySend(R.string.accounts_share_not_opened)
         }
     }
 

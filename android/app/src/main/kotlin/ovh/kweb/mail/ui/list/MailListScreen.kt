@@ -138,6 +138,7 @@ import ovh.kweb.mail.ui.accounts.AccountRows
 import ovh.kweb.mail.ui.accounts.AccountSheet
 import ovh.kweb.mail.ui.accounts.AccountsUi
 import ovh.kweb.mail.ui.accounts.LocalAccountSession
+import ovh.kweb.mail.ui.accounts.LocalAccountSession
 import ovh.kweb.mail.ui.accounts.LocalAccountsUi
 import ovh.kweb.mail.ui.accounts.SwipeableAvatar
 import ovh.kweb.mail.ui.admin.AdminEntry
@@ -159,6 +160,7 @@ import ovh.kweb.mail.ui.mailextras.DeleteLabelDialog
 import ovh.kweb.mail.ui.mailextras.LabelRules
 import ovh.kweb.mail.ui.sharing.LocalOpenShare
 import ovh.kweb.mail.ui.sharing.ShareRules
+import uniffi.kweb_core.ConnectionStatus
 import uniffi.kweb_core.DraftKind
 import uniffi.kweb_core.Label
 import uniffi.kweb_core.ListFilter
@@ -735,13 +737,15 @@ private fun OutboxBar(failed: Boolean, count: Int, onClick: (() -> Unit)?) {
 /** Said on every folder while the server no longer accepts the shown account's sign-in, with the way to sign in again. */
 @Composable
 private fun SignInNeededBar() {
-    val ui = LocalAccountsUi.current
-    val ended = ui.rows.firstOrNull { it.active && it.needsSignIn } ?: return
-    val signIn = ui.onSignIn
+    // The session on screen itself: the account rows follow a switch only after a read of every cache.
+    val session = LocalAccountSession.current
+    val status by session.status.collectAsStateWithLifecycle()
+    if (status != ConnectionStatus.SignInNeeded) return
+    val signIn = LocalAccountsUi.current.onSignIn
     ovh.kweb.mail.ui.calendar.NoticeBar(
         stringResource(R.string.accounts_sign_in_bar),
         error = true,
-        action = signIn?.let { go -> stringResource(R.string.accounts_sign_in) to { go(ended.id) } },
+        action = signIn?.let { go -> stringResource(R.string.accounts_sign_in) to { go(session.record.id) } },
     )
 }
 

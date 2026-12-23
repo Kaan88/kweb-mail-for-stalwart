@@ -198,7 +198,7 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
     /** The draft as it was when the screen opened, to tell an untouched new message. */
     private var opened: Draft? = null
 
-    /** What was last written to the core. */
+    /** What was last written to the core; null while that is not known (a write is running, was cancelled or failed). */
     private var saved: Draft? = null
     private var saveJob: Job? = null
     private var senderJob: Job? = null
@@ -654,7 +654,7 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
             if (seq != suggestSeq) return@launch
             update {
                 val taken = it.addresses(field).map { a -> a.email.lowercase() }.toSet()
-                val shown = found.filter { a -> a.email.lowercase() !in taken }
+                val shown = found.filter { a -> a.email.lowercase() !in taken && Recipients.isValid(a.email) }
                 it.copy(suggestions = shown, suggestionsFor = if (shown.isEmpty()) null else field)
             }
         }
@@ -813,6 +813,9 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
     private suspend fun write(draft: Draft): Boolean {
         val last = saved
         if (last != null && ComposeRules.sameContent(last, draft)) return true
+        // Not known until the write has ended: one cancelled on its way may have reached the core all the same, and the
+        // next save, [flush] and [close] must then write whatever the screen shows, also a text that was erased again.
+        saved = null
         return try {
             withContext(Dispatchers.IO) {
                 lock.withLock { acct.core.saveDraft(withBookkeeping(draft)).also { base = it } }

@@ -18,6 +18,7 @@
 - Launcher: hold the app icon for Compose and Search. What you were writing stays open underneath, also after you send the new message.
 - Calendar: changing, deleting or restoring one occurrence of a repeating event leaves the other occurrences untouched, and undoing a change to one occurrence of a meeting no longer tells the guests it was cancelled. Changing or deleting a meeting that is over no longer promises a mail to its guests, since the server sends none. Before a meeting you organise is deleted, the question names the guests who get a cancellation; nobody else is told, and nothing is deleted when they could not be checked.
 - Sign-in: when the server no longer accepts an account's sign-in, its mail list says so and offers to sign in again, and a tap on "Sign-in needed" in the account list opens the sign-in. Before, the list looked as always while no new mail came.
+- Sharing into the app: when the account you picked cannot be opened, nothing is written from another one.
 - Connections prefer a post-quantum key exchange when the server offers it, and several libraries were updated.
 
 ## 0.3.7

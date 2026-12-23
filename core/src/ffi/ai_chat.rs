@@ -494,7 +494,7 @@ impl Writer for CoreWriter<'_> {
             Err(e) => {
                 match self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move { conn.task_raw(id).await })
                 {
-                    Err(Error::Invalid { .. }) => {}
+                    Err(now) if crate::jmap::is_no_such_event(&now) => {}
                     Ok(_) => return Err((e, None)),
                     Err(_) => return Err((e, Some(raw.to_string()))),
                 }
@@ -901,7 +901,7 @@ impl Writer for CoreWriter<'_> {
                     .core
                     .with_connection_within(Some(TOOL_BUDGET), |conn| async move { conn.contact_card_raw(id).await })
                 {
-                    Err(Error::Invalid { .. }) => {}
+                    Err(now) if crate::jmap::is_no_such_contact(&now) => {}
                     Ok(_) => return Err((e, None)),
                     Err(_) => return Err((e, Some(raw.to_string()))),
                 }
