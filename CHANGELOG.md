@@ -12,6 +12,12 @@
 - Assistant: the part of a request that does not change stays the same from turn to turn, so services that cache it answer faster and cost less.
 - Assistant: "Accept, and accept the rest in this chat" is offered only for the changes that may really happen by themselves; cards that switch something show the new state under "New state" rather than "Now"; a finished rename names the new folder; and the texts no longer claim the assistant never deletes mail, since it can offer to, on a card you tap.
 - Fixes: a reply you schedule from a conversation shows "Scheduled for …" straight away; Save and the switches wait while ChatGPT sign-in runs; the keyboard closes when you leave Compose; the helper text on Manage folders clears the gesture bar; and the assistant's step lines no longer show internal ids.
+- Mail lists: a small mark shows what you answered or forwarded, and mail without a sender name shows the name you gave that address in your contacts, also in notifications.
+- Unsubscribe by mail is sent from the address the newsletter came to, so the list recognises it.
+- Compose: a reply can take along the original message's files with one tap, and an address such as gmial.com brings a quiet "Did you mean …?" that never blocks sending.
+- Launcher: hold the app icon for Compose and Search. What you were writing stays open underneath.
+- Calendar: changing, deleting or restoring one occurrence of a repeating event leaves the other occurrences untouched, and undoing a change to one occurrence of a meeting no longer tells the guests it was cancelled. Changing or deleting a meeting that is over no longer promises a mail to its guests, since the server sends none.
+- Connections prefer a post-quantum key exchange when the server offers it, and several libraries were updated.
 
 ## 0.3.7
 

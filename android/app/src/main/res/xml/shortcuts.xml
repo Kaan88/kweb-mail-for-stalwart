@@ -9,7 +9,7 @@
         <intent
             android:action="ovh.kweb.mail.action.COMPOSE"
             android:targetPackage="ovh.kweb.mail"
-            android:targetClass="ovh.kweb.mail.MainActivity" />
+            android:targetClass="ovh.kweb.mail.ui.ShortcutActivity" />
     </shortcut>
     <shortcut
         android:shortcutId="search"
@@ -20,6 +20,6 @@
         <intent
             android:action="ovh.kweb.mail.action.SEARCH"
             android:targetPackage="ovh.kweb.mail"
-            android:targetClass="ovh.kweb.mail.MainActivity" />
+            android:targetClass="ovh.kweb.mail.ui.ShortcutActivity" />
     </shortcut>
 </shortcuts>

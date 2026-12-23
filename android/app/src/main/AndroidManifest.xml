@@ -71,6 +71,15 @@
                 android:resource="@xml/shortcuts" />
         </activity>
 
+        <!-- Where the launcher's shortcuts arrive: in a task of its own, so that the running app's screens stay. -->
+        <activity
+            android:name=".ui.ShortcutActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay" />
+
         <!-- Hands a downloaded update to the system installer, after the user's tap (no UI of its own beyond one question). -->
         <activity
             android:name=".background.UpdateInstallActivity"

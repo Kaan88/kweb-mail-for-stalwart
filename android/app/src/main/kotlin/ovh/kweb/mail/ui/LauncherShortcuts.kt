@@ -1,5 +1,30 @@
 package ovh.kweb.mail.ui
 
+import android.app.Activity
+import android.content.Intent
+import android.os.Bundle
+import ovh.kweb.mail.MainActivity
+
+/**
+ * Where the launcher's shortcuts arrive. Android starts a shortcut declared in XML with
+ * FLAG_ACTIVITY_CLEAR_TASK, which would close the running app's screens with whatever is open in
+ * them. This activity shows nothing, takes that flag in a task of its own (an empty taskAffinity)
+ * and hands the action to the [MainActivity] that is already there.
+ */
+class ShortcutActivity : Activity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (LauncherShortcuts.actionOf(intent?.action) != null) {
+            startActivity(
+                Intent(this, MainActivity::class.java)
+                    .setAction(intent.action)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            )
+        }
+        finish()
+    }
+}
+
 /** What a launcher shortcut asks the app to open. */
 enum class LauncherAction { COMPOSE, SEARCH }
 
