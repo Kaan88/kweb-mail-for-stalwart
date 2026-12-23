@@ -1,7 +1,10 @@
 //! What the contact list does with a contact besides showing it: the order, what a search looks
 //! at, and the search. Pure, so the cache and the tests share it.
 
-use crate::model::{Contact, ContactRow};
+use crate::{
+    birthdays::Birthday,
+    model::{Contact, ContactRow},
+};
 
 /// A contact as the cache keeps it: the contact and what the list is built from.
 #[derive(Debug, Clone, PartialEq)]
@@ -15,6 +18,8 @@ pub struct Entry {
     pub search: String,
     /// The digits of each phone number, separated by spaces.
     pub digits: String,
+    /// The card's birthday. Not part of `contact`, which is what the form saves and the assistant reads.
+    pub birthday: Option<Birthday>,
 }
 
 /// What a search needs of a cached contact.
@@ -37,7 +42,7 @@ impl Entry {
         let words = words.into_iter().cloned().chain(contact.emails.iter().map(|e| e.value.clone()));
         let search = words.map(|w| fold(&w)).collect::<Vec<_>>().join("\n");
         let digits = contact.phones.iter().map(|p| digits(&p.value)).collect::<Vec<_>>().join(" ");
-        Entry { sort_key: fold(&contact.name), id, contact, row, search, digits }
+        Entry { sort_key: fold(&contact.name), id, contact, row, search, digits, birthday: None }
     }
 }
 

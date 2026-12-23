@@ -356,6 +356,12 @@ pub(super) const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE drafts ADD COLUMN take_back INTEGER NOT NULL DEFAULT 0;
     ",
+    // 20: the birthday of a contact, as JSON (see `birthdays::Birthday`), for the agenda. NULL for a
+    // card without one and for every card kept before this: the next listing of the contacts (the
+    // first pass of the process makes one) fills it in.
+    "
+    ALTER TABLE contact_cards ADD COLUMN birthday TEXT;
+    ",
 ];
 
 /// Runs the migrations the database has not seen yet, each in its own transaction.

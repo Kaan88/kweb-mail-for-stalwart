@@ -4,6 +4,7 @@
 //! can be shared by async tasks. Never hold the store across an `.await`.
 //! Every table is keyed by account id. Times are Unix seconds.
 
+mod birthdays;
 mod bodies;
 mod bookkeeping;
 mod calendar;

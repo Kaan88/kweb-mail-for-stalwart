@@ -44,6 +44,15 @@ class SettingsTest {
         assertTrue(settings.mailEnabled)
         assertTrue(settings.remindersEnabled)
         assertTrue(settings.removeWhenReadElsewhere)
+        assertTrue(settings.birthdaysEnabled)
+    }
+
+    @Test
+    fun birthdaysFromContactsStayOffForTheAccountThatSwitchedThemOff() {
+        val other = Settings(MapValues())
+        settings.birthdaysEnabled = false
+        assertFalse(settings.birthdaysEnabled)
+        assertTrue(other.birthdaysEnabled)
     }
 
     @Test

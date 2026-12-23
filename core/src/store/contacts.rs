@@ -53,8 +53,8 @@ fn rebuild_suggestions(tx: &Transaction, account_id: &str) -> Result<()> {
 fn insert_card(tx: &Transaction, account_id: &str, position: i64, e: &Entry) -> Result<()> {
     tx.execute(
         "INSERT OR REPLACE INTO contact_cards
-             (account_id, id, position, sort_key, search, digits, row_json, contact_json)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+             (account_id, id, position, sort_key, search, digits, row_json, contact_json, birthday)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         params![
             account_id,
             e.id,
@@ -63,7 +63,8 @@ fn insert_card(tx: &Transaction, account_id: &str, position: i64, e: &Entry) -> 
             e.search,
             e.digits,
             serde_json::to_string(&e.row).map_err(json_error)?,
-            serde_json::to_string(&e.contact).map_err(json_error)?
+            serde_json::to_string(&e.contact).map_err(json_error)?,
+            e.birthday.map(|b| serde_json::to_string(&b)).transpose().map_err(json_error)?
         ],
     )?;
     Ok(())
