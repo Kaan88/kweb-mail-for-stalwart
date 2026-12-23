@@ -1,0 +1,40 @@
+From: Compat Ed25519 <ed25519@example.test>
+To: Compat Ed25519 <ed25519@example.test>
+Subject: Compat pgp-ed25519
+Date: Fri, 02 Jan 2026 03:04:05 +0000
+Message-ID: <compat-pgp-ed25519@example.test>
+MIME-Version: 1.0
+Content-Type: multipart/encrypted; protocol="application/pgp-encrypted"; boundary="kweb-cbbe46860cf9b3cf24276b0d"
+
+--kweb-cbbe46860cf9b3cf24276b0d
+Content-Type: application/pgp-encrypted
+Content-Description: PGP/MIME version identification
+
+Version: 1
+
+--kweb-cbbe46860cf9b3cf24276b0d
+Content-Type: application/octet-stream; name="encrypted.asc"
+Content-Description: OpenPGP encrypted message
+Content-Disposition: inline; filename="encrypted.asc"
+
+-----BEGIN PGP MESSAGE-----
+
+wV4D5b0/nPxgFDkSAQdAmZMwYng/LZhlKrOf87czlg+EQPFdAL3zoMMuJHiWz0Iw
+NawqMBB9vwjeFidGscLwWfv0jGl9K4b6CvmYZrdzDtxvdDx96BDO05TEDdwZnbMA
+0sHHAfBDkEoxnO7cdlNp6LScOBU/ldM/AWGST7GMv9h8QkfmIZqN3f08vGXC9b1Z
+pheHxFPHaByhZdERUREKP+Y/MWBO6M3DQDvZrWzZJuufAqrp3JlBLc1RFOkMGECS
+KF3UHZmSHXGPXZgEEX/ifFr7Uw7UPCTDMO7gQGduuwsU/ZAdXnnk6rv/sYdWceWc
+8Denzo7DKDn2io8+Bt2usG01GGu5TFEs0aAqeEjb7ksbsyBLL4m8BhJR8EUUJMp9
+vleQypSrQGC2HHcfdtNdhIMgN/shQhO7+eHD1wcrfllKgMbM51z3Sb7NMc8ye3rB
+eW61v4Kz/3t9jIl92QlAeisQ461WwFgg63aQRf8bL2VXsTL6r2ICAptB6+K0R+v8
+zg0CbbIBmtjwc5bWvIOPYhKGgc3EoPQ2/mO0L70yfe4tj86iaB82FIj7pi0N5z90
+hPVTM2qkPjAhwY8/xTO1hlPzV+qoxPSalGMWQTytZw1JAEYIhQNwX6HZQKe6S+Wt
+qT1/2rb/z7CS1IWs3CXnRfoITIpkFhYf4DJgFmSWbKMoZbC4BD2dtyC77tUeKK7c
+6bXP0Jgyg0jtlcRyuaNDz6eqA4c6UMSSK4L7lfw1b2EIEhCVClp/tlR09/pvU9NZ
+DJI9f0kzgKwnmWcQyOcKDXENM6BoyLruqrjZleDrnLxtChvnCkL+3AwlmeVDuwL4
+knuOm5D4s6hfoDSpsQu2JdsdQ6BvIp+X9rF7W4PUE7xETkUs+ANuUpLl0DO3vUfN
+OARYntxdfyoB5FT32qmrfrrrcns2E2wpidxTJGXpjt2CSwcv4uLsyjoSeOyjICdh
+ILn9sA3agZL4mUGnAKfWEfTaHYN28ZUpnRA=
+=H0HK
+-----END PGP MESSAGE-----
+--kweb-cbbe46860cf9b3cf24276b0d--

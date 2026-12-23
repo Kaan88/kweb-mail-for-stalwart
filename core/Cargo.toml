@@ -47,7 +47,7 @@ p256 = { version = "0.13", default-features = false, features = ["ecdh", "arithm
 hkdf = "0.12"
 aes-gcm = "0.10"
 # M9: OpenPGP and S/MIME, pure Rust. rPGP without bzip2 (a C library); CMS/X.509 from RustCrypto.
-pgp = { version = "0.21.1", default-features = false }
+pgp = { version = "0.22.1", default-features = false }
 cms = { version = "0.2.3", features = ["std"] }
 x509-cert = "0.2.5"
 der = { version = "0.7", features = ["std", "oid"] }
