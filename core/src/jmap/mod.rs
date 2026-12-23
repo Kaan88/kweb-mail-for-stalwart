@@ -105,6 +105,9 @@ const UPLOAD_DEAD_LINE: Duration = Duration::from_secs(90);
 /// What an upload may take whatever its size, and the slowest line it is waited for (bytes a second).
 const UPLOAD_BASE: Duration = Duration::from_secs(120);
 const UPLOAD_SLOWEST: u64 = 8_000;
+/// What the upload of a finished message may take. It runs under `Store::send_lock` and, in a pass, the
+/// pass lock: a longer one would keep the user from cancelling another message, and new mail from coming.
+const MESSAGE_UPLOAD_LIMIT: Duration = Duration::from_secs(60);
 const SEEN: &str = "$seen";
 const FLAGGED: &str = "$flagged";
 /// A text or HTML part longer than this (bytes) arrives cut, and the body says so.
@@ -586,7 +589,7 @@ fn download_http() -> std::result::Result<reqwest::Client, reqwest::Error> {
 /// Like [`download_http`], but without its limit on silence: the server says nothing until it has
 /// the whole file, and reqwest counts that time from the start of the request, so every upload
 /// longer than the limit failed. A dead line shows in data that is not acknowledged; every
-/// request sets [`upload_limit`] besides.
+/// request sets a limit besides, [`upload_limit`] or [`MESSAGE_UPLOAD_LIMIT`].
 fn upload_http() -> std::result::Result<reqwest::Client, reqwest::Error> {
     let client = reqwest::Client::builder()
         .connect_timeout(REQUEST_TIMEOUT)
@@ -713,7 +716,7 @@ mod tests {
 
     /// Sends a file to a server that is silent for `silence` after it has the whole of it (the clock
     /// is moved, nobody waits). The time a slow line needs looks the same to the client.
-    async fn upload_to_silent_server(client: reqwest::Client, silence: Duration) -> bool {
+    async fn upload_to_silent_server(client: reqwest::Client, limit: Duration, silence: Duration) -> bool {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/upload", listener.local_addr().unwrap());
@@ -723,6 +726,7 @@ mod tests {
             while !got.ends_with(b"the whole file") {
                 let mut buf = [0_u8; 1024];
                 let n = socket.read(&mut buf).await.unwrap();
+                assert!(n > 0, "the client closed before the whole file was there");
                 got.extend_from_slice(&buf[..n]);
             }
             tokio::time::pause();
@@ -731,18 +735,24 @@ mod tests {
             // The client may have given up by now.
             let _ = socket.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n").await;
         });
-        let sent = client.post(url).timeout(upload_limit(14)).body("the whole file").send().await;
+        let sent = client.post(url).timeout(limit).body("the whole file").send().await;
         server.await.unwrap();
-        sent.is_ok()
+        sent.map_err(|e| assert!(e.is_timeout(), "{e:?}")).is_ok()
     }
 
     #[tokio::test]
     async fn an_upload_may_take_longer_than_a_download_may_be_silent() {
         let long = DOWNLOAD_IDLE_TIMEOUT + Duration::from_secs(30);
-        assert!(upload_to_silent_server(upload_http().unwrap(), long).await);
-        assert!(!upload_to_silent_server(download_http().unwrap(), long).await, "why uploads have their own client");
+        let limit = upload_limit(14);
+        assert!(upload_to_silent_server(upload_http().unwrap(), limit, long).await);
+        assert!(
+            !upload_to_silent_server(download_http().unwrap(), limit, long).await,
+            "why uploads have their own client"
+        );
         // A server that never answers is given up all the same.
-        assert!(!upload_to_silent_server(upload_http().unwrap(), upload_limit(14) + Duration::from_secs(1)).await);
+        assert!(!upload_to_silent_server(upload_http().unwrap(), limit, limit + Duration::from_secs(1)).await);
+        // A finished message goes up under the send lock: that is not held for long.
+        assert!(!upload_to_silent_server(upload_http().unwrap(), MESSAGE_UPLOAD_LIMIT, long).await);
     }
 
     #[test]

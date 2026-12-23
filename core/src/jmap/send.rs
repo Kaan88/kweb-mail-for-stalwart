@@ -8,6 +8,8 @@
 //! server will repeat is `Error::Invalid` (the message is shown to the user), anything else
 //! is `Error::Temporary`.
 
+use std::time::Duration;
+
 use serde_json::{json, Map, Value};
 
 use super::{
@@ -175,12 +177,17 @@ impl Connection {
     /// Puts a file on the server. A big file on a slow line takes as long as it takes, see
     /// `upload_http`. A file the server finds too large is `Error::Invalid`.
     pub async fn upload(&self, bytes: Vec<u8>, mime_type: &str) -> Result<Uploaded> {
+        let limit = super::upload_limit(bytes.len() as u64);
+        self.upload_within(bytes, mime_type, limit).await
+    }
+
+    /// [`Connection::upload`], given up after `limit`.
+    pub(super) async fn upload_within(&self, bytes: Vec<u8>, mime_type: &str, limit: Duration) -> Result<Uploaded> {
         let failed = |e: &dyn std::fmt::Display| Error::temporary(format!("upload: {e}"));
         let mut headers = self.client.headers().clone();
         let content_type = reqwest::header::HeaderValue::from_str(mime_type)
             .unwrap_or_else(|_| reqwest::header::HeaderValue::from_static("application/octet-stream"));
         headers.insert(reqwest::header::CONTENT_TYPE, content_type);
-        let limit = super::upload_limit(bytes.len() as u64);
         let request = self.uploads.post(self.upload_url()).headers(headers).timeout(limit).body(bytes);
         let response = request.send().await.map_err(|e| failed(&e))?;
         let status = response.status().as_u16();
