@@ -190,8 +190,10 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
 
     /**
      * The message was handed to the core to be sent. While a passphrase, a card or a yes is still asked for it was not
-     * ([ComposeState.sending] is on already), and the draft is saved like any other.
+     * ([ComposeState.sending] is on already), and the draft is saved like any other. Set under [lock], right before the
+     * core gets the text: a screen that goes while the send still waits for its turn saves the draft.
      */
+    @Volatile
     private var submitting = false
 
     /** The uploads in progress. They are kept so that leaving can wait for them and not lose their files. */
@@ -1102,7 +1104,6 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
     ) {
         val context = getApplication<Application>()
         val undoSeconds = ovh.kweb.mail.ui.UiPrefs(context).undoSeconds.toUInt()
-        submitting = true
         viewModelScope.launch {
             try {
                 val protected = state.protection.let { it.sign || it.encrypt }
@@ -1112,7 +1113,10 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
                         val pending = withContext(Dispatchers.IO) {
                             // Assembled once the save or upload in front of it has finished, so it carries what they changed.
                             lock.withLock {
+                                // Closed while it waited for its turn: the draft was saved then, and is no longer this send's.
+                                check(mine == epoch) { "the screen was closed" }
                                 val draft = withBookkeeping(checkNotNull(assemble()))
+                                submitting = true
                                 if (card != null) acct.core.sendProtectedWithCard(draft, undoSeconds, card.pin, card.confirmLastTry, card.transport)
                                 else if (protected) acct.core.sendProtected(draft, undoSeconds, passphrase, keep)
                                 else acct.core.send(draft, undoSeconds)
@@ -1130,7 +1134,10 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
                     is ComposeAction.SendLater -> {
                         withContext(Dispatchers.IO) {
                             lock.withLock {
+                                // Closed while it waited for its turn: the draft was saved then, and is no longer this send's.
+                                check(mine == epoch) { "the screen was closed" }
                                 val draft = withBookkeeping(checkNotNull(assemble()))
+                                submitting = true
                                 if (card != null) acct.core.scheduleSendProtectedWithCard(draft, action.sendAt, card.pin, card.confirmLastTry, card.transport)
                                 else if (protected) acct.core.scheduleSendProtected(draft, action.sendAt, passphrase, keep)
                                 else acct.core.scheduleSend(draft, action.sendAt)
@@ -1260,13 +1267,28 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
             val draft = assemble()
             if (draft != null) {
                 val jobs = uploads.toList()
-                val known = base?.attachments.orEmpty()
                 val firstOpened = opened
-                val lastSaved = saved
                 val identities = s.identities
+                val core = acct.core
+                val last = LastSave(
+                    draft = draft,
+                    saved = saved,
+                    known = base?.attachments.orEmpty(),
+                    untouched = { firstOpened != null && StartedFromShare.discards(draftId, firstOpened, it, prefillTo, identities) },
+                    store = object : LastSave.Store {
+                        // Asked of the core itself: a save that was still running when the screen went is in it, and not in [saved].
+                        override fun read() = core.draft(draftId)
+
+                        override fun save(draft: Draft) {
+                            core.saveDraft(draft)
+                        }
+
+                        override fun discard() = core.discardDraft(draftId)
+                    },
+                )
                 // Not viewModelScope: when the account is switched this view model is cleared (which cancels that scope)
                 // before or while the screen goes, and the text of the message must still reach its own account.
-                finish { finalSave(draft, firstOpened, lastSaved, known, jobs, identities) }
+                finish { finalSave(last, jobs) }
             }
         }
         leaving = false
@@ -1291,72 +1313,23 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
     /**
      * The save of a screen that is gone: writes the draft at once, waits for the uploads still running, takes in
      * the files they added (the screen can no longer show them) and writes it again, or throws it away when it is
-     * still the blank message it was. [known] are the attachments the screen knew of.
+     * still the blank message it was ([LastSave]).
      */
-    private suspend fun finalSave(
-        draft: Draft,
-        opened: Draft?,
-        saved: Draft?,
-        known: List<Attachment>,
-        jobs: List<Job>,
-        identities: List<Identity>,
-    ) {
-        var now = draft
-        var seen = known
+    private suspend fun finalSave(last: LastSave, jobs: List<Job>) {
         if (jobs.isNotEmpty()) {
-            // The second write goes on from the first: only what landed in between is new to it.
-            storeLast(now, opened, saved, seen, identities, uploading = true)?.let {
-                now = it
-                seen = it.attachments
-            }
+            storeLast(last, uploading = true)
             jobs.joinAll()
         }
-        storeLast(now, opened, saved, seen, identities, uploading = false)
+        storeLast(last, uploading = false)
     }
 
-    /**
-     * One write of [finalSave]. While files are [uploading] an untouched message is left alone: it may still get one.
-     * Returns the draft with the files that had landed, null when it could not be stored.
-     */
-    private suspend fun storeLast(
-        draft: Draft,
-        opened: Draft?,
-        saved: Draft?,
-        known: List<Attachment>,
-        identities: List<Identity>,
-        uploading: Boolean,
-    ): Draft? {
-        return try {
-            withContext(Dispatchers.IO) {
-                lock.withLock {
-                    val core = acct.core
-                    // Asked of the core itself: a save that was still running when the screen went is in it, and not in [saved].
-                    val stored = try {
-                        core.draft(draftId)
-                    } catch (e: CoreException) {
-                        Log.w(Background.TAG, "reading the draft on closing failed", e)
-                        null
-                    }
-                    val late = ComposeRules.landed(stored?.attachments.orEmpty(), known)
-                    val last = draft.copy(attachments = draft.attachments + late).let {
-                        if (stored == null) it else it.copy(serverId = stored.serverId, updatedAt = stored.updatedAt, sendError = stored.sendError, edited = stored.edited)
-                    }
-                    when {
-                        opened != null && StartedFromShare.discards(draftId, opened, last, prefillTo, identities) ->
-                            if (!uploading) core.discardDraft(draftId)
-                        stored != null && ComposeRules.sameContent(stored, last) -> Unit
-                        // Not there any more and nothing new was written: it is not brought back.
-                        stored == null && saved != null && ComposeRules.sameContent(saved, last) -> Unit
-                        else -> core.saveDraft(last)
-                    }
-                    last
-                }
-            }
+    private suspend fun storeLast(last: LastSave, uploading: Boolean) {
+        try {
+            withContext(Dispatchers.IO) { lock.withLock { last.pass(uploading) } }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.w(Background.TAG, "saving the draft on closing failed", e)
-            null
         }
     }
 
