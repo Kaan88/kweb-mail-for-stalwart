@@ -12,8 +12,8 @@
 
     <!-- Empty state -->
     <string name="chat_empty_title">Ask about your mail and calendar</string>
-    <string name="chat_empty_text">The assistant reads what it needs to answer and sends that to %1$s. Nothing is sent, deleted or changed without your tap on a card that shows exactly that.</string>
-    <string name="chat_empty_text_no_host">The assistant reads what it needs to answer and sends that to the service you chose. Nothing is sent, deleted or changed without your tap on a card that shows exactly that.</string>
+    <string name="chat_empty_text">The assistant reads what it needs to answer and sends that to %1$s. Sending and deleting always need your tap on a card; other changes do too, unless you switch on automatic changes in this chat.</string>
+    <string name="chat_empty_text_no_host">The assistant reads what it needs to answer and sends that to the service you chose. Sending and deleting always need your tap on a card; other changes do too, unless you switch on automatic changes in this chat.</string>
 
     <!-- The chat cannot be used -->
     <string name="chat_gate_off">The assistant is switched off.</string>

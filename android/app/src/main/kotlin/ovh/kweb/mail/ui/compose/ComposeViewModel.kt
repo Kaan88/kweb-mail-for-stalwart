@@ -275,7 +275,7 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
             }
             if (mine != epoch || !started) return@launch
             // A recipient handed in by the caller goes into a blank new message only; it is not saved until something is.
-            val to = if (prefillTo != null && ComposeRules.isBlankNew(draft) && prefillTo !in draft.to) draft.to + prefillTo else draft.to
+            val to = if (prefillTo != null && ComposeRules.isBlankNew(draft, identities) && prefillTo !in draft.to) draft.to + prefillTo else draft.to
             state = ComposeState(
                 phase = Phase.Ready,
                 kind = kind,
@@ -753,7 +753,7 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
             } catch (e: CancellationException) {
                 throw e
             } catch (e: CoreException.Invalid) {
-                Log.w(Background.TAG, "attaching original files refused: ${e.msg}")
+                Log.w(Background.TAG, "attaching original files refused: ${e.javaClass.simpleName}")
                 updateIn(mine) { it.copy(attachError = e.msg.ifBlank { context.getString(R.string.compose_attach_original_failed) }) }
             } catch (e: Exception) {
                 Log.w(Background.TAG, "attaching original files failed: ${e.javaClass.simpleName}")
@@ -804,7 +804,7 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
         val b = base ?: return draft
         // The quote flag is the core's (it set it when it made the reply); the two switches are the user's.
         return draft.copy(
-            serverId = b.serverId, updatedAt = b.updatedAt, sendError = b.sendError,
+            serverId = b.serverId, updatedAt = b.updatedAt, sendError = b.sendError, edited = b.edited,
             protection = draft.protection.copy(quotesDecrypted = b.protection.quotesDecrypted),
         )
     }
@@ -836,6 +836,8 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
         saveJob?.cancel()
         commitAll()
         val draft = assemble() ?: return
+        // Do not persist an untouched new message (e.g. one with only prefillTo) just because the app went to the background.
+        if (opened?.let { StartedFromShare.discards(draftId, it, draft, prefillTo, s.identities) } == true) return
         viewModelScope.launch { write(draft) }
     }
 
@@ -857,7 +859,7 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
             uploads.toList().joinAll()
             if (mine != epoch) return@launch
             val draft = assemble() ?: return@launch
-            val discard = opened?.let { StartedFromShare.discards(draftId, it, draft, prefillTo) } == true
+            val discard = opened?.let { StartedFromShare.discards(draftId, it, draft, prefillTo, state.identities) } == true
             val ok = if (discard) discard() else write(draft)
             // The screen was closed meanwhile: [close] has taken over the draft.
             if (mine != epoch) return@launch
@@ -1186,9 +1188,10 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
                 val known = base?.attachments.orEmpty()
                 val firstOpened = opened
                 val lastSaved = saved
+                val identities = s.identities
                 // Not viewModelScope: when the account is switched this view model is cleared (which cancels that scope)
                 // before or while the screen goes, and the text of the message must still reach its own account.
-                lastSaveScope.launch { finalSave(draft, firstOpened, lastSaved, known, jobs) }
+                lastSaveScope.launch { finalSave(draft, firstOpened, lastSaved, known, jobs, identities) }
             }
         }
         leaving = false
@@ -1207,7 +1210,14 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
      * added (the screen can no longer show them) and writes the draft, or throws it away when it is
      * still the blank message it was. [known] are the attachments the screen knew of.
      */
-    private suspend fun finalSave(draft: Draft, opened: Draft?, saved: Draft?, known: List<Attachment>, jobs: List<Job>) {
+    private suspend fun finalSave(
+        draft: Draft,
+        opened: Draft?,
+        saved: Draft?,
+        known: List<Attachment>,
+        jobs: List<Job>,
+        identities: List<Identity>,
+    ) {
         jobs.joinAll()
         try {
             withContext(Dispatchers.IO) {
@@ -1216,10 +1226,10 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
                     val stored = if (jobs.isEmpty()) null else core.draft(draftId)
                     val late = stored?.attachments.orEmpty().filter { it !in known }
                     val last = draft.copy(attachments = draft.attachments + late).let {
-                        if (stored == null) it else it.copy(serverId = stored.serverId, updatedAt = stored.updatedAt, sendError = stored.sendError)
+                        if (stored == null) it else it.copy(serverId = stored.serverId, updatedAt = stored.updatedAt, sendError = stored.sendError, edited = stored.edited)
                     }
                     when {
-                        opened != null && StartedFromShare.discards(draftId, opened, last, prefillTo) -> core.discardDraft(draftId)
+                        opened != null && StartedFromShare.discards(draftId, opened, last, prefillTo, identities) -> core.discardDraft(draftId)
                         saved != null && ComposeRules.sameContent(saved, last) -> Unit
                         else -> core.saveDraft(last)
                     }

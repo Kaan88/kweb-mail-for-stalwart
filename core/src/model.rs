@@ -324,6 +324,12 @@ pub struct Draft {
     #[serde(skip)]
     #[uniffi(default = [])]
     pub formats: Vec<TextFormat>,
+    /// Whether any edit has been saved to this draft since it was created (`drafts.rev > 0`).
+    /// Kept in the row beside the draft JSON, like `formats`, so it survives screen reopenings
+    /// and process death.
+    #[serde(skip)]
+    #[uniffi(default = false)]
+    pub edited: bool,
 }
 
 /// What a reply or a forward keeps of the original for its HTML part. Kept beside the draft, not

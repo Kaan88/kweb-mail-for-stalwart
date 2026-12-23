@@ -993,6 +993,7 @@ fn draft(id: &str) -> Draft {
         updated_at: 1,
         protection: Default::default(),
         formats: Vec::new(),
+        edited: false,
     }
 }
 

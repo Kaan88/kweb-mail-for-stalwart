@@ -324,16 +324,19 @@ fn catchup_counts_preferences_and_date_in_preview_and_result_with_stable_system(
     s.instructions = "Write in German.".into();
     rig.core.set_ai_settings(s, None).unwrap();
 
+    let expected_prefix = "<user_instructions>\nWrite in German.\n</user_instructions>\n\n";
     let preview = rig.core.ai_catchup_preview(TODAY.into(), ZONE.into()).unwrap();
-    assert!(preview.text.starts_with("<user_instructions>\nWrite in German.\n</user_instructions>\n\n"));
+    assert!(!preview.text.contains("<user_instructions>") && !preview.text.contains("Write in German."));
+    assert_eq!(preview.text, plain_preview.text);
     assert!(preview.characters > plain_preview.characters);
-    assert_eq!(preview.characters as usize, preview.text.chars().count());
+    assert_eq!(preview.characters as usize, expected_prefix.chars().count() + preview.text.chars().count());
 
     rig.ai.answer(&["ITEM | 1 | ANSWER | Bitte antworten"]);
     let result = rig.core.ai_catchup_run(TODAY.into(), ZONE.into(), fresh_id()).unwrap();
     let seen = rig.ai.last();
     assert!(!seen.system().contains("Write in German.") && !seen.system().contains("Today is "));
-    assert_eq!(seen.user(), preview.text);
+    assert!(seen.user().starts_with(expected_prefix));
+    assert_eq!(seen.user(), format!("{expected_prefix}{}", preview.text));
     assert_eq!(result.characters, preview.characters);
     assert_eq!(result.usage.unwrap().cached_tokens, Some(3));
 }

@@ -679,6 +679,12 @@ impl MockServer {
         self.shared.mail().bodies_fail = fail;
     }
 
+    /// While set, `Email/get` that asks for delivery headers (`Delivered-To` etc.) fails with a
+    /// server error; unsubscribe-header lookups keep working.
+    pub fn set_delivery_headers_fail(&self, fail: bool) {
+        self.shared.mail().delivery_headers_fail = fail;
+    }
+
     /// Every `Email/get` that asks for body values is answered this long after it came.
     pub fn set_bodies_delay(&self, delay: Duration) {
         self.shared.bodies_delay_ms.store(delay.as_millis() as u64, Ordering::SeqCst);

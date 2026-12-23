@@ -80,7 +80,7 @@ impl Core {
             is_cut: prep.prepared.is_cut || prep.chosen.more > 0,
             senders,
             reads_mail: false,
-            text: prep.prepared.user,
+            text: prep.prepared.preview_text().to_string(),
         })
     }
 

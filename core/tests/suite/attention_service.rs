@@ -689,35 +689,50 @@ fn sparkle_counts_preferences_and_date_in_preview_and_budget_and_keeps_system_st
     let plain_look_system = rig.ai.last().system();
     assert!(!plain_look_system.contains("Today is "));
 
-    // With saved instructions: system stays identical, preview & result characters include prefix, budget respected.
+    // With saved instructions: system stays identical, preview text omits the wire-only prefix,
+    // preview & result characters still count the prefix, wire request has it, and budget is respected.
     let mut s = rig.core.ai_settings().unwrap();
     s.instructions = "Keep titles short.".into();
     rig.core.set_ai_settings(s, None).unwrap();
+    let expected_prefix = "<user_instructions>\nKeep titles short.\n</user_instructions>\n\n";
 
     for (task_req, expected_ans, plain_sys) in
         [(dates(&[&mail]), "NONE", &plain_dates_system), (look(&event_id), "NONE", &plain_look_system)]
     {
         let preview = rig.core.ai_sparkle_preview(task_req.clone()).unwrap();
-        assert!(preview.text.starts_with("<user_instructions>\nKeep titles short.\n</user_instructions>\n\n"));
-        assert_eq!(preview.characters as usize, preview.text.chars().count());
+        assert!(!preview.text.contains("<user_instructions>") && !preview.text.contains("Keep titles short."));
+        assert_eq!(preview.characters as usize, expected_prefix.chars().count() + preview.text.chars().count());
         assert!(preview.characters <= 60_000);
         rig.ai.answer(&[expected_ans]);
         let res = go(&rig, task_req).unwrap();
         let seen = rig.ai.last();
         assert_eq!(seen.system(), *plain_sys);
-        assert_eq!(seen.user(), preview.text);
+        assert!(seen.user().starts_with(expected_prefix));
+        assert_eq!(seen.user(), format!("{expected_prefix}{}", preview.text));
         assert_eq!(res.characters, preview.characters);
     }
     assert!(plain_look.text.contains("Today is "));
     assert!(plain_dates.characters <= 60_000);
 
-    // CheckTheMail also counts preferences in preview/result and keeps total within budget.
+    // CheckTheMail also omits instructions from preview text, sends them on the wire, and stays within budget.
     let preview = rig.core.ai_sparkle_preview(check(&task_id, &mail)).unwrap();
-    assert!(preview.text.starts_with("<user_instructions>\nKeep titles short.\n</user_instructions>\n\n"));
-    assert_eq!(preview.characters as usize, preview.text.chars().count());
+    assert!(!preview.text.contains("<user_instructions>") && !preview.text.contains("Keep titles short."));
+    assert_eq!(preview.characters as usize, expected_prefix.chars().count() + preview.text.chars().count());
     assert!(preview.characters <= 60_000);
     rig.ai.answer(&["VERDICT | UNRELATED | Different topic"]);
     let res = go(&rig, check(&task_id, &mail)).unwrap();
     assert_eq!(res.characters, preview.characters);
-    assert_eq!(rig.ai.last().user(), preview.text);
+    assert!(rig.ai.last().user().starts_with(expected_prefix));
+    assert_eq!(rig.ai.last().user(), format!("{expected_prefix}{}", preview.text));
+
+    // ReplyIdeas (via ai_prepare) also omits instructions from preview text while sending them on the wire.
+    let ideas_req = AiSparkle::ReplyIdeas { message_id: mail.clone() };
+    let preview = rig.core.ai_sparkle_preview(ideas_req.clone()).unwrap();
+    assert!(!preview.text.contains("<user_instructions>") && !preview.text.contains("Keep titles short."));
+    assert_eq!(preview.characters as usize, expected_prefix.chars().count() + preview.text.chars().count());
+    rig.ai.answer(&["- Sounds good\n- Let's reschedule"]);
+    let res = go(&rig, ideas_req).unwrap();
+    assert_eq!(res.characters, preview.characters);
+    assert!(rig.ai.last().user().starts_with(expected_prefix));
+    assert_eq!(rig.ai.last().user(), format!("{expected_prefix}{}", preview.text));
 }

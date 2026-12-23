@@ -204,20 +204,20 @@ fn base64_lines(bytes: &[u8]) -> String {
     out
 }
 
+/// RFC 5322 hard physical line limit (octets, excluding CRLF).
+const MAX_HEADER_LINE: usize = 998;
+/// RFC 5322 recommended folding width (octets, excluding CRLF).
+const FOLD_LINE: usize = 78;
+
 /// Drops control characters (including CR, LF and NUL) so header text cannot inject lines.
 fn clean_header_text(s: &str) -> String {
     s.chars().filter(|c| !c.is_control()).collect()
 }
 
-/// A header value for text that may not be ASCII: space-separated RFC 2047 encoded words.
-/// Folding is left to [`header_line`]. Each chunk is at most 42 UTF-8 bytes (never splitting a
-/// character), so every encoded word is at most 68 characters (under RFC 2047's 75-char limit)
-/// and fits on the first line of `Subject:`, `From:`, `To:`, `Cc:` and `Reply-To:`.
-fn encode_text(text: &str) -> String {
-    let clean = clean_header_text(text);
-    if is_plain_ascii(&clean) {
-        return clean;
-    }
+/// Space-separated RFC 2047 UTF-8 Base64 encoded words. Each chunk is at most 42 UTF-8 bytes
+/// (never splitting a character), so every encoded word is at most 68 characters (under RFC 2047's
+/// 75-char limit) and folds cleanly onto [`FOLD_LINE`]-column lines.
+fn rfc2047_encode(clean: &str) -> String {
     let mut words: Vec<String> = Vec::new();
     let mut chunk = String::new();
     for c in clean.chars() {
@@ -230,6 +230,36 @@ fn encode_text(text: &str) -> String {
         words.push(chunk);
     }
     words.iter().map(|w| format!("=?UTF-8?B?{}?=", STANDARD.encode(w.as_bytes()))).collect::<Vec<_>>().join(" ")
+}
+
+fn max_line_len(folded: &str) -> usize {
+    folded.strip_suffix("\r\n").unwrap_or(folded).split("\r\n").map(str::len).max().unwrap_or(0)
+}
+
+/// Whether `clean` (already plain ASCII) folds under [`MAX_HEADER_LINE`] for header `name` without
+/// forcing a bare `Name:` line for an over-long first token.
+fn fits_plain_header(name: &str, clean: &str) -> bool {
+    let folded = header_line(name, clean);
+    let max_len = max_line_len(&folded);
+    if max_len > MAX_HEADER_LINE {
+        return false;
+    }
+    let first = folded.strip_suffix("\r\n").unwrap_or(&folded).split("\r\n").next().unwrap_or("");
+    if first.len() == name.len() + 1 && !clean.is_empty() && max_len > FOLD_LINE {
+        return false;
+    }
+    true
+}
+
+/// A header value for unstructured text (such as `Subject:`): plain ASCII when it can be folded
+/// within [`MAX_HEADER_LINE`], otherwise space-separated RFC 2047 encoded words. Folding is left
+/// to [`header_line`].
+fn encode_text(text: &str) -> String {
+    let clean = clean_header_text(text);
+    if is_plain_ascii(&clean) && fits_plain_header("Subject", &clean) {
+        return clean;
+    }
+    rfc2047_encode(&clean)
 }
 
 /// `Name: value`, folded at spaces onto CRLF lines of at most 78 columns where foldable.
@@ -254,7 +284,12 @@ fn header_line(name: &str, value: &str) -> String {
         let tok = &clean[tok_start..i];
         if first {
             first = false;
-            if !tok.is_empty() && line.len() + 1 + ws.len() + tok.len() > 78 && 1 + ws.len() + tok.len() <= 78 {
+            let on_first = line.len() + 1 + ws.len() + tok.len();
+            let folded_len = 1 + ws.len() + tok.len();
+            let should_fold = !tok.is_empty()
+                && ((on_first > FOLD_LINE && folded_len <= FOLD_LINE)
+                    || (on_first > MAX_HEADER_LINE && folded_len <= MAX_HEADER_LINE));
+            if should_fold {
                 out.push_str(&line);
                 out.push_str("\r\n");
                 line.clear();
@@ -263,7 +298,7 @@ fn header_line(name: &str, value: &str) -> String {
             line.push_str(ws);
             line.push_str(tok);
         } else {
-            if !tok.is_empty() && line.len() + ws.len() + tok.len() > 78 {
+            if !tok.is_empty() && line.len() + ws.len() + tok.len() > FOLD_LINE {
                 out.push_str(&line);
                 out.push_str("\r\n");
                 line.clear();
@@ -285,13 +320,20 @@ fn address_text(a: &Addr) -> String {
         return email;
     }
     let shown = if is_plain_ascii(name) {
-        if name.chars().any(|c| "\"(),.:;<>@[]\\".contains(c)) {
+        let plain = if name.chars().any(|c| "\"(),.:;<>@[]\\".contains(c)) {
             format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
         } else {
             name.to_string()
+        };
+        // If the plain or quoted display name cannot be folded under the hard line limit, encode
+        // the raw unescaped display name as RFC 2047 encoded words (never an escaped quoted string).
+        if fits_plain_header("From", &plain) {
+            plain
+        } else {
+            rfc2047_encode(name)
         }
     } else {
-        encode_text(name)
+        rfc2047_encode(name)
     };
     format!("{shown} <{email}>")
 }
@@ -300,21 +342,95 @@ fn address_list(list: &[Addr]) -> String {
     list.iter().map(address_text).collect::<Vec<_>>().join(", ")
 }
 
-/// A parameter such as `filename`: plain when ASCII, RFC 2231 when not.
-fn param(name: &str, value: &str) -> String {
+fn rfc2231_push_char(out: &mut String, c: char) {
+    let mut buf = [0u8; 4];
+    for &b in c.encode_utf8(&mut buf).as_bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            out.push(b as char);
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+}
+
+fn rfc2231_encode(value: &str) -> String {
+    let mut encoded = String::new();
+    for c in value.chars() {
+        rfc2231_push_char(&mut encoded, c);
+    }
+    encoded
+}
+
+fn param_single(name: &str, value: &str) -> String {
     if is_plain_ascii(value) {
         format!("{name}=\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
     } else {
-        let mut encoded = String::new();
-        for b in value.bytes() {
-            if b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
-                encoded.push(b as char);
-            } else {
-                let _ = write!(encoded, "%{b:02X}");
-            }
-        }
-        format!("{name}*=UTF-8''{encoded}")
+        format!("{name}*=UTF-8''{}", rfc2231_encode(value))
     }
+}
+
+/// RFC 2231 folded continuations (`name*0*=UTF-8''...;\r\n name*1*=...`), each physical line at
+/// most [`FOLD_LINE`] columns (including a leading space and trailing `;`), never splitting a
+/// UTF-8 character or a `%XX` escape.
+fn rfc2231_continuations(name: &str, value: &str) -> String {
+    let mut sections: Vec<String> = Vec::new();
+    let mut chars = value.chars().peekable();
+    let mut index = 0usize;
+    while chars.peek().is_some() || index == 0 {
+        let head = if index == 0 { format!("{name}*0*=UTF-8''") } else { format!("{name}*{index}*=") };
+        let budget = FOLD_LINE.saturating_sub(1 + head.len() + 1);
+        let mut chunk = String::new();
+        while let Some(&c) = chars.peek() {
+            let mut piece = String::new();
+            rfc2231_push_char(&mut piece, c);
+            if !chunk.is_empty() && chunk.len() + piece.len() > budget {
+                break;
+            }
+            chunk.push_str(&piece);
+            chars.next();
+        }
+        sections.push(format!("{head}{chunk}"));
+        index += 1;
+        if chars.peek().is_none() {
+            break;
+        }
+    }
+    sections.join(";\r\n ")
+}
+
+/// A parameter such as `filename`: plain when ASCII, RFC 2231 when not, and RFC 2231 folded
+/// continuations when the single-line form would exceed [`MAX_HEADER_LINE`].
+fn param(name: &str, value: &str) -> String {
+    let single = param_single(name, value);
+    if single.len() <= MAX_HEADER_LINE {
+        single
+    } else {
+        rfc2231_continuations(name, value)
+    }
+}
+
+/// A MIME header line `{prefix}{param}\r\n`, folding into RFC 2231 continuations when the
+/// single-line form would exceed [`MAX_HEADER_LINE`]. `prefix` ends with `"; "`.
+fn param_header(prefix: &str, name: &str, value: &str) -> String {
+    let single = param_single(name, value);
+    if prefix.len() + single.len() <= MAX_HEADER_LINE {
+        format!("{prefix}{single}\r\n")
+    } else {
+        format!("{}\r\n {}\r\n", prefix.trim_end(), rfc2231_continuations(name, value))
+    }
+}
+
+/// A `<id>` token for `Message-ID`, `In-Reply-To` or `References` that is clean ASCII without
+/// whitespace and fits on a line of at most [`MAX_HEADER_LINE`] columns, else `None`.
+fn msg_id_token(raw: &str) -> Option<String> {
+    let clean = clean_header_text(raw.trim());
+    if clean.is_empty() || !is_plain_ascii(&clean) || clean.bytes().any(|b| b == b' ' || b == b'<' || b == b'>') {
+        return None;
+    }
+    if clean.len() + 3 > MAX_HEADER_LINE {
+        return None;
+    }
+    Some(format!("<{clean}>"))
 }
 
 fn text_entity(text: &str) -> Entity {
@@ -336,19 +452,21 @@ fn content_entity(text: &str, files: &[File]) -> Entity {
     body.extend_from_slice(&first.bytes());
     for file in files {
         let mime = file.mime_type.trim();
-        let kind =
-            if mime.is_empty() || !mime.contains('/') || mime.bytes().any(|b| !(0x21..=0x7e).contains(&b) || b == b';')
-            {
-                "application/octet-stream"
-            } else {
-                mime
-            };
+        let kind = if mime.is_empty()
+            || !mime.contains('/')
+            || mime.len() > 255
+            || mime.bytes().any(|b| !(0x21..=0x7e).contains(&b) || b == b';')
+        {
+            "application/octet-stream"
+        } else {
+            mime
+        };
         body.extend_from_slice(format!("--{b}\r\n").as_bytes());
         body.extend_from_slice(
             format!(
-                "Content-Type: {kind}; {}\r\nContent-Transfer-Encoding: base64\r\nContent-Disposition: attachment; {}\r\n\r\n",
-                param("name", &file.name),
-                param("filename", &file.name)
+                "{}Content-Transfer-Encoding: base64\r\n{}\r\n",
+                param_header(&format!("Content-Type: {kind}; "), "name", &file.name),
+                param_header("Content-Disposition: attachment; ", "filename", &file.name),
             )
             .as_bytes(),
         );
@@ -731,7 +849,8 @@ fn date_text(at: i64) -> String {
 /// A fresh Message-ID (no brackets) for a sender address.
 pub fn new_message_id(sender: &str) -> String {
     let domain = sender.rsplit_once('@').map_or("localhost", |(_, d)| d.trim());
-    format!("{}@{}", random_hex(16), if domain.is_empty() { "localhost" } else { domain })
+    let domain = if domain.is_empty() || domain.len() > 255 || !is_plain_ascii(domain) { "localhost" } else { domain };
+    format!("{}@{domain}", random_hex(16))
 }
 
 /// Writes the finished message: the outer headers, then the protected entity. Nothing is left out
@@ -791,24 +910,34 @@ pub fn build(headers: &Headers, text: &str, files: &[File], protect: &Protect<'_
     }
     out.push_str(&header_line("Subject", &encode_text(&headers.subject)));
     out.push_str(&header_line("Date", &date_text(headers.date)));
-    out.push_str(&format!("Message-ID: <{}>\r\n", clean_header_text(headers.message_id.trim())));
-    if !headers.in_reply_to.is_empty() {
-        let list: Vec<String> =
-            headers.in_reply_to.iter().map(|i| format!("<{}>", clean_header_text(i.trim()))).collect();
-        out.push_str(&header_line("In-Reply-To", &list.join(" ")));
+    let mid = msg_id_token(&headers.message_id)
+        .or_else(|| msg_id_token(&new_message_id(&headers.from.email)))
+        .unwrap_or_else(|| format!("<{}@localhost>", random_hex(16)));
+    if "Message-ID: ".len() + mid.len() <= MAX_HEADER_LINE {
+        out.push_str(&format!("Message-ID: {mid}\r\n"));
+    } else {
+        out.push_str(&format!("Message-ID:\r\n {mid}\r\n"));
     }
-    if !headers.references.is_empty() {
-        let list: Vec<String> =
-            headers.references.iter().map(|i| format!("<{}>", clean_header_text(i.trim()))).collect();
-        out.push_str(&header_line("References", &list.join(" ")));
+    let in_reply_to: Vec<String> = headers.in_reply_to.iter().filter_map(|i| msg_id_token(i)).collect();
+    if !in_reply_to.is_empty() {
+        out.push_str(&header_line("In-Reply-To", &in_reply_to.join(" ")));
+    }
+    let references: Vec<String> = headers.references.iter().filter_map(|i| msg_id_token(i)).collect();
+    if !references.is_empty() {
+        out.push_str(&header_line("References", &references.join(" ")));
     }
     out.push_str("MIME-Version: 1.0\r\n");
     if let Some((addr, keydata)) = &protect.autocrypt {
         let addr = clean_header_text(addr.trim());
-        let encoded = STANDARD.encode(keydata);
-        let folded: Vec<&str> =
-            encoded.as_bytes().chunks(72).map(|c| std::str::from_utf8(c).unwrap_or_default()).collect();
-        out.push_str(&format!("Autocrypt: addr={addr}; keydata=\r\n {}\r\n", folded.join("\r\n ")));
+        if !addr.is_empty()
+            && is_plain_ascii(&addr)
+            && "Autocrypt: addr=".len() + addr.len() + "; keydata=".len() <= MAX_HEADER_LINE
+        {
+            let encoded = STANDARD.encode(keydata);
+            let folded: Vec<&str> =
+                encoded.as_bytes().chunks(72).map(|c| std::str::from_utf8(c).unwrap_or_default()).collect();
+            out.push_str(&format!("Autocrypt: addr={addr}; keydata=\r\n {}\r\n", folded.join("\r\n ")));
+        }
     }
     out.push_str(&entity.headers);
     out.push_str("\r\n");

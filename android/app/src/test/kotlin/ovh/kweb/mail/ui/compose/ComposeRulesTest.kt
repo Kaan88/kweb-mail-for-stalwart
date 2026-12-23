@@ -8,7 +8,10 @@ import uniffi.kweb_core.PendingSend
 import uniffi.kweb_core.Address
 import uniffi.kweb_core.Attachment
 import uniffi.kweb_core.Draft
+import uniffi.kweb_core.FormatKind
+import uniffi.kweb_core.Identity
 import uniffi.kweb_core.Protection
+import uniffi.kweb_core.TextFormat
 
 class ComposeRulesTest {
     private fun pending(id: String, sendAt: Long) = PendingSend(id, "s", sendAt, unsureUntil = 0, takingBack = false)
@@ -22,7 +25,13 @@ class ComposeRulesTest {
         forward: Boolean = false,
         serverId: String? = null,
         sendError: String? = null,
-    ) = Draft("d1", "i1", to, emptyList(), emptyList(), subject, body, attachments, source, forward, serverId, sendError, 0, Protection(false, false, false))
+        identityId: String = "i1",
+        formats: List<TextFormat> = emptyList(),
+        edited: Boolean = false,
+    ) = Draft("d1", identityId, to, emptyList(), emptyList(), subject, body, attachments, source, forward, serverId, sendError, 0, Protection(false, false, false), formats, edited)
+
+    private fun identity(id: String, signature: String = "") =
+        Identity(id, "Me", "$id@example.test", signature, "")
 
     private val someone = Address("", "a@b.c")
     private val file = Attachment("blob", "a.pdf", "application/pdf", 10u, null, false)
@@ -74,8 +83,44 @@ class ComposeRulesTest {
     }
 
     @Test fun anUntouchedNewMessageWithOnlyASignatureIsDiscarded() {
-        val opened = draft(body = "\n-- \nKaan")
-        assertTrue(ComposeRules.discardsOnLeave(opened, opened.copy()))
+        val ids = listOf(identity("i1", "Kaan\r\n"))
+        val opened = draft(body = "\n\n-- \nKaan")
+        assertTrue(ComposeRules.discardsOnLeave(opened, opened.copy(), identities = ids))
+        // With a prefilled recipient and only the signature, still untouched.
+        assertTrue(ComposeRules.discardsOnLeave(opened, opened.copy(to = listOf(someone)), someone, ids))
+        // When identities are missing, a non-empty body is kept (when in doubt keep the draft).
+        assertFalse(ComposeRules.discardsOnLeave(opened, opened.copy(), identities = emptyList()))
+    }
+
+    @Test fun aReopenedDraftWithOnlyUserTextIsNeverDiscarded() {
+        val ids = listOf(identity("i1", "Kaan"), identity("i2", "Work"))
+        // Offline or to-be-encrypted draft reopened after closing (Search shortcut) or process death.
+        val withText = draft(body = "Hello there", edited = true)
+        assertFalse(ComposeRules.discardsOnLeave(withText, withText.copy(), identities = ids))
+        assertFalse(StartedFromShare.discards("d1", withText, withText.copy(), null, ids))
+        // Even if the text includes the signature, user words above it keep the draft.
+        val withTextAndSig = draft(body = "Hello\n\n-- \nKaan", edited = true)
+        assertFalse(ComposeRules.discardsOnLeave(withTextAndSig, withTextAndSig.copy(), identities = ids))
+        // Even without the edited flag, text that is not the sender's starting signature is kept.
+        val textNotSig = draft(body = "Hello", edited = false)
+        assertFalse(ComposeRules.discardsOnLeave(textNotSig, textNotSig.copy(), identities = ids))
+    }
+
+    @Test fun formatsAndChangedIdentityKeepTheDraft() {
+        val ids = listOf(identity("i1", "Kaan"), identity("i2", "Work"))
+        val bold = TextFormat(FormatKind.BOLD, 0u, 4u, null)
+        // Formatting alone keeps the draft, even if the body matches the signature.
+        val formatted = draft(body = "\n\n-- \nKaan", formats = listOf(bold))
+        assertFalse(ComposeRules.discardsOnLeave(formatted, formatted.copy(), identities = ids))
+        // Changing identity on the same opening keeps the draft.
+        val opened = draft(identityId = "i1", body = "\n\n-- \nKaan")
+        assertFalse(ComposeRules.discardsOnLeave(opened, opened.copy(identityId = "i2", body = "\n\n-- \nWork"), identities = ids))
+        // After change_sender saved the draft (edited = true) and the screen reopened, it stays kept.
+        val reopenedAfterIdentityChange = draft(identityId = "i2", body = "\n\n-- \nWork", edited = true)
+        assertFalse(ComposeRules.discardsOnLeave(reopenedAfterIdentityChange, reopenedAfterIdentityChange.copy(), identities = ids))
+        // A body holding another identity's signature is not blank for this sender.
+        val wrongSig = draft(identityId = "i2", body = "\n\n-- \nKaan", edited = false)
+        assertFalse(ComposeRules.discardsOnLeave(wrongSig, wrongSig.copy(), identities = ids))
     }
 
     @Test fun aNewMessageThatWasWrittenInIsKept() {

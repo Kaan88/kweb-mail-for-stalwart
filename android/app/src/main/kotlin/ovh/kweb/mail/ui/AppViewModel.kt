@@ -464,9 +464,14 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
         )
     }
 
-    /** A message was handed over for sending: back to the list. */
-    fun sent() {
-        stackFlow.update { BackStack.afterSend(it, HomeSetting.enabled.value) }
+    /** A message was handed over for sending: close its compose screen(s), keeping any other draft underneath. */
+    fun sent(draftId: String) {
+        stackFlow.update { BackStack.afterSend(it, draftId, HomeSetting.enabled.value) }
+    }
+
+    /** Leaving a compose screen (back, close, discard, send later): close its screen(s) without touching another draft. */
+    fun leaveCompose(draftId: String) {
+        stackFlow.update { BackStack.afterSend(it, draftId, HomeSetting.enabled.value) }
     }
 
     /**

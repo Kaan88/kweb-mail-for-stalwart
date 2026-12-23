@@ -160,7 +160,7 @@ impl Core {
             is_cut: prep.prepared.is_cut,
             senders: prep.senders,
             reads_mail: prep.reads_mail,
-            text: prep.prepared.user,
+            text: prep.prepared.preview_text().to_string(),
         })
     }
 

@@ -1379,6 +1379,7 @@ mod tests {
             updated_at: 0,
             protection: Default::default(),
             formats: Vec::new(),
+            edited: false,
         };
         assert!(matches!(check_recipients(&d), Err(Error::Invalid { .. })));
         d.bcc = vec![addr("", "hidden@x.org")];

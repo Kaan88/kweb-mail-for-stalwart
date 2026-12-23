@@ -292,10 +292,12 @@ object BackStack {
     fun forCompose(draftId: String): List<Route> = initial + Route.Compose(draftId)
 
     /**
-     * After a message was sent: back to where it was written from (a thread, a contact, the list), as the
-     * sending bar with Undo is shown over every screen. Every compose screen on top goes (one opened by an
-     * Undo over another is the same message's); a stack of nothing else is the list.
+     * After the message [draftId] was sent (or left): back to where it was written from (a thread,
+     * a contact, another message being written, the list), as the sending bar with Undo is shown
+     * over every screen. Only compose screens on top that belong to [draftId] go (for instance, one
+     * opened by an Undo over an earlier screen of the same draft), leaving any other draft
+     * underneath open; a stack of nothing else is the list.
      */
-    fun afterSend(stack: List<Route>, homeOn: Boolean = false): List<Route> =
-        withBase(stack.dropLastWhile { it is Route.Compose }.ifEmpty { initial }, homeOn)
+    fun afterSend(stack: List<Route>, draftId: String, homeOn: Boolean = false): List<Route> =
+        withBase(stack.dropLastWhile { it is Route.Compose && it.draftId == draftId }.ifEmpty { initial }, homeOn)
 }

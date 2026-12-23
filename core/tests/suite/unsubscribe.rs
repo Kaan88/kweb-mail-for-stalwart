@@ -363,7 +363,7 @@ fn leaving_by_mail_sends_from_the_identity_the_newsletter_came_to() {
         assert!(rig.core.pending_sends().unwrap().is_empty());
     }
 
-    // 5. Message not in cache (cannot be read): falls back to the default identity.
+    // 5. Message not in cache: recipients are asked from the server, so the right identity is used.
     let uncached = rig.server.deliver("News", "news@lists.example.org", "Uncached", "News.");
     rig.server.set_recipients(&uncached, &[("Lists Alias", "lists@example.test")], &[]);
     rig.server.set_unsubscribe_headers(
@@ -376,8 +376,53 @@ fn leaving_by_mail_sends_from_the_identity_the_newsletter_came_to() {
     let sent = rig.server.submissions();
     assert_eq!(sent.len(), cases.len() + 1);
     let sub = &sent[cases.len()];
-    assert_eq!(sub.identity_id, "i1", "uncached message falls back to default identity");
-    assert_eq!(rig.server.view(&sub.email_id).from, ("Default Me".to_string(), USERNAME.to_string()));
+    assert_eq!(sub.identity_id, "i2", "uncached message asks the server for its recipients");
+    assert_eq!(rig.server.view(&sub.email_id).from, ("Lists Alias".to_string(), "lists@example.test".to_string()));
+
+    // 6. Failed delivery-header lookup with multiple identities: sends nothing and returns an error.
+    let bcc_list = rig.server.deliver("News", "news@lists.example.org", "Bcc List", "News.");
+    rig.server.set_recipients(&bcc_list, &[("Subscribers", "subs@lists.example.org")], &[]);
+    rig.server.set_delivery_headers(&bcc_list, &[("Delivered-To", "lists@example.test")]);
+    rig.server.set_unsubscribe_headers(&bcc_list, Some("<mailto:leave-fail@lists.example.org?subject=bye-fail>"), None);
+    rig.sync();
+    // Fetch body into cache so To/Cc are cached (no identity match) and delivery headers must be asked.
+    let _ = rig.core.message_body(bcc_list.clone()).unwrap();
+    rig.server.set_delivery_headers_fail(true);
+    let err = rig.core.unsubscribe(bcc_list.clone()).unwrap_err();
+    assert!(matches!(err, Error::Invalid { .. }), "expected Invalid, got {err:?}");
+    let msg = err.to_string().to_lowercase();
+    assert!(msg.contains("which address") && msg.contains("try again"), "{err}");
+    assert_eq!(rig.server.submissions().len(), cases.len() + 1, "nothing sent on failed delivery lookup");
+    assert!(rig.core.drafts().unwrap().is_empty());
+
+    // 7. Uncached message when server recipient/delivery lookup fails: sends nothing and returns an error.
+    let uncached_fail = rig.server.deliver("News", "news@lists.example.org", "Uncached Fail", "News.");
+    rig.server.set_recipients(&uncached_fail, &[("Lists Alias", "lists@example.test")], &[]);
+    rig.server.set_unsubscribe_headers(
+        &uncached_fail,
+        Some("<mailto:leave-ufail@lists.example.org?subject=bye-ufail>"),
+        None,
+    );
+    let err = rig.core.unsubscribe(uncached_fail).unwrap_err();
+    assert!(matches!(err, Error::Invalid { .. }), "expected Invalid, got {err:?}");
+    assert_eq!(rig.server.submissions().len(), cases.len() + 1, "nothing sent when uncached lookup fails");
+    rig.server.set_delivery_headers_fail(false);
+
+    // 8. With only one identity: nothing is looked up, so a failing delivery lookup does not stop it.
+    rig.server.set_identities(&[("i1", "Default Me", USERNAME, "")]);
+    let single_uncached = rig.server.deliver("News", "news@lists.example.org", "Single Id", "News.");
+    rig.server.set_recipients(&single_uncached, &[("Subscribers", "subs@lists.example.org")], &[]);
+    rig.server.set_unsubscribe_headers(
+        &single_uncached,
+        Some("<mailto:leave-single@lists.example.org?subject=bye-single>"),
+        None,
+    );
+    rig.server.set_delivery_headers_fail(true);
+    rig.core.unsubscribe(single_uncached).unwrap();
+    rig.sync();
+    let sent = rig.server.submissions();
+    assert_eq!(sent.len(), cases.len() + 2);
+    assert_eq!(sent.last().unwrap().identity_id, "i1");
 }
 
 #[test]

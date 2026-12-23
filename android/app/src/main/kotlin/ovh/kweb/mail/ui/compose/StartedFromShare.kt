@@ -16,6 +16,11 @@ object StartedFromShare {
     fun has(draftId: String): Boolean = draftId in ids
 
     /** The discard rule of [ComposeRules.discardsOnLeave], except for a draft that came from a share. */
-    fun discards(draftId: String, opened: uniffi.kweb_core.Draft, now: uniffi.kweb_core.Draft, prefill: uniffi.kweb_core.Address?): Boolean =
-        !has(draftId) && ComposeRules.discardsOnLeave(opened, now, prefill)
+    fun discards(
+        draftId: String,
+        opened: uniffi.kweb_core.Draft,
+        now: uniffi.kweb_core.Draft,
+        prefill: uniffi.kweb_core.Address?,
+        identities: List<uniffi.kweb_core.Identity> = emptyList(),
+    ): Boolean = !has(draftId) && ComposeRules.discardsOnLeave(opened, now, prefill, identities)
 }

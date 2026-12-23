@@ -2907,7 +2907,9 @@ impl Core {
     }
 
     /// The request by mail: a plain message from the identity the mail came to (chosen as a reply
-    /// chooses it; else the default identity), with no delay.
+    /// chooses it; else the default identity), with no delay. With one identity nothing is looked
+    /// up; with more than one, a failed read or failed delivery-header lookup sends nothing so the
+    /// list is never given another of the user's addresses.
     fn send_unsubscribe_mail(&self, message_id: &str, mail: crate::unsubscribe::MailRequest) -> Result<()> {
         let account_id = self.account_id()?;
         self.refresh_identities_for_draft(&account_id);
@@ -2915,12 +2917,10 @@ impl Core {
         if identities.is_empty() {
             return Err(Error::invalid("The account has no address to send from."));
         }
-        let identity = match self.source(&account_id, message_id) {
-            Ok((header, body)) => {
-                let delivered = self.delivered_to(&identities, &header, &body);
-                compose::reply_identity(&body, &identities, Some(&delivered))
-            }
-            Err(_) => identities.first(),
+        let identity = if identities.len() == 1 {
+            identities.first()
+        } else {
+            self.unsubscribe_identity(&account_id, message_id, &identities)?
         };
         let (id, at) = (compose::new_id()?, now());
         let mut draft = compose::plain_from(identity, id.clone(), at);
@@ -2933,6 +2933,49 @@ impl Core {
             // Nothing was sent: the blank draft must not stay behind in Drafts.
             let _ = self.discard_draft(id);
         })
+    }
+
+    /// Which identity of a multi-identity account sends an unsubscribe mail for `message_id`.
+    /// Checks cached recipients first; asks the server for delivery headers (or recipients +
+    /// delivery headers when the message is not in the cache). Refuses with `Error::Invalid` on
+    /// any read/lookup failure rather than silently leaking another identity; falls back to the
+    /// default identity only when the lookup succeeded and no identity matched.
+    fn unsubscribe_identity<'a>(
+        &self,
+        account_id: &str,
+        message_id: &str,
+        identities: &'a [Identity],
+    ) -> Result<Option<&'a Identity>> {
+        let unknown = || Error::invalid("Could not find out which address the list wrote to. Try again.");
+        let cached = self.store.get_body(account_id, message_id).map_err(|_| unknown())?;
+        let (recipients, delivered) = match cached {
+            Some(body) => {
+                let recipients = [body.to.as_slice(), body.cc.as_slice()].concat();
+                if compose::rules::is_sent_to_an_identity(identities, &recipients) {
+                    (recipients, Vec::new())
+                } else {
+                    let delivered = match self
+                        .with_connection_within(Some(DELIVERY_HEADERS_BUDGET), |conn| async move {
+                            conn.delivery_addresses_strict(message_id).await
+                        }) {
+                        Ok(Some(list)) => list,
+                        Ok(None) => return Err(unknown()),
+                        Err(e @ Error::SignInNeeded { .. }) => return Err(e),
+                        Err(_) => return Err(unknown()),
+                    };
+                    (recipients, delivered)
+                }
+            }
+            None => match self.with_connection_within(Some(DELIVERY_HEADERS_BUDGET), |conn| async move {
+                conn.delivery_recipients(message_id).await
+            }) {
+                Ok(Some((recipients, delivered))) => (recipients, delivered),
+                Ok(None) => return Err(unknown()),
+                Err(e @ Error::SignInNeeded { .. }) => return Err(e),
+                Err(_) => return Err(unknown()),
+            },
+        };
+        Ok(compose::rules::pick_identity_for_reply(identities, &recipients, &delivered))
     }
 
     /// The labels the user made, as kept.

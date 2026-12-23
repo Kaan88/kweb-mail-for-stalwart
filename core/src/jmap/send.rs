@@ -464,6 +464,13 @@ impl Connection {
     /// such message. One small `Email/get`, made only when a reply or forward is started and
     /// the mail's To and Cc did not say which identity answers.
     pub async fn delivery_addresses(&self, email_id: &str) -> Result<Vec<String>> {
+        Ok(self.delivery_addresses_strict(email_id).await?.unwrap_or_default())
+    }
+
+    /// Like [`Connection::delivery_addresses`], returning `None` when the server has no such
+    /// message (so callers that must not fall back on a missing message can tell it apart from a
+    /// message that simply carried no delivery header).
+    pub async fn delivery_addresses_strict(&self, email_id: &str) -> Result<Option<Vec<String>>> {
         const HEADERS: [&str; 3] = ["Delivered-To", "X-Original-To", "Envelope-To"];
         let property = |name: &str| format!("header:{name}:asText:all");
         let args = json!({
@@ -473,9 +480,37 @@ impl Connection {
         });
         let responses = self.call(&[MAIL_CAPABILITY], &[("Email/get", args)]).await?;
         let get = response(&responses, "Email/get")?;
-        let Some(email) = get["list"].get(0) else { return Ok(Vec::new()) };
+        let Some(email) = get["list"].get(0) else { return Ok(None) };
         let texts: Vec<String> = HEADERS.iter().flat_map(|name| strings(&email[property(name)])).collect();
-        Ok(crate::compose::rules::delivery_addresses(&texts))
+        Ok(Some(crate::compose::rules::delivery_addresses(&texts)))
+    }
+
+    /// The `To` and `Cc` recipients and the delivery-header addresses of `email_id`, in one small
+    /// `Email/get`. `None` when the server has no such message. Used for unsubscribe-by-mail when
+    /// the message is not in the local cache, so an uncached message can still be matched to the
+    /// right identity without falling back blindly.
+    pub async fn delivery_recipients(&self, email_id: &str) -> Result<Option<(Vec<Address>, Vec<String>)>> {
+        const HEADERS: [&str; 3] = ["Delivered-To", "X-Original-To", "Envelope-To"];
+        let property = |name: &str| format!("header:{name}:asText:all");
+        let mut properties = vec!["to".to_string(), "cc".to_string()];
+        properties.extend(HEADERS.map(property));
+        let args = json!({
+            "accountId": self.account_id,
+            "ids": [email_id],
+            "properties": properties,
+        });
+        let responses = self.call(&[MAIL_CAPABILITY], &[("Email/get", args)]).await?;
+        let get = response(&responses, "Email/get")?;
+        let Some(email) = get["list"].get(0) else { return Ok(None) };
+        let mut recipients = Vec::new();
+        for field in ["to", "cc"] {
+            recipients.extend(email[field].as_array().into_iter().flatten().filter_map(|a| {
+                let address = a["email"].as_str()?.to_string();
+                Some(Address { name: a["name"].as_str().unwrap_or_default().to_string(), email: address })
+            }));
+        }
+        let texts: Vec<String> = HEADERS.iter().flat_map(|name| strings(&email[property(name)])).collect();
+        Ok(Some((recipients, crate::compose::rules::delivery_addresses(&texts))))
     }
 
     /// For each of these messages the other addresses it was sent to: its Cc and the addresses of its
@@ -873,6 +908,7 @@ mod tests {
             updated_at: 0,
             protection: Default::default(),
             formats: Vec::new(),
+            edited: false,
         }
     }
 

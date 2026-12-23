@@ -765,3 +765,220 @@ fn protected_messages_with_long_non_ascii_headers_and_attachments_round_trip() {
     assert_eq!(out.view.signature, SignatureState::Verified, "{:?}", out.view);
     assert_eq!(out.view.content.as_ref().unwrap().attachments[0].name, long_filename);
 }
+
+/// Checks that EVERY physical line of the entire built message (headers and body) is at most 998
+/// bytes (excluding CRLF), and that outer headers satisfy all wire invariants.
+fn assert_whole_message_under_998(raw: &[u8]) {
+    assert_valid_wire_headers(raw);
+    for (idx, line) in raw.split(|&b| b == b'\n').enumerate() {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        assert!(line.len() <= 998, "physical line {idx} exceeds 998 bytes ({} bytes)", line.len());
+    }
+}
+
+#[test]
+fn overlong_headers_and_filenames_stay_under_998_and_round_trip() {
+    let alice = alice_secret();
+    let (bob_pub, alice_pub) = (bob_public(), alice_public());
+    let bob = pgp_secret("bob.sec.asc", "bob", None);
+    let (cert, pkcs8) = (carol_cert(), carol_pkcs8());
+    let carol = carol_secret();
+
+    // Cases covering: 1,000+ ASCII without space, long run of spaces, quotes/commas/backslashes,
+    // Turkish, emoji, and mixed input.
+    let cases: Vec<(&str, String, String, String)> = vec![
+        ("ascii-unspaced", "A".repeat(1_050), "N".repeat(1_020), format!("{}.txt", "f".repeat(1_010))),
+        (
+            "long-spaces",
+            format!("Start{}End", " ".repeat(1_050)),
+            format!("First{}Last", " ".repeat(1_020)),
+            format!("file{}name.pdf", " ".repeat(400)),
+        ),
+        (
+            "ascii-quoted-specials",
+            format!("Subject \"quoted\" \\ {}", "S".repeat(1_000)),
+            format!("Doe, \"Jane\" \\ {}", "D".repeat(1_000)),
+            format!("report \"final\" \\ {}.txt", "r".repeat(1_000)),
+        ),
+        (
+            "turkish",
+            "ĞÜŞİÖÇğüşıöç".repeat(120),
+            "Çağrı Şebnem Öztürk ığüşöç ".repeat(45).trim().to_string(),
+            format!("{}.pdf", "şubat_faturası_ığüşöç_".repeat(30)),
+        ),
+        (
+            "emoji",
+            "🚀✨🔥🎉".repeat(150),
+            "👩‍💻🎉🚀 ".repeat(80).trim().to_string(),
+            format!("{}.png", "🎉🚀✨🔥_".repeat(45)),
+        ),
+        (
+            "mixed",
+            format!("Re: {} — şubat 🚀 {} end", "X".repeat(600), " ".repeat(500)),
+            format!("\"Müdür, Ali\" 🚀 {}", "M".repeat(980)),
+            format!("mixed_ASCII_ığüşöç_🚀_{}.bin", "z".repeat(400)),
+        ),
+    ];
+
+    let overlong_ref = format!("{}@example.test", "r".repeat(1_000));
+    let good_ref = "kept-ref@example.test".to_string();
+
+    for (label, subject, display_name, filename) in &cases {
+        let attachment = File {
+            name: filename.clone(),
+            mime_type: "application/octet-stream".into(),
+            bytes: b"payload bytes\r\n".to_vec(),
+        };
+        let h_pgp = Headers {
+            from: Addr { name: display_name.clone(), email: "alice@example.test".into() },
+            to: vec![Addr { name: display_name.clone(), email: "bob@example.test".into() }],
+            cc: vec![Addr { name: "Doe, Jane".into(), email: "jane@example.test".into() }],
+            subject: subject.clone(),
+            date: 1_767_323_045,
+            message_id: "ok-id@example.test".into(),
+            in_reply_to: vec![overlong_ref.clone(), good_ref.clone()],
+            references: vec![good_ref.clone(), overlong_ref.clone()],
+        };
+
+        // 1. OpenPGP signed
+        let raw = build::build(
+            &h_pgp,
+            "Body\n",
+            std::slice::from_ref(&attachment),
+            &Protect { sign: pgp_sign(&alice), encrypt: None, autocrypt: None, now: now() },
+        )
+        .unwrap();
+        assert_whole_message_under_998(&raw);
+        let msg = mail_parser::MessageParser::default().parse(&raw).expect("parse pgp signed");
+        assert_eq!(msg.subject(), Some(subject.as_str()), "pgp signed subject ({label})");
+        assert_eq!(
+            parsed_addrs(msg.from()),
+            vec![(display_name.clone(), "alice@example.test".into())],
+            "pgp signed from ({label})"
+        );
+        assert_eq!(
+            parsed_addrs(msg.to()),
+            vec![(display_name.clone(), "bob@example.test".into())],
+            "pgp signed to ({label})"
+        );
+        assert!(
+            msg.attachments().any(|a| a.attachment_name() == Some(filename.as_str())),
+            "pgp signed filename ({label})"
+        );
+        assert!(
+            !String::from_utf8_lossy(&raw).contains(&overlong_ref),
+            "over-long reference must be omitted ({label})"
+        );
+        assert!(String::from_utf8_lossy(&raw).contains(&format!("<{good_ref}>")), "valid reference kept ({label})");
+        let out = open(&raw, &[pgp_row("alice.pub.asc")], &[], None);
+        assert_eq!(out.view.signature, SignatureState::Verified, "pgp signed verify ({label})");
+
+        // 2. OpenPGP signed + encrypted
+        let raw = build::build(
+            &h_pgp,
+            "Secret body\n",
+            std::slice::from_ref(&attachment),
+            &Protect {
+                sign: pgp_sign(&alice),
+                encrypt: Some(Encrypt::Pgp { keys: vec![&bob_pub, &alice_pub], hide: false }),
+                autocrypt: None,
+                now: now(),
+            },
+        )
+        .unwrap();
+        assert_whole_message_under_998(&raw);
+        let msg = mail_parser::MessageParser::default().parse(&raw).expect("parse pgp encrypted");
+        assert_eq!(msg.subject(), Some(subject.as_str()), "pgp enc subject ({label})");
+        assert_eq!(
+            parsed_addrs(msg.from()),
+            vec![(display_name.clone(), "alice@example.test".into())],
+            "pgp enc from ({label})"
+        );
+        let out = open(&raw, &[pgp_row("alice.pub.asc")], std::slice::from_ref(&bob), Some("bob-pass"));
+        assert_eq!(out.view.encryption, EncryptionState::Decrypted, "pgp enc decrypt ({label})");
+        assert_eq!(out.view.signature, SignatureState::Verified, "pgp enc verify ({label})");
+        assert_eq!(out.view.content.as_ref().unwrap().attachments[0].name, *filename, "pgp enc filename ({label})");
+
+        // 3. S/MIME signed & 4. S/MIME signed + encrypted
+        let h_smime = Headers {
+            from: Addr { name: display_name.clone(), email: "carol@example.test".into() },
+            to: vec![Addr { name: display_name.clone(), email: "carol@example.test".into() }],
+            ..h_pgp.clone()
+        };
+        let raw = build::build(
+            &h_smime,
+            "S/MIME signed\n",
+            std::slice::from_ref(&attachment),
+            &Protect {
+                sign: Some(Signer::Smime { cert: &cert, pkcs8: &pkcs8 }),
+                encrypt: None,
+                autocrypt: None,
+                now: now(),
+            },
+        )
+        .unwrap();
+        assert_whole_message_under_998(&raw);
+        let msg = mail_parser::MessageParser::default().parse(&raw).expect("parse smime signed");
+        assert_eq!(msg.subject(), Some(subject.as_str()), "smime signed subject ({label})");
+        assert_eq!(
+            parsed_addrs(msg.from()),
+            vec![(display_name.clone(), "carol@example.test".into())],
+            "smime signed from ({label})"
+        );
+        assert!(
+            msg.attachments().any(|a| a.attachment_name() == Some(filename.as_str())),
+            "smime signed filename ({label})"
+        );
+        let out = open(&raw, &[cert_row("carol.crt.pem")], &[], None);
+        assert_eq!(out.view.signature, SignatureState::Verified, "smime signed verify ({label})");
+
+        let raw = build::build(
+            &h_smime,
+            "S/MIME encrypted\n",
+            std::slice::from_ref(&attachment),
+            &Protect {
+                sign: Some(Signer::Smime { cert: &cert, pkcs8: &pkcs8 }),
+                encrypt: Some(Encrypt::Smime { certs: vec![cert.as_slice()] }),
+                autocrypt: None,
+                now: now(),
+            },
+        )
+        .unwrap();
+        assert_whole_message_under_998(&raw);
+        let msg = mail_parser::MessageParser::default().parse(&raw).expect("parse smime encrypted");
+        assert_eq!(msg.subject(), Some(subject.as_str()), "smime enc subject ({label})");
+        assert_eq!(
+            parsed_addrs(msg.from()),
+            vec![(display_name.clone(), "carol@example.test".into())],
+            "smime enc from ({label})"
+        );
+        let out = open(&raw, &[cert_row("carol.crt.pem")], std::slice::from_ref(&carol), None);
+        assert_eq!(out.view.encryption, EncryptionState::Decrypted, "smime enc decrypt ({label})");
+        assert_eq!(out.view.signature, SignatureState::Verified, "smime enc verify ({label})");
+        assert_eq!(out.view.content.as_ref().unwrap().attachments[0].name, *filename, "smime enc filename ({label})");
+    }
+
+    // Over-long Message-ID is replaced rather than cut; all-over-long In-Reply-To/References are omitted cleanly.
+    let h_bad_ids = Headers {
+        from: Addr { name: "Alice".into(), email: "alice@example.test".into() },
+        to: vec![Addr { name: "Bob".into(), email: "bob@example.test".into() }],
+        cc: vec![],
+        subject: "Plain subject".into(),
+        date: 1_767_323_045,
+        message_id: format!("{}@example.test", "m".repeat(1_000)),
+        in_reply_to: vec![overlong_ref.clone()],
+        references: vec![overlong_ref],
+    };
+    let raw = build::build(
+        &h_bad_ids,
+        "Body\n",
+        &[],
+        &Protect { sign: pgp_sign(&alice), encrypt: None, autocrypt: None, now: now() },
+    )
+    .unwrap();
+    assert_whole_message_under_998(&raw);
+    let msg = mail_parser::MessageParser::default().parse(&raw).unwrap();
+    assert!(msg.message_id().is_some_and(|id| id.ends_with("@example.test") && id.len() < 100));
+    assert!(msg.in_reply_to().is_empty());
+    assert!(msg.references().is_empty());
+}
