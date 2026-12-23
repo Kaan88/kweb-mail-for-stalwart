@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="compose"
+        android:enabled="true"
+        android:icon="@mipmap/ic_shortcut_compose"
+        android:shortcutShortLabel="@string/shortcut_compose_short"
+        android:shortcutLongLabel="@string/shortcut_compose_long">
+        <intent
+            android:action="ovh.kweb.mail.action.COMPOSE"
+            android:targetPackage="ovh.kweb.mail"
+            android:targetClass="ovh.kweb.mail.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="search"
+        android:enabled="true"
+        android:icon="@mipmap/ic_shortcut_search"
+        android:shortcutShortLabel="@string/shortcut_search_short"
+        android:shortcutLongLabel="@string/shortcut_search_long">
+        <intent
+            android:action="ovh.kweb.mail.action.SEARCH"
+            android:targetPackage="ovh.kweb.mail"
+            android:targetClass="ovh.kweb.mail.MainActivity" />
+    </shortcut>
+</shortcuts>

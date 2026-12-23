@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="shortcut_compose_short">Compose</string>
+    <string name="shortcut_compose_long">New message</string>
+    <string name="shortcut_search_short">Search</string>
+    <string name="shortcut_search_long">Search mail</string>
+</resources>
