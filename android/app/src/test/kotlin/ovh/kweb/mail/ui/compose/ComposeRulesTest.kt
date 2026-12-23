@@ -34,6 +34,24 @@ class ComposeRulesTest {
         assertEquals(ComposeRules.Kind.Forward, ComposeRules.kind(draft(source = "m1", forward = true)))
     }
 
+    @Test fun originalAttachmentsAreOfferedOnlyForUnencryptedRepliesWhileMissing() {
+        val a = Attachment("b1", "a.pdf", "application/pdf", 10u, null, false)
+        val b = Attachment("b2", "b.txt", "text/plain", 5u, null, false)
+        val originals = listOf(a, b)
+        // Offered for a reply while none are attached yet.
+        assertTrue(ComposeRules.offersOriginalAttachments(ComposeRules.Kind.Reply, false, originals, emptyList()))
+        assertEquals(originals, ComposeRules.attachableOriginalFiles(ComposeRules.Kind.Reply, false, originals, emptyList()))
+        // Not offered for a new message, a forward, an encrypted original, or when there are no files.
+        assertFalse(ComposeRules.offersOriginalAttachments(ComposeRules.Kind.New, false, originals, emptyList()))
+        assertFalse(ComposeRules.offersOriginalAttachments(ComposeRules.Kind.Forward, false, originals, emptyList()))
+        assertFalse(ComposeRules.offersOriginalAttachments(ComposeRules.Kind.Reply, true, originals, emptyList()))
+        assertFalse(ComposeRules.offersOriginalAttachments(ComposeRules.Kind.Reply, false, emptyList(), emptyList()))
+        // Once all original files are attached, no longer offered.
+        assertFalse(ComposeRules.offersOriginalAttachments(ComposeRules.Kind.Reply, false, originals, originals))
+        // If one is removed, only the missing file is offered again.
+        assertEquals(listOf(a), ComposeRules.attachableOriginalFiles(ComposeRules.Kind.Reply, false, originals, listOf(b)))
+    }
+
     @Test fun contentIgnoresTheCoresBookkeeping() {
         val a = draft(body = "x")
         assertTrue(ComposeRules.sameContent(a, a.copy(serverId = "s", updatedAt = 99, sendError = "no")))

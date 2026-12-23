@@ -7,6 +7,7 @@
 use serde_json::{json, Map, Value};
 
 use super::{
+    clock::now_unix,
     errors::is_state_mismatch,
     jscal,
     send::{created_id, destroyed, response, CREATE_ID},
@@ -25,10 +26,11 @@ impl Connection {
     pub async fn delete_roles(&self, ids: &[String]) -> Result<Vec<EventRole>> {
         let account = self.calendar_account_id();
         let me = self.my_addresses().await?;
+        let now = now_unix();
         let mut out = Vec::new();
         for id in ids {
             let role = match self.event_get_in(&account, id).await {
-                Ok((event, _)) => jscal::delete_role(&event, &me),
+                Ok((event, _)) => jscal::delete_role_at(&event, &me, None, now),
                 Err(Error::Invalid { .. }) => DeleteRole::Alone,
                 Err(e @ Error::SignInNeeded { .. }) => return Err(e),
                 Err(_) => DeleteRole::Unknown,
@@ -74,7 +76,8 @@ impl Connection {
                 Err(Error::Invalid { .. }) => return Ok(None),
                 Err(e) => return Err(e),
             };
-            let notify = item.notify_guests && jscal::organises_with_guests(&event, me);
+            let notify = item.notify_guests
+                && jscal::organises_with_guests(&event, me, item.recurrence_id.as_deref(), now_unix());
             if let Some(rid) = item.recurrence_id.as_deref() {
                 let previous = event["recurrenceOverrides"].get(rid).cloned().unwrap_or(Value::Null);
                 self.change(account, id, notify, |event| jscal::exclude_patch(event, rid)).await?;

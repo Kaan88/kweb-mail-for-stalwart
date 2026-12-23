@@ -1668,6 +1668,12 @@ fn an_event(title: &str) -> Value {
         "locations": {"l1": {"@type": "Location", "name": "Room 1"}}})
 }
 
+fn future_event(title: &str) -> Value {
+    let mut event = an_event(title);
+    event["start"] = json!("2099-11-20T10:00:00");
+    event
+}
+
 fn a_series() -> Value {
     json!({"@type": "Event", "title": "Standup", "start": "2026-11-16T09:00:00", "timeZone": ZONE, "duration": "PT15M",
         "uid": "standup@example.test", "recurrenceRule": {"@type": "RecurrenceRule", "frequency": "daily"}})
@@ -1771,12 +1777,12 @@ fn a_deleted_event_comes_back_with_its_uid_and_never_in_a_batch() {
 #[test]
 fn a_meeting_the_user_organises_tells_the_guests_and_an_invitation_is_only_removed() {
     let rig = ready();
-    let meeting = rig.server.add_event(with_guests(an_event("Review"), true));
-    let invite = rig.server.add_event(with_guests(an_event("Their party"), false));
+    let meeting = rig.server.add_event(with_guests(future_event("Review"), true));
+    let invite = rig.server.add_event(with_guests(future_event("Their party"), false));
     rig.core.calendars().unwrap();
 
     // The organiser's change goes out as an update; its card asks first and is not in a batch.
-    let change = one_tool(&rig, "change_event", json!({"event_id": meeting, "start": "2026-11-20T11:00:00"})).proposals
+    let change = one_tool(&rig, "change_event", json!({"event_id": meeting, "start": "2099-11-20T11:00:00"})).proposals
         [0]
     .clone();
     assert!(matches!(change.change, AiChange::ChangeEvent { guests_told: true, .. }));
@@ -1802,9 +1808,56 @@ fn a_meeting_the_user_organises_tells_the_guests_and_an_invitation_is_only_remov
 }
 
 #[test]
+fn a_past_meeting_the_user_organises_tells_nobody_and_can_be_undone() {
+    let rig = ready();
+    let past = rig.server.add_event(with_guests(an_event("Old review"), true));
+    let series = rig.server.add_event(with_guests(a_series(), true));
+    rig.core.calendars().unwrap();
+
+    // Changing a past meeting names no guests, tells nobody, and can be undone without telling anyone.
+    let change =
+        one_tool(&rig, "change_event", json!({"event_id": past, "title": "Old review (notes)"})).proposals[0].clone();
+    assert!(matches!(&change.change, AiChange::ChangeEvent { guests_told: false, guests, .. } if guests.is_empty()));
+    assert_eq!(change.risk, AiRisk::Change);
+    rig.core.ai_apply(change.id.clone()).unwrap();
+    assert!(rig.server.scheduled_events().is_empty());
+    rig.core.ai_undo(change.id).unwrap();
+    assert!(rig.server.scheduled_events().is_empty());
+
+    // Moving a past meeting into the future still asks and names guests.
+    let moved =
+        one_tool(&rig, "change_event", json!({"event_id": past, "start": "2099-11-20T11:00:00"})).proposals[0].clone();
+    assert!(matches!(&moved.change, AiChange::ChangeEvent { guests_told: true, guests, .. } if guests.len() == 1));
+    assert_eq!(moved.risk, AiRisk::Confirm);
+
+    // Deleting a past meeting marks OrganiserPast, names no guests, tells nobody, and offers Undo.
+    let delete = one_tool(&rig, "delete_event", json!({"event_id": past})).proposals[0].clone();
+    assert!(matches!(
+        &delete.change,
+        AiChange::DeleteEvent { role: DeleteRole::OrganiserPast, guests, .. } if guests.is_empty()
+    ));
+    assert!(rig.core.ai_apply(delete.id.clone()).unwrap().can_undo);
+    assert!(rig.server.scheduled_events().is_empty());
+    rig.core.ai_undo(delete.id).unwrap();
+    assert!(rig.server.events().iter().any(|e| e["title"] == "Old review"));
+
+    // Deleting one past occurrence of a live series tells nobody and can be undone.
+    let rid = "2026-11-18T09:00:00";
+    let del_occ = one_tool(&rig, "delete_event", json!({"event_id": series, "which": "this", "recurrence_id": rid}))
+        .proposals[0]
+        .clone();
+    assert!(matches!(
+        &del_occ.change,
+        AiChange::DeleteEvent { role: DeleteRole::OrganiserPast, guests, .. } if guests.is_empty()
+    ));
+    assert!(rig.core.ai_apply(del_occ.id).unwrap().can_undo);
+    assert!(rig.server.scheduled_events().is_empty());
+}
+
+#[test]
 fn a_meeting_that_gained_guests_after_its_card_is_not_changed_or_deleted() {
     let rig = ready();
-    let id = rig.server.add_event(an_event("Plan"));
+    let id = rig.server.add_event(future_event("Plan"));
     rig.core.calendars().unwrap();
     let change = one_tool(&rig, "change_event", json!({"event_id": id, "title": "Plan B"})).proposals[0].clone();
     let delete = one_tool(&rig, "delete_event", json!({"event_id": id})).proposals[0].clone();
@@ -1892,7 +1945,7 @@ fn an_occurrence_place_renames_only_its_first_place_and_a_long_title_is_kept_who
 #[test]
 fn the_guests_are_named_on_the_card_and_a_second_try_of_a_done_delete_is_done() {
     let rig = ready();
-    let meeting = rig.server.add_event(with_guests(an_event("Review"), true));
+    let meeting = rig.server.add_event(with_guests(future_event("Review"), true));
     rig.core.calendars().unwrap();
     let card =
         one_tool(&rig, "change_event", json!({"event_id": meeting, "title": "Review (moved)"})).proposals[0].clone();
@@ -1912,7 +1965,7 @@ fn the_guests_are_named_on_the_card_and_a_second_try_of_a_done_delete_is_done() 
 #[test]
 fn a_meeting_whose_guests_changed_after_its_card_is_left_alone() {
     let rig = ready();
-    let id = rig.server.add_event(with_guests(an_event("Sync"), true));
+    let id = rig.server.add_event(with_guests(future_event("Sync"), true));
     rig.core.calendars().unwrap();
     let change = one_tool(&rig, "change_event", json!({"event_id": id, "title": "Sync 2"})).proposals[0].clone();
     let delete = one_tool(&rig, "delete_event", json!({"event_id": id})).proposals[0].clone();

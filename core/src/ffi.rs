@@ -912,6 +912,72 @@ impl Core {
         Ok(draft)
     }
 
+    /// Real attachments of the original message that can be carried into a reply draft: empty
+    /// for a new message, a forward, a reply to a shared message (no local source), an encrypted
+    /// original, or when the original has no non-inline files.
+    pub fn reply_source_attachments(&self, draft_id: String) -> Result<Vec<Attachment>> {
+        let account_id = self.account_id()?;
+        let Some(row) = self.store.draft_get(&account_id, &draft_id)? else { return Ok(Vec::new()) };
+        if row.discarded
+            || row.state != DraftState::Draft
+            || row.draft.is_forward
+            || row.draft.protection.quotes_decrypted
+        {
+            return Ok(Vec::new());
+        }
+        let Some(source_id) = row.draft.source_message_id else { return Ok(Vec::new()) };
+        let (_header, body) = self.source(&account_id, &source_id)?;
+        if self.source_is_encrypted(&source_id, &body) {
+            return Ok(Vec::new());
+        }
+        Ok(compose::files(&body))
+    }
+
+    /// Carries the original message's real attachments into a reply draft by reusing their
+    /// existing server blob ids (the same way a forward carries them: no download or re-upload).
+    /// Files already on the draft (same `blob_id`) are skipped; inline pictures, signatures and
+    /// encrypted originals are refused. Checks the server's upload size limit like `add_attachment`.
+    pub fn attach_original_files(&self, draft_id: String) -> Result<Draft> {
+        let account_id = self.account_id()?;
+        let row = match self.store.draft_get(&account_id, &draft_id)? {
+            Some(row) if !row.discarded && row.state == DraftState::Draft => row,
+            _ => return Err(Error::invalid("no such draft is being written")),
+        };
+        if row.draft.is_forward {
+            return Err(Error::invalid("only a reply can attach the original's files"));
+        }
+        let Some(source_id) = row.draft.source_message_id.clone() else {
+            return Err(Error::invalid("only a reply can attach the original's files"));
+        };
+        if row.draft.protection.quotes_decrypted {
+            return Err(Error::invalid("attachments of an encrypted message cannot be carried into a reply"));
+        }
+        let (_header, body) = self.source(&account_id, &source_id)?;
+        if self.source_is_encrypted(&source_id, &body) {
+            return Err(Error::invalid("attachments of an encrypted message cannot be carried into a reply"));
+        }
+        let files: Vec<Attachment> = compose::files(&body)
+            .into_iter()
+            .filter(|file| !row.draft.attachments.iter().any(|existing| existing.blob_id == file.blob_id))
+            .collect();
+        if files.is_empty() {
+            return Ok(row.draft);
+        }
+        // Check the server's size limit as for other attachments (without downloading or uploading).
+        let limit = self.with_connection(|conn| async move { Ok(conn.max_upload()) })?;
+        if limit > 0 {
+            if let Some(too_big) = files.iter().find(|f| f.size > limit) {
+                return Err(Error::invalid(format!(
+                    "'{}' is larger than the server takes ({limit} bytes)",
+                    too_big.name
+                )));
+            }
+        }
+        let draft = self.store.draft_add_attachments(&account_id, &draft_id, &files, now(), true)?;
+        self.poke();
+        Ok(draft)
+    }
+
     /// Hands the draft over for sending in `delay_secs` seconds, during which
     /// [`Core::undo_send`] takes it back. When the server can be reached it is handed to the
     /// server at once, to be held back for those seconds (at most seven days): it leaves even if
@@ -1588,6 +1654,12 @@ impl Core {
     pub fn delete_roles(&self, event_ids: Vec<String>) -> Result<Vec<EventRole>> {
         let ids = &event_ids;
         self.with_connection(|conn| async move { conn.delete_roles(ids).await })
+    }
+
+    /// How the user stands to one event (or one occurrence of a repeating event) when deleting it (network).
+    pub fn delete_role(&self, event_id: String, recurrence_id: Option<String>) -> Result<crate::model::DeleteRole> {
+        let (id, rid) = (&event_id, recurrence_id.as_deref());
+        self.with_connection(|conn| async move { conn.delete_role(id, rid).await })
     }
 
     /// Puts back what [`Core::delete_events`] kept (network): an event is made again with the same `uid`, an

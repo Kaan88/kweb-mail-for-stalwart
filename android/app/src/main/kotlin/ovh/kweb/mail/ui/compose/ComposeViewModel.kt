@@ -66,6 +66,9 @@ data class ComposeState(
     /** How the user's own text is drawn in the HTML part (Bold, Italic, Underline, Link). */
     val formats: List<TextFormat> = emptyList(),
     val attachments: List<Attachment> = emptyList(),
+    /** Real attachments of the original message for a reply, so the user can choose to include them. */
+    val originalAttachments: List<Attachment> = emptyList(),
+    val attachingOriginal: Boolean = false,
     /** Names of the files being copied and uploaded. */
     val attaching: List<String> = emptyList(),
     val attachError: String? = null,
@@ -122,7 +125,7 @@ data class ComposeState(
     }
 
     val ready: Boolean get() = phase == Phase.Ready
-    val canSend: Boolean get() = ready && !sending && attaching.isEmpty()
+    val canSend: Boolean get() = ready && !sending && attaching.isEmpty() && !attachingOriginal
 }
 
 /** What the user asked for, kept while a question is answered first. */
@@ -253,11 +256,25 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
             opened = draft
             saved = draft
             val canProtect = withContext(Dispatchers.IO) { canProtect(identities, draft.identityId) }
+            val kind = ComposeRules.kind(draft)
+            val originalAttachments = if (kind == ComposeRules.Kind.Reply && !draft.protection.quotesDecrypted) {
+                withContext(Dispatchers.IO) {
+                    try {
+                        acct.core.replySourceAttachments(draftId)
+                    } catch (e: CoreException) {
+                        Log.d(Background.TAG, "reading original attachments failed: ${e.javaClass.simpleName}")
+                        emptyList()
+                    }
+                }
+            } else {
+                emptyList()
+            }
+            if (mine != epoch || !started) return@launch
             // A recipient handed in by the caller goes into a blank new message only; it is not saved until something is.
             val to = if (prefillTo != null && ComposeRules.isBlankNew(draft) && prefillTo !in draft.to) draft.to + prefillTo else draft.to
             state = ComposeState(
                 phase = Phase.Ready,
-                kind = ComposeRules.kind(draft),
+                kind = kind,
                 sourceMessageId = draft.sourceMessageId,
                 identities = identities,
                 identityId = draft.identityId,
@@ -269,6 +286,7 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
                 body = draft.body,
                 formats = draft.formats,
                 attachments = draft.attachments,
+                originalAttachments = originalAttachments,
                 protection = draft.protection,
                 canProtect = canProtect,
                 error = draft.sendError?.let { reason -> getApplication<Application>().getString(R.string.compose_send_failed_before, reason) },
@@ -629,6 +647,57 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
     }
 
     fun removeAttachment(attachment: Attachment) = edit { it.copy(attachments = it.attachments - attachment) }
+
+    /** Carries the original message's real attachments into this reply without re-uploading them. */
+    fun attachOriginalFiles() {
+        val s = state
+        if (!s.ready || done || s.sending || s.attachingOriginal) return
+        if (!ComposeRules.offersOriginalAttachments(s.kind, s.protection.quotesDecrypted, s.originalAttachments, s.attachments)) return
+        val mine = epoch
+        update { it.copy(attachingOriginal = true, attachError = null) }
+        val job = viewModelScope.launch {
+            val context = getApplication<Application>()
+            try {
+                val added = withContext(Dispatchers.IO) {
+                    lock.withLock {
+                        // Write any pending attachment removal before asking the core so removed files are restored accurately.
+                        val current = assemble()
+                        if (current != null && (saved == null || !ComposeRules.sameContent(saved!!, current))) {
+                            val synced = acct.core.saveDraft(withBookkeeping(current))
+                            if (mine == epoch) {
+                                base = synced
+                                saved = current
+                            }
+                        }
+                        val beforeIds = base?.attachments.orEmpty().mapTo(HashSet()) { it.blobId }
+                        val after = acct.core.attachOriginalFiles(draftId)
+                        if (mine == epoch) base = after
+                        after.attachments.filter { it.blobId !in beforeIds }
+                    }
+                }
+                if (mine == epoch && added.isNotEmpty()) {
+                    update { current ->
+                        val present = current.attachments.mapTo(HashSet()) { it.blobId }
+                        current.copy(attachments = current.attachments + added.filter { it.blobId !in present })
+                    }
+                    saved = null
+                    scheduleSave()
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: CoreException.Invalid) {
+                Log.w(Background.TAG, "attaching original files refused: ${e.msg}")
+                updateIn(mine) { it.copy(attachError = e.msg.ifBlank { context.getString(R.string.compose_attach_original_failed) }) }
+            } catch (e: Exception) {
+                Log.w(Background.TAG, "attaching original files failed: ${e.javaClass.simpleName}")
+                updateIn(mine) { it.copy(attachError = context.getString(R.string.compose_attach_original_failed)) }
+            } finally {
+                updateIn(mine) { it.copy(attachingOriginal = false) }
+            }
+        }
+        uploads.add(job)
+        job.invokeOnCompletion { uploads.remove(job) }
+    }
 
     fun dismissAttachError() = update { it.copy(attachError = null) }
 

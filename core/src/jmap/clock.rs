@@ -8,6 +8,11 @@ use chrono_tz::Tz;
 /// The only form the app writes a local date-time in.
 pub const LOCAL_FORMAT: &str = "%Y-%m-%dT%H:%M:%S";
 
+/// Current wall-clock instant in Unix seconds.
+pub fn now_unix() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
 /// A local date-time as a server may have it: `2026-11-12T10:00:00`, with a fraction of a
 /// second, with a trailing `Z` (read as the same wall-clock time) or as a bare date (midnight).
 pub fn parse_local(text: &str) -> Option<NaiveDateTime> {

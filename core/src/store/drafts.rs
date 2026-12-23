@@ -470,11 +470,34 @@ impl Store {
 
     /// Adds an uploaded file to a draft that is still being written.
     pub fn draft_add_attachment(&self, account_id: &str, id: &str, file: Attachment, now: i64) -> Result<Draft> {
+        self.draft_add_attachments(account_id, id, &[file], now, false)
+    }
+
+    /// Adds `files` to a draft that is still being written. With `dedup_blob`, skips any file whose
+    /// `blob_id` is already on the draft so repeated taps never duplicate an original attachment.
+    pub fn draft_add_attachments(
+        &self,
+        account_id: &str,
+        id: &str,
+        files: &[Attachment],
+        now: i64,
+        dedup_blob: bool,
+    ) -> Result<Draft> {
         self.write(|c| {
             let row =
                 load(c, account_id, id)?.filter(|row| !row.discarded).ok_or_else(|| Error::invalid("no such draft"))?;
             let mut draft = row.draft;
-            draft.attachments.push(file);
+            let mut added = false;
+            for file in files {
+                if dedup_blob && draft.attachments.iter().any(|existing| existing.blob_id == file.blob_id) {
+                    continue;
+                }
+                draft.attachments.push(file.clone());
+                added = true;
+            }
+            if !added {
+                return Ok(draft);
+            }
             let w = Write { state: DraftState::Draft, send_at: None, send_error: None };
             write_user_draft(c, account_id, &draft, now, w)?;
             Ok(load(c, account_id, id)?.expect("just written").draft)

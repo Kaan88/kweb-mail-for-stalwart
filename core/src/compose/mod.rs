@@ -54,7 +54,7 @@ fn sender(header: &MessageHeader) -> Address {
 }
 
 /// The files of a message that are files, not pictures its HTML shows.
-fn files(body: &MessageBody) -> Vec<Attachment> {
+pub(crate) fn files(body: &MessageBody) -> Vec<Attachment> {
     // The signature of a signed message is a part of its own; it is not a file to pass on.
     let signature = |a: &Attachment| {
         matches!(a.mime_type.to_ascii_lowercase().as_str(), "application/pgp-signature" | "application/pkcs7-signature")

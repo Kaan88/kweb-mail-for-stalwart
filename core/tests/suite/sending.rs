@@ -1582,3 +1582,87 @@ fn sending_calls_need_an_account() {
     assert!(matches!(rig.core.drafts(), Err(Error::SignInNeeded { .. })));
     assert!(matches!(rig.core.pending_sends(), Err(Error::SignInNeeded { .. })));
 }
+
+#[test]
+fn reply_can_attach_original_files_without_duplicating_or_reuploading() {
+    let rig = Rig::new();
+    rig.server.set_bodies(E1, Some("See attached."), Some("<p>See attached.</p><img src=\"cid:logo\">"));
+    rig.server.add_attachment(E1, "report.pdf", "application/pdf", b"%PDF-1.4 data", None, false);
+    rig.server.add_attachment(E1, "notes.txt", "text/plain", b"hello", None, false);
+    rig.server.add_attachment(E1, "logo.png", "image/png", b"png", Some("logo"), true);
+    rig.server.add_attachment(E1, "signature.asc", "application/pgp-signature", b"sig", None, false);
+    rig.sync();
+
+    // A reply never carries the original's attachments by default.
+    let draft = rig.core.new_draft(DraftKind::Reply { message_id: E1.into() }, "UTC".into()).unwrap();
+    assert!(draft.attachments.is_empty());
+
+    // Only real files are offered (inline pictures and signatures are left out).
+    let offered = rig.core.reply_source_attachments(draft.id.clone()).unwrap();
+    let names: Vec<&str> = offered.iter().map(|a| a.name.as_str()).collect();
+    assert_eq!(names, vec!["report.pdf", "notes.txt"]);
+
+    // Adding them reuses the server blobs (no upload) and repeated taps do not add them twice.
+    let with_files = rig.core.attach_original_files(draft.id.clone()).unwrap();
+    assert_eq!(with_files.attachments.len(), 2);
+    let again = rig.core.attach_original_files(draft.id.clone()).unwrap();
+    assert_eq!(again.attachments, with_files.attachments);
+
+    // One file can be removed like any other, and tapping again adds back only the missing one.
+    let mut one_removed = again.clone();
+    one_removed.attachments.retain(|a| a.name == "notes.txt");
+    rig.core.save_draft(one_removed).unwrap();
+    let restored = rig.core.attach_original_files(draft.id.clone()).unwrap();
+    assert_eq!(restored.attachments.len(), 2);
+
+    // Survives save to Drafts, reopening from cache and server, and sending.
+    rig.sync();
+    let reopened = rig.core.draft(draft.id.clone()).unwrap().unwrap();
+    assert_eq!(reopened.attachments.len(), 2);
+    let server_copy = reopened.server_id.clone().expect("saved to server Drafts");
+    let opened_from_server = rig.core.new_draft(DraftKind::Existing { message_id: server_copy }, "UTC".into()).unwrap();
+    assert_eq!(opened_from_server.attachments.len(), 2);
+    rig.core.send(reopened, 0).unwrap();
+    rig.sync();
+    let sent = rig.server.view(rig.server.ids_in("sent").last().unwrap());
+    assert_eq!(
+        sent.files,
+        vec![
+            ("notes.txt".to_string(), "text/plain".to_string(), b"hello".to_vec()),
+            ("report.pdf".to_string(), "application/pdf".to_string(), b"%PDF-1.4 data".to_vec()),
+        ]
+    );
+
+    // A forward or a blank new message is not offered and is refused.
+    let fwd = rig.core.new_draft(DraftKind::Forward { message_id: E1.into() }, "UTC".into()).unwrap();
+    assert!(rig.core.reply_source_attachments(fwd.id.clone()).unwrap().is_empty());
+    assert!(matches!(rig.core.attach_original_files(fwd.id), Err(Error::Invalid { .. })));
+    let blank = rig.core.new_draft(DraftKind::New, "UTC".into()).unwrap();
+    assert!(rig.core.reply_source_attachments(blank.id.clone()).unwrap().is_empty());
+    assert!(matches!(rig.core.attach_original_files(blank.id), Err(Error::Invalid { .. })));
+}
+
+#[test]
+fn reply_original_attachments_respect_size_limit_and_refuse_encrypted_sources() {
+    let rig = Rig::new();
+    rig.server.set_upload_limit(10);
+    rig.server.add_attachment(E1, "big.pdf", "application/pdf", b"more than ten bytes", None, false);
+    rig.sync();
+    let draft = rig.core.new_draft(DraftKind::ReplyAll { message_id: E1.into() }, "UTC".into()).unwrap();
+    assert_eq!(rig.core.reply_source_attachments(draft.id.clone()).unwrap().len(), 1);
+    let refused = rig.core.attach_original_files(draft.id.clone());
+    assert!(
+        matches!(&refused, Err(Error::Invalid { msg }) if msg.contains("larger than the server takes")),
+        "{refused:?}"
+    );
+    assert!(rig.core.draft(draft.id).unwrap().unwrap().attachments.is_empty());
+
+    // Encrypted original (MIME part or quotes_decrypted): never offered, always refused.
+    let enc_rig = Rig::new();
+    enc_rig.server.add_attachment(E1, "encrypted.asc", "application/pgp-encrypted", b"cipher", None, false);
+    enc_rig.server.add_attachment(E1, "secret.pdf", "application/pdf", b"pdf", None, false);
+    enc_rig.sync();
+    let enc_reply = enc_rig.core.new_draft(DraftKind::Reply { message_id: E1.into() }, "UTC".into()).unwrap();
+    assert!(enc_rig.core.reply_source_attachments(enc_reply.id.clone()).unwrap().is_empty());
+    assert!(matches!(enc_rig.core.attach_original_files(enc_reply.id), Err(Error::Invalid { .. })));
+}

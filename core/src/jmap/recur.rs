@@ -17,6 +17,17 @@ use super::clock::parse_local;
 
 /// The most dates one rule produces, so that a rule nobody ends cannot run away.
 const MAX_DATES: usize = 20_000;
+/// The most periods scanned when checking whether a finite series has ended.
+const MAX_PERIODS: i64 = 50_000;
+
+/// Whether a repeating series ended before a cutoff or continues past it.
+#[derive(Debug, PartialEq)]
+pub enum Finite {
+    /// Every rule ended; these are all start times of the series, ascending.
+    Ended(Vec<NaiveDateTime>),
+    /// At least one rule has no end or produces more than `max_after` starts after `stop_after`.
+    Continues,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Frequency {
@@ -60,6 +71,73 @@ pub fn expand(rules: &Value, start: NaiveDateTime, limit: NaiveDateTime) -> Opti
     dates.sort();
     dates.dedup();
     Some(dates.into_iter().map(|d| d.and_time(start.time())).filter(|at| *at <= limit).collect())
+}
+
+/// Expands all occurrences of a finite repeating series, stopping early with [`Finite::Continues`]
+/// if any rule has no end (`count` or `until`) or produces more than `max_after` occurrences after
+/// `stop_after`. Returns `None` when a rule is not understood or hits the period cap.
+pub fn all_finite(rules: &Value, start: NaiveDateTime, stop_after: NaiveDateTime, max_after: usize) -> Option<Finite> {
+    let list = rules.as_array()?;
+    if list.is_empty() {
+        return None;
+    }
+    let time = start.time();
+    let mut dates = Vec::new();
+    for rule in list {
+        let rule = parse_rule(rule)?;
+        if rule.count.is_none() && rule.until.is_none() {
+            return Some(Finite::Continues);
+        }
+        let mut own = vec![start.date()];
+        let mut after_count =
+            usize::from(start > stop_after && rule.count != Some(0) && rule.until.is_none_or(|until| start <= until));
+        if after_count > max_after {
+            return Some(Finite::Continues);
+        }
+        for k in 0..=MAX_PERIODS {
+            if let Some(count) = rule.count {
+                if own.len() >= count {
+                    break;
+                }
+            }
+            let Some((period_start, found)) = period(&rule, start.date(), k) else { break };
+            if let Some(until) = rule.until {
+                if period_start > until.date() {
+                    break;
+                }
+            }
+            for d in found {
+                if d <= start.date() || rule.until.is_some_and(|until| d.and_time(time) > until) {
+                    continue;
+                }
+                if own.last() != Some(&d) {
+                    own.push(d);
+                    if d.and_time(time) > stop_after {
+                        after_count += 1;
+                        if after_count > max_after {
+                            return Some(Finite::Continues);
+                        }
+                    }
+                    if let Some(count) = rule.count {
+                        if own.len() >= count {
+                            break;
+                        }
+                    }
+                }
+            }
+            if k == MAX_PERIODS {
+                return None;
+            }
+        }
+        own.sort();
+        own.dedup();
+        own.truncate(rule.count.unwrap_or(usize::MAX));
+        own.retain(|d| rule.until.is_none_or(|until| d.and_time(time) <= until));
+        dates.extend(own);
+    }
+    dates.sort();
+    dates.dedup();
+    Some(Finite::Ended(dates.into_iter().map(|d| d.and_time(time)).collect()))
 }
 
 fn parse_rule(rule: &Value) -> Option<Rule> {

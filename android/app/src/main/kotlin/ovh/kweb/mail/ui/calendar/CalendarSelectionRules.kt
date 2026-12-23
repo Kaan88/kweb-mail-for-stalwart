@@ -80,6 +80,9 @@ object CalendarSelectionRules {
         /** The user organises it and others are invited: deleting it tells them. */
         ORGANISER,
 
+        /** The user organises it and others are invited, but it is already over: nobody is told. */
+        ORGANISER_PAST,
+
         /** Invited by someone else: deleting takes it off the user's own calendar only. */
         GUEST,
 
@@ -91,6 +94,7 @@ object CalendarSelectionRules {
     fun role(answer: DeleteRole): Role = when (answer) {
         DeleteRole.ALONE -> Role.ALONE
         DeleteRole.ORGANISER -> Role.ORGANISER
+        DeleteRole.ORGANISER_PAST -> Role.ORGANISER_PAST
         DeleteRole.GUEST -> Role.GUEST
         DeleteRole.UNKNOWN -> Role.UNKNOWN
     }
@@ -113,6 +117,8 @@ object CalendarSelectionRules {
         val tasks: Int,
         /** Events whose guests the server could not be asked about: they are left alone. */
         val unknown: Int = 0,
+        /** Past events the user organises: over, so guests are not told and Undo is offered. */
+        val organiserPast: Int = 0,
     )
 
     fun summary(chosen: List<Occurrence>, roles: Map<String, Role>): Summary {
@@ -124,6 +130,7 @@ object CalendarSelectionRules {
             guest = events.count { roles[it.eventId] == Role.GUEST },
             tasks = events.count { it.isTask },
             unknown = events.count { roles[it.eventId] == Role.UNKNOWN },
+            organiserPast = events.count { roles[it.eventId] == Role.ORGANISER_PAST },
         )
     }
 

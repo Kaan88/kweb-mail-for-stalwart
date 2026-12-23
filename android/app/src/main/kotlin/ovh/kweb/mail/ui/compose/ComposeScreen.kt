@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AlertDialogDefaults
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
@@ -96,6 +97,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
@@ -1025,6 +1027,28 @@ private fun Form(
             FileCard(attachment.name, size, busy = false, onRemove = { vm.removeAttachment(attachment) })
         }
         s.attaching.forEach { FileCard(it, stringResource(R.string.compose_uploading), busy = true, onRemove = null) }
+        val attachableOriginal = ComposeRules.attachableOriginalFiles(
+            s.kind,
+            s.protection.quotesDecrypted,
+            s.originalAttachments,
+            s.attachments,
+        )
+        if (attachableOriginal.isNotEmpty()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp)) {
+                AssistChip(
+                    onClick = vm::attachOriginalFiles,
+                    enabled = !s.sending && !s.attachingOriginal,
+                    leadingIcon = {
+                        if (s.attachingOriginal) {
+                            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(painterResource(R.drawable.ic_attachment), contentDescription = null, modifier = Modifier.size(18.dp))
+                        }
+                    },
+                    label = { Text(pluralStringResource(R.plurals.compose_attach_original, attachableOriginal.size, attachableOriginal.size)) },
+                )
+            }
+        }
         BasicTextField(
             value = body,
             onValueChange = onBody,

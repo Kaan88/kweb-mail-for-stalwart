@@ -1,6 +1,7 @@
 package ovh.kweb.mail.ui.compose
 
 import uniffi.kweb_core.Address
+import uniffi.kweb_core.Attachment
 import uniffi.kweb_core.Draft
 
 /** The rules of the compose screen that need no Android. */
@@ -19,6 +20,30 @@ object ComposeRules {
         draft.isForward -> Kind.Forward
         else -> Kind.Reply
     }
+
+    /**
+     * Original message attachments that can still be carried into this draft: only for a reply (never a new message or
+     * a forward), never for an encrypted original (`quotesDecrypted`), and only files whose blob id is not already
+     * attached to the draft.
+     */
+    fun attachableOriginalFiles(
+        kind: Kind,
+        quotesDecrypted: Boolean,
+        originalFiles: List<Attachment>,
+        currentAttachments: List<Attachment>,
+    ): List<Attachment> {
+        if (kind != Kind.Reply || quotesDecrypted || originalFiles.isEmpty()) return emptyList()
+        val present = currentAttachments.mapTo(HashSet()) { it.blobId }
+        return originalFiles.filter { it.blobId !in present }
+    }
+
+    /** Whether Compose should offer the action that carries the original message's attachments into this reply. */
+    fun offersOriginalAttachments(
+        kind: Kind,
+        quotesDecrypted: Boolean,
+        originalFiles: List<Attachment>,
+        currentAttachments: List<Attachment>,
+    ): Boolean = attachableOriginalFiles(kind, quotesDecrypted, originalFiles, currentAttachments).isNotEmpty()
 
     /** What the user can have changed: the rest of a draft is the core's bookkeeping. */
     fun sameContent(a: Draft, b: Draft): Boolean = a.identityId == b.identityId && a.to == b.to && a.cc == b.cc &&

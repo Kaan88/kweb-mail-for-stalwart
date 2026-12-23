@@ -84,6 +84,7 @@ fun EventScreen(eventId: String, recurrenceId: String?, onBack: () -> Unit, onEd
     val detail = state.detail
     var asking by remember { mutableStateOf(false) }
     val role by vm.deleteRole.collectAsStateWithLifecycle()
+    val occurrenceRole by vm.occurrenceDeleteRole.collectAsStateWithLifecycle()
     LaunchedEffect(asking) { if (asking) vm.loadDeleteRole() }
 
     LaunchedEffect(vm) { vm.load() }
@@ -138,11 +139,19 @@ fun EventScreen(eventId: String, recurrenceId: String?, onBack: () -> Unit, onEd
     }
 
     if (asking && detail != null) {
+        val ask = EventRules.deleteAsk(detail.input.repeat != null || detail.hasComplexRepeat, recurrenceId)
+        val guestNotice = when {
+            role == uniffi.kweb_core.DeleteRole.ORGANISER_PAST -> DeleteGuestNotice.PAST
+            ask == EventRules.DeleteAsk.ONE_OR_ALL &&
+                role == uniffi.kweb_core.DeleteRole.ORGANISER &&
+                occurrenceRole == uniffi.kweb_core.DeleteRole.ORGANISER_PAST -> DeleteGuestNotice.SERIES_ONLY
+            role == uniffi.kweb_core.DeleteRole.ORGANISER -> DeleteGuestNotice.TOLD
+            else -> DeleteGuestNotice.NONE
+        }
         DeleteDialog(
-            ask = EventRules.deleteAsk(detail.input.repeat != null || detail.hasComplexRepeat, recurrenceId),
+            ask = ask,
             isTask = detail.input.isTask,
-            guestsTold = role?.let { it == uniffi.kweb_core.DeleteRole.ORGANISER }
-                ?: (detail.participants.any { it.isMe && it.isOrganizer } && detail.participants.any { !it.isMe }),
+            guestNotice = guestNotice,
             onDelete = { scope ->
                 asking = false
                 vm.delete(scope)
@@ -152,17 +161,24 @@ fun EventScreen(eventId: String, recurrenceId: String?, onBack: () -> Unit, onEd
     }
 }
 
-@Composable
-private fun guestsLine(told: Boolean): String = if (told) " " + stringResource(R.string.cal_delete_guests_told) else ""
+internal enum class DeleteGuestNotice { NONE, TOLD, PAST, SERIES_ONLY }
 
 @Composable
-internal fun DeleteDialog(ask: EventRules.DeleteAsk, isTask: Boolean, guestsTold: Boolean = false, onDelete: (DeleteScope) -> Unit, onDismiss: () -> Unit) {
+private fun guestsLine(notice: DeleteGuestNotice): String = when (notice) {
+    DeleteGuestNotice.NONE -> ""
+    DeleteGuestNotice.TOLD -> " " + stringResource(R.string.cal_delete_guests_told)
+    DeleteGuestNotice.PAST -> " " + stringResource(R.string.cal_delete_guests_past)
+    DeleteGuestNotice.SERIES_ONLY -> " " + stringResource(R.string.cal_delete_guests_series_only)
+}
+
+@Composable
+internal fun DeleteDialog(ask: EventRules.DeleteAsk, isTask: Boolean, guestNotice: DeleteGuestNotice = DeleteGuestNotice.NONE, onDelete: (DeleteScope) -> Unit, onDismiss: () -> Unit) {
     val title = stringResource(if (isTask) R.string.cal_delete_task_title else R.string.cal_delete_title)
     when (ask) {
         EventRules.DeleteAsk.ONE_OR_ALL -> AlertDialog(
             onDismissRequest = onDismiss,
             title = { Text(title) },
-            text = { Text(stringResource(R.string.cal_delete_repeating_text) + guestsLine(guestsTold)) },
+            text = { Text(stringResource(R.string.cal_delete_repeating_text) + guestsLine(guestNotice)) },
             confirmButton = {
                 Column(horizontalAlignment = Alignment.End) {
                     TextButton(onClick = { onDelete(DeleteScope.THIS_ONE) }) { Text(stringResource(R.string.cal_delete_this_one)) }
@@ -174,10 +190,10 @@ internal fun DeleteDialog(ask: EventRules.DeleteAsk, isTask: Boolean, guestsTold
         else -> AlertDialog(
             onDismissRequest = onDismiss,
             title = { Text(title) },
-            text = if (ask == EventRules.DeleteAsk.WHOLE_SERIES || guestsTold) {
+            text = if (ask == EventRules.DeleteAsk.WHOLE_SERIES || guestNotice != DeleteGuestNotice.NONE) {
                 {
                     val series = if (ask == EventRules.DeleteAsk.WHOLE_SERIES) stringResource(R.string.cal_delete_series_text) else ""
-                    Text((series + guestsLine(guestsTold)).trim())
+                    Text((series + guestsLine(guestNotice)).trim())
                 }
             } else {
                 null

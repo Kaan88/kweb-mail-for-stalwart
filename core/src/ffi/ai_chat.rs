@@ -189,6 +189,19 @@ impl Reader for CoreReader<'_> {
             })
     }
 
+    fn event_is_over(
+        &self,
+        id: &str,
+        recurrence_id: Option<&str>,
+        edit: Option<(&crate::model::AiEventFields, &crate::model::AiEventFields)>,
+        now: i64,
+    ) -> Result<bool> {
+        self.check()?;
+        self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move {
+            conn.event_is_over(id, recurrence_id, edit, now).await
+        })
+    }
+
     fn filters(&self) -> Result<FilterRules> {
         self.check()?;
         match self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move { filter_store::load(&conn).await })

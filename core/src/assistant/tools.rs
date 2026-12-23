@@ -52,6 +52,17 @@ pub trait Reader {
     /// Unix seconds, `to` exclusive, `zone` an IANA name.
     fn agenda(&self, from: i64, to: i64, zone: &str) -> Result<Agenda>;
     fn event(&self, id: &str, recurrence_id: Option<&str>) -> Result<EventDetail>;
+    /// Whether an event (or one occurrence) is already over at `now`; with `edit`, whether both
+    /// before and after the edit are over.
+    fn event_is_over(
+        &self,
+        _id: &str,
+        _recurrence_id: Option<&str>,
+        _edit: Option<(&crate::model::AiEventFields, &crate::model::AiEventFields)>,
+        _now: i64,
+    ) -> Result<bool> {
+        Ok(false)
+    }
     /// The mail filter rules as the server has them now. A reader that has none to give says so.
     fn filters(&self) -> Result<abilities::FilterRules> {
         Err(abilities::no_filters())
@@ -1305,6 +1316,15 @@ impl Look<'_> {
     }
     pub(super) fn event(&self, id: &str, recurrence_id: Option<&str>) -> Result<EventDetail> {
         fixed(self.0.event(id, recurrence_id), "there is no such calendar entry; use an id from list_events")
+    }
+    pub(super) fn event_is_over(
+        &self,
+        id: &str,
+        recurrence_id: Option<&str>,
+        edit: Option<(&crate::model::AiEventFields, &crate::model::AiEventFields)>,
+        now: i64,
+    ) -> Result<bool> {
+        fixed(self.0.event_is_over(id, recurrence_id, edit, now), "the calendar entry could not be read")
     }
     pub(super) fn filters(&self) -> Result<abilities::FilterRules> {
         fixed(self.0.filters(), "the filters could not be read")

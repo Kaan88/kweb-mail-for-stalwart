@@ -530,6 +530,8 @@ pub enum DeleteRole {
     Alone,
     /// The user organises it and others are invited: deleting it tells them.
     Organiser,
+    /// The user organises it and others are invited, but it is already over: the server tells nobody.
+    OrganiserPast,
     /// Invited by someone else: deleting takes it off the user's own calendar only.
     Guest,
     /// The server could not say.
