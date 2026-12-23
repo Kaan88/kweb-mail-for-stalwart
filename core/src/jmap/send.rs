@@ -172,17 +172,17 @@ impl Connection {
         Ok(quotas_from(response(&responses, "Quota/get")?))
     }
 
-    /// Puts a file on the server. Uses the client without a time limit on the whole transfer
-    /// (a big file on a slow line takes as long as it takes). A file the server finds too large
-    /// is `Error::Invalid`.
+    /// Puts a file on the server. A big file on a slow line takes as long as it takes, see
+    /// `upload_http`. A file the server finds too large is `Error::Invalid`.
     pub async fn upload(&self, bytes: Vec<u8>, mime_type: &str) -> Result<Uploaded> {
         let failed = |e: &dyn std::fmt::Display| Error::temporary(format!("upload: {e}"));
         let mut headers = self.client.headers().clone();
         let content_type = reqwest::header::HeaderValue::from_str(mime_type)
             .unwrap_or_else(|_| reqwest::header::HeaderValue::from_static("application/octet-stream"));
         headers.insert(reqwest::header::CONTENT_TYPE, content_type);
-        let response =
-            self.downloads.post(self.upload_url()).headers(headers).body(bytes).send().await.map_err(|e| failed(&e))?;
+        let limit = super::upload_limit(bytes.len() as u64);
+        let request = self.uploads.post(self.upload_url()).headers(headers).timeout(limit).body(bytes);
+        let response = request.send().await.map_err(|e| failed(&e))?;
         let status = response.status().as_u16();
         match status {
             200..=299 => {}

@@ -99,6 +99,12 @@ const STREAM_OPEN_TIMEOUT: Duration = Duration::from_secs(30);
 const STREAM_PING_SECS: u32 = 60;
 /// The longest a blob download may stay silent before it is given up.
 const DOWNLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
+/// How long sent data may stay unacknowledged before an upload's connection counts as dead.
+#[cfg(any(target_os = "android", target_os = "linux"))]
+const UPLOAD_DEAD_LINE: Duration = Duration::from_secs(90);
+/// What an upload may take whatever its size, and the slowest line it is waited for (bytes a second).
+const UPLOAD_BASE: Duration = Duration::from_secs(120);
+const UPLOAD_SLOWEST: u64 = 8_000;
 const SEEN: &str = "$seen";
 const FLAGGED: &str = "$flagged";
 /// A text or HTML part longer than this (bytes) arrives cut, and the body says so.
@@ -151,6 +157,8 @@ pub struct Connection {
     http: reqwest::Client,
     /// For blob downloads, which may take long: see [`download_http`].
     downloads: reqwest::Client,
+    /// For uploads: see [`upload_http`].
+    uploads: reqwest::Client,
     account_id: String,
     /// `scheme://host[:port]` of the server, for the few plain requests that are not JMAP.
     origin: String,
@@ -182,10 +190,13 @@ impl Connection {
         let http = plain_http().map_err(|e| Error::temporary(format!("the HTTP client could not be built: {e}")))?;
         let downloads =
             download_http().map_err(|e| Error::temporary(format!("the HTTP client could not be built: {e}")))?;
+        let uploads =
+            upload_http().map_err(|e| Error::temporary(format!("the HTTP client could not be built: {e}")))?;
         Ok(Connection {
             client,
             http,
             downloads,
+            uploads,
             account_id,
             origin: base.as_str().trim_end_matches('/').to_string(),
             calendar_span: tokio::sync::OnceCell::new(),
@@ -572,6 +583,26 @@ fn download_http() -> std::result::Result<reqwest::Client, reqwest::Error> {
         .build()
 }
 
+/// Like [`download_http`], but without its limit on silence: the server says nothing until it has
+/// the whole file, and reqwest counts that time from the start of the request, so every upload
+/// longer than the limit failed. A dead line shows in data that is not acknowledged; every
+/// request sets [`upload_limit`] besides.
+fn upload_http() -> std::result::Result<reqwest::Client, reqwest::Error> {
+    let client = reqwest::Client::builder()
+        .connect_timeout(REQUEST_TIMEOUT)
+        .tcp_keepalive(Duration::from_secs(30))
+        .redirect(reqwest::redirect::Policy::none());
+    #[cfg(any(target_os = "android", target_os = "linux"))]
+    let client = client.tcp_user_timeout(UPLOAD_DEAD_LINE);
+    client.build()
+}
+
+/// The longest an upload of `size` bytes is waited for: a server that took the file and never
+/// answers must not hold the caller for good.
+fn upload_limit(size: u64) -> Duration {
+    UPLOAD_BASE + Duration::from_secs(size / UPLOAD_SLOWEST)
+}
+
 /// The API and push URLs come from the server's own answer; the bearer token must not be sent
 /// to a plain-http address just because the session says so.
 fn check_session_urls(client: &Client) -> Result<()> {
@@ -678,6 +709,47 @@ mod tests {
 
     fn id(s: &str) -> String {
         s.to_string()
+    }
+
+    /// Sends a file to a server that is silent for `silence` after it has the whole of it (the clock
+    /// is moved, nobody waits). The time a slow line needs looks the same to the client.
+    async fn upload_to_silent_server(client: reqwest::Client, silence: Duration) -> bool {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/upload", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut got = Vec::new();
+            while !got.ends_with(b"the whole file") {
+                let mut buf = [0_u8; 1024];
+                let n = socket.read(&mut buf).await.unwrap();
+                got.extend_from_slice(&buf[..n]);
+            }
+            tokio::time::pause();
+            tokio::time::advance(silence).await;
+            tokio::time::resume();
+            // The client may have given up by now.
+            let _ = socket.write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\n\r\n").await;
+        });
+        let sent = client.post(url).timeout(upload_limit(14)).body("the whole file").send().await;
+        server.await.unwrap();
+        sent.is_ok()
+    }
+
+    #[tokio::test]
+    async fn an_upload_may_take_longer_than_a_download_may_be_silent() {
+        let long = DOWNLOAD_IDLE_TIMEOUT + Duration::from_secs(30);
+        assert!(upload_to_silent_server(upload_http().unwrap(), long).await);
+        assert!(!upload_to_silent_server(download_http().unwrap(), long).await, "why uploads have their own client");
+        // A server that never answers is given up all the same.
+        assert!(!upload_to_silent_server(upload_http().unwrap(), upload_limit(14) + Duration::from_secs(1)).await);
+    }
+
+    #[test]
+    fn an_upload_is_waited_for_by_its_size() {
+        assert_eq!(upload_limit(0), Duration::from_secs(120));
+        // 25 MB on a line of 100 kbit/s take 34 minutes.
+        assert!(upload_limit(25_000_000) > Duration::from_secs(34 * 60));
     }
 
     #[test]

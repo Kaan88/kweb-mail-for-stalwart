@@ -73,7 +73,7 @@ rustls-platform-verifier = "0.7"
 [dev-dependencies]
 # The tests in `tests/` build the crate with its test hooks.
 kweb-core = { path = ".", features = ["test-hooks"] }
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["full", "test-util"] }
 axum = "0.8"
 tempfile = "3"
 calcard = "0.3.14"

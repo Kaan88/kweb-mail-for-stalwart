@@ -604,9 +604,10 @@ impl Connection {
         headers.insert(reqwest::header::CONTENT_TYPE, content_type);
         headers.insert(reqwest::header::CONTENT_LENGTH, size.into());
         let response = self
-            .downloads
+            .uploads
             .post(self.upload_url_for(account))
             .headers(headers)
+            .timeout(super::upload_limit(size))
             .body(body)
             .send()
             .await
