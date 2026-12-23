@@ -196,9 +196,14 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
     private var base: Draft? = null
 
     /** The draft as it was when the screen opened, to tell an untouched new message. */
+    @Volatile
     private var opened: Draft? = null
 
-    /** What was last written to the core; null while that is not known (a write is running, was cancelled or failed). */
+    /**
+     * What the core holds. Whoever stores the draft notes it here while still holding [lock], so a save that was cancelled or
+     * overtaken leaves no wrong note; null when it is not known, and the next save then writes.
+     */
+    @Volatile
     private var saved: Draft? = null
     private var saveJob: Job? = null
     private var senderJob: Job? = null
@@ -363,15 +368,11 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
             // and what it may have stored is written over by the screen's draft.
             if (senderJob?.isActive == true) {
                 senderJob?.cancel()
-                saved = null
                 scheduleSave()
             }
             return
         }
         senderJob?.cancel()
-        // The core stores a draft the screen may not take: what was written last is then no longer
-        // what the cache holds, so the next save writes the screen's draft whatever it is.
-        saved = null
         senderJob = viewModelScope.launch {
             repeat(SENDER_TRIES) {
                 val result = withContext(Dispatchers.IO) {
@@ -384,7 +385,11 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
                             if (draft == null || done || before.sending) {
                                 null
                             } else {
-                                before to acct.core.changeSender(withBookkeeping(draft), id).also { base = it }
+                                before to acct.core.changeSender(withBookkeeping(draft), id).also {
+                                    base = it
+                                    // Stored whether the screen takes it or not: the next save compares with this.
+                                    saved = it
+                                }
                             }
                         }
                     } catch (e: CoreException) {
@@ -392,8 +397,7 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
                         null
                     }
                 }
-                // Whatever happens now, what the core stored is not taken unless the text is unchanged.
-                saved = null
+                // What the core stored is not taken unless the text is unchanged.
                 val (before, changed) = result ?: run {
                     senderNotChanged()
                     return@launch
@@ -406,9 +410,8 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
                             savedAtMillis = System.currentTimeMillis(), saveFailed = false, error = null, canLeaveAnyway = false,
                         )
                     }
-                    // A save that ran between the core's answer and this point replaced `base`: it wrote the
-                    // older draft, so nothing is known to be stored and the next save writes the screen's.
-                    saved = if (base === changed) assemble() else null
+                    // Another field edited meanwhile, or a save of the older draft in between: written if the core lacks it.
+                    scheduleSave()
                     senderChanged(id)
                     return@launch
                 }
@@ -690,15 +693,18 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
                 lock.withLock {
                     val before = base?.attachments.orEmpty()
                     val after = acct.core.addAttachment(draftId, copy.file.path, copy.name, copy.mimeType)
-                    if (session == epoch) base = after
                     // Only what is new: one the user removed meanwhile is in the core's list still and must stay removed.
-                    after.attachments.filter { it !in before }
+                    val new = after.attachments.filter { it !in before }
+                    if (session == epoch) {
+                        base = after
+                        saved = null
+                    }
+                    // On screen before the lock is let go: a save waiting for it would else write the draft without the file.
+                    withContext(NonCancellable + Dispatchers.Main.immediate) { updateIn(session) { it.copy(attachments = it.attachments + new) } }
+                    new
                 }
             }
-            if (session == epoch) {
-                update { it.copy(attachments = it.attachments + added) }
-                scheduleSave()
-            }
+            if (session == epoch && added.isNotEmpty()) scheduleSave()
         } catch (e: CancellationException) {
             throw e
         } catch (e: CoreException.Invalid) {
@@ -738,18 +744,22 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
                         }
                         val beforeIds = base?.attachments.orEmpty().mapTo(HashSet()) { it.blobId }
                         val after = acct.core.attachOriginalFiles(draftId)
-                        if (mine == epoch) base = after
-                        after.attachments.filter { it.blobId !in beforeIds }
+                        val new = after.attachments.filter { it.blobId !in beforeIds }
+                        if (mine == epoch) {
+                            base = after
+                            saved = null
+                        }
+                        // As in [attachOne]: on screen before a waiting save can write the draft without them.
+                        withContext(NonCancellable + Dispatchers.Main.immediate) {
+                            updateIn(mine) { current ->
+                                val present = current.attachments.mapTo(HashSet()) { it.blobId }
+                                current.copy(attachments = current.attachments + new.filter { it.blobId !in present })
+                            }
+                        }
+                        new
                     }
                 }
-                if (mine == epoch && added.isNotEmpty()) {
-                    update { current ->
-                        val present = current.attachments.mapTo(HashSet()) { it.blobId }
-                        current.copy(attachments = current.attachments + added.filter { it.blobId !in present })
-                    }
-                    saved = null
-                    scheduleSave()
-                }
+                if (mine == epoch && added.isNotEmpty()) scheduleSave()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: CoreException.Invalid) {
@@ -785,8 +795,7 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
         saveJob?.cancel()
         saveJob = viewModelScope.launch {
             delay(ComposeRules.AUTOSAVE_MILLIS)
-            val draft = assemble() ?: return@launch
-            write(draft)
+            write()
         }
     }
 
@@ -809,25 +818,43 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
         )
     }
 
-    /** Writes [draft] to the core unless it is what was written last. Returns false when the core refused. */
-    private suspend fun write(draft: Draft): Boolean {
-        val last = saved
-        if (last != null && ComposeRules.sameContent(last, draft)) return true
-        // Not known until the write has ended: one cancelled on its way may have reached the core all the same, and the
-        // next save, [flush] and [close] must then write whatever the screen shows, also a text that was erased again.
-        saved = null
+    /**
+     * Writes the draft as the screen shows it, unless the core holds just that. It is assembled, compared, written and
+     * noted in one go under [lock], whatever saves, uploads or a change of sender ran before it. [unlessUntouched]: a new
+     * message nobody wrote in is not stored. Returns false when the core refused.
+     */
+    private suspend fun write(unlessUntouched: Boolean = false): Boolean {
+        val mine = epoch
         return try {
-            withContext(Dispatchers.IO) {
-                lock.withLock { acct.core.saveDraft(withBookkeeping(draft)).also { base = it } }
+            val wrote = withContext(Dispatchers.IO) {
+                lock.withLock {
+                    val draft = if (mine == epoch) assemble() else null
+                    val last = saved
+                    val first = opened
+                    when {
+                        draft == null -> false
+                        last != null && ComposeRules.sameContent(last, draft) -> false
+                        // Only while nothing was stored since it was opened: a text that was saved and then erased is erased there too.
+                        unlessUntouched && first != null && last === first &&
+                            StartedFromShare.discards(draftId, first, draft, prefillTo, state.identities) -> false
+                        else -> {
+                            val stored = acct.core.saveDraft(withBookkeeping(draft))
+                            if (mine == epoch) {
+                                base = stored
+                                saved = draft
+                            }
+                            true
+                        }
+                    }
+                }
             }
-            saved = draft
-            update { it.copy(savedAtMillis = System.currentTimeMillis(), saveFailed = false) }
+            if (wrote) updateIn(mine) { it.copy(savedAtMillis = System.currentTimeMillis(), saveFailed = false) }
             true
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.w(Background.TAG, "saving the draft failed", e)
-            update { it.copy(saveFailed = true) }
+            updateIn(mine) { it.copy(saveFailed = true) }
             false
         }
     }
@@ -838,12 +865,8 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
         if (!s.ready || done || s.sending) return
         saveJob?.cancel()
         commitAll()
-        val draft = assemble() ?: return
-        // Do not persist an untouched new message (e.g. one with only prefillTo) just because the app went to the background.
-        // One that was saved with text and then emptied again is written: else the erased text would stay in Drafts.
-        val first = opened
-        if (first != null && saved === first && StartedFromShare.discards(draftId, first, draft, prefillTo, s.identities)) return
-        viewModelScope.launch { write(draft) }
+        // An untouched new message (e.g. one with only prefillTo) is not stored just because the app went to the background.
+        viewModelScope.launch { write(unlessUntouched = true) }
     }
 
     /**
@@ -865,7 +888,7 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
             if (mine != epoch) return@launch
             val draft = assemble() ?: return@launch
             val discard = opened?.let { StartedFromShare.discards(draftId, it, draft, prefillTo, state.identities) } == true
-            val ok = if (discard) discard() else write(draft)
+            val ok = if (discard) discard() else write()
             // The screen was closed meanwhile: [close] has taken over the draft.
             if (mine != epoch) return@launch
             leaving = false
@@ -1228,14 +1251,22 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
             withContext(Dispatchers.IO) {
                 lock.withLock {
                     val core = acct.core
-                    val stored = if (jobs.isEmpty()) null else core.draft(draftId)
-                    val late = stored?.attachments.orEmpty().filter { it !in known }
+                    // Asked of the core itself: a save that was still running when the screen went is in it, and not in [saved].
+                    val stored = try {
+                        core.draft(draftId)
+                    } catch (e: CoreException) {
+                        Log.w(Background.TAG, "reading the draft on closing failed", e)
+                        null
+                    }
+                    val late = if (jobs.isEmpty()) emptyList() else stored?.attachments.orEmpty().filter { it !in known }
                     val last = draft.copy(attachments = draft.attachments + late).let {
                         if (stored == null) it else it.copy(serverId = stored.serverId, updatedAt = stored.updatedAt, sendError = stored.sendError, edited = stored.edited)
                     }
                     when {
                         opened != null && StartedFromShare.discards(draftId, opened, last, prefillTo, identities) -> core.discardDraft(draftId)
-                        saved != null && ComposeRules.sameContent(saved, last) -> Unit
+                        stored != null && ComposeRules.sameContent(stored, last) -> Unit
+                        // Not there any more and nothing new was written: it is not brought back.
+                        stored == null && saved != null && ComposeRules.sameContent(saved, last) -> Unit
                         else -> core.saveDraft(last)
                     }
                 }

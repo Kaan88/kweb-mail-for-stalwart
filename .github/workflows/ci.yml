@@ -196,7 +196,9 @@ jobs:
           chmod 600 config.yml
           # The tool expects to run inside a git repository that holds the recipe, as fdroiddata is.
           git init -q . && git add metadata && git -c user.name=ci -c user.email=ci@invalid commit -q -m recipe
-          # Without the runner's own Rust on the PATH: the recipe has to bring it, as on F-Droid's server.
+          # Without the runner's own Rust: the recipe has to bring it, as on F-Droid's server. Off the PATH is not enough:
+          # the Gradle file also looks in the home folder, and a toolchain half installed from there breaks the recipe's own.
+          rm -rf "$HOME/.cargo" "$HOME/.rustup"
           fd=$(command -v fdroid)
           PATH=$(echo "$PATH" | sed -e 's#[^:]*/[.]cargo/bin:##g') "$fd" build --verbose --test "ovh.kweb.mail:$code"
           # The tool reports a failed build without failing itself.
