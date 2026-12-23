@@ -1,0 +1,21 @@
+From: Compat P256 <smime-p256@example.test>
+To: Bob <bob@example.test>
+Subject: Compat S/MIME P-256
+Date: Fri, 02 Jan 2026 03:04:05 +0000
+Message-ID: <compat-smime-p256@example.test>
+MIME-Version: 1.0
+Content-Type: multipart/signed; protocol="application/pkcs7-signature"; micalg=sha-256; boundary="compat-p256-boundary"
+
+--compat-p256-boundary
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: 7bit
+
+Compat S/MIME P-256 message
+
+--compat-p256-boundary
+Content-Type: application/pkcs7-signature; name="smime.p7s"
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="smime.p7s"
+
+MIIC5wYJKoZIhvcNAQcCoIIC2DCCAtQCAQExDTALBglghkgBZQMEAgEwCwYJKoZIhvcNAQcBoIIBlDCCAZAwggE3oAMCAQICASowCgYIKoZIzj0EAwIwPjEmMCQGCSqGSIb3DQEJAQwXc21pbWUtcDI1NkBleGFtcGxlLnRlc3QxFDASBgNVBAMMC0NvbXBhdCBQMjU2MB4XDTI2MDEwMTAzMDQwNVoXDTMxMDEwMTAzMDQwNVowPjEmMCQGCSqGSIb3DQEJAQwXc21pbWUtcDI1NkBleGFtcGxlLnRlc3QxFDASBgNVBAMMC0NvbXBhdCBQMjU2MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEgW12Y/fvsGwgCgG29f8P3GaXcdYHYZjoDFJbUMeRFgEsimVRqWls7gjcHYiMNL6IWUfZ6CJTUvkhoTmMFP2ei6MmMCQwIgYDVR0RBBswGYEXc21pbWUtcDI1NkBleGFtcGxlLnRlc3QwCgYIKoZIzj0EAwIDRwAwRAIgAfJby23Cb/LODrSQ8VeAIYx15HmYed9Jtvh/Rxnk5AECIHe6MTGibdG5pOjLjGxevjdxa33mSXmY4eZxcPXkhsiAMYIBGTCCARUCAQEwQzA+MSYwJAYJKoZIhvcNAQkBDBdzbWltZS1wMjU2QGV4YW1wbGUudGVzdDEUMBIGA1UEAwwLQ29tcGF0IFAyNTYCASowCwYJYIZIAWUDBAIBoGkwGAYJKoZIhvcNAQkDMQsGCSqGSIb3DQEHATAcBgkqhkiG9w0BCQUxDxcNMjYwMTAyMDMwNDA1WjAvBgkqhkiG9w0BCQQxIgQgA0PX3rRhbL2E2ClJX+zKoCF4/NfbcPWgJ3yu0JV0guMwCgYIKoZIzj0EAwIERzBFAiEApBeEyON1pDBh9cwbe1ynjuNlfNIZ2UGzMjDthzsLvNICIGXy+ne05T7BUCkItPUc2LxDMQjOHhiJ4kIxLQxDA6Hb
+--compat-p256-boundary--
