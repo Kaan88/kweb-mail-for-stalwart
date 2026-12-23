@@ -1736,3 +1736,72 @@ fn migration_six_keeps_a_version_five_database_and_adds_the_notify_table() {
     st.delete_account(A).unwrap();
     assert_eq!(st.mailbox_notify_since(A, "w").unwrap(), None);
 }
+
+#[test]
+fn contact_names_resolve_for_nameless_senders_per_account_without_mutating_headers() {
+    const B: &str = "acc2";
+    let st = s();
+    st.save_account(&account(B)).unwrap();
+
+    // Account A has: exact match, mixed-case/whitespace email, two contacts for one address
+    // (first named wins), an unnamed card followed by a named card for the same address, and an
+    // unnamed-only card.
+    replace(
+        &st,
+        &[
+            card("c1", "Ann Smith", &["ann@x.org"]),
+            card("c2", "Bo Trim", &["  BO@Example.ORG  "]),
+            card("c3", "First Name", &["dup@x.org"]),
+            card("c4", "Second Name", &["DUP@x.org"]),
+            card("c5", "later@x.org", &["later@x.org"]),
+            card("c6", "Named Later", &["later@x.org"]),
+            card("c7", "bare@x.org", &["bare@x.org"]),
+        ],
+    );
+    // Account B has its own contact for an address A does not know, and a different name for ann@x.org.
+    st.contact_cards_replace(
+        B,
+        &[card("b1", "Other Account Ann", &["ann@x.org"]), card("b2", "Only In B", &["onlyb@x.org"])],
+        st.contact_generation(),
+    )
+    .unwrap();
+
+    let found = st
+        .contact_names_for(
+            A,
+            &strs(&[
+                "ann@x.org",
+                "  ANN@X.ORG ",
+                "bo@example.org",
+                "dup@x.org",
+                "later@x.org",
+                "bare@x.org",
+                "nobody@x.org",
+                "onlyb@x.org",
+            ]),
+        )
+        .unwrap();
+    assert_eq!(found.get("ann@x.org").map(String::as_str), Some("Ann Smith"), "exact and case match");
+    assert_eq!(found.get("bo@example.org").map(String::as_str), Some("Bo Trim"), "trimmed and case-insensitive");
+    assert_eq!(found.get("dup@x.org").map(String::as_str), Some("First Name"), "first named card wins");
+    assert_eq!(found.get("later@x.org").map(String::as_str), Some("Named Later"), "unnamed card does not shadow named");
+    assert_eq!(found.get("bare@x.org"), None, "unnamed contact has no name to show");
+    assert_eq!(found.get("nobody@x.org"), None, "no match");
+    assert_eq!(found.get("onlyb@x.org"), None, "another account's contacts are not used");
+
+    // In list_threads: nameless senders show the contact's name, given names win, cached header stays empty.
+    let m_nameless = from(in_thread(msg("m1", &["in"], 10, false), "t1"), "", "  ANN@X.ORG ");
+    let m_given = from(in_thread(msg("m2", &["in"], 20, false), "t2"), "Mail Given", "ann@x.org");
+    let m_other_acc = from(in_thread(msg("m3", &["in"], 30, false), "t3"), "", "onlyb@x.org");
+    st.upsert_messages(A, &[m_nameless, m_given, m_other_acc]).unwrap();
+
+    let rows = st.list_threads(A, "in", ListFilter::All, 10, 0).unwrap();
+    let senders_of = |id: &str| rows.iter().find(|r| r.newest.id == id).unwrap().senders.clone();
+    assert_eq!(senders_of("m1"), ["Ann Smith"]);
+    assert_eq!(senders_of("m2"), ["Mail Given"], "a given name wins over the contact");
+    assert_eq!(senders_of("m3"), ["onlyb@x.org"], "another account's contact is not used");
+
+    // Display only: the cached header still holds no name.
+    assert_eq!(rows.iter().find(|r| r.newest.id == "m1").unwrap().newest.from_name, "");
+    assert_eq!(st.get_message(A, "m1").unwrap().unwrap().from_name, "");
+}

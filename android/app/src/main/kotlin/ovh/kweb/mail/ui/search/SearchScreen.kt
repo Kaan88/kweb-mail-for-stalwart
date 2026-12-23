@@ -358,6 +358,7 @@ private fun Found(
                             message,
                             LabelRules.namesOf(labels.byMessage[message.id], labels.labels),
                             snippets.byMessage[message.id],
+                            results.contactNames,
                         ).copy(folder = if (showFolder) where.ifEmpty { null } else null),
                         onClick = { onOpen(message.threadId, message.id) },
                         shape = Groups.shape(index, results.messages.size),

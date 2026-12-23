@@ -700,6 +700,7 @@ fun ThreadScreen(
                         senderCheck = senderChecks[header.id],
                         refused = state.refused[header.id].orEmpty(),
                         outgoing = state.outgoingOf(header.id),
+                        contactName = state.contactNames[ovh.kweb.mail.ui.list.Sender.emailKey(header.fromEmail)],
                         onOpenCryptoFile = { file ->
                             scope.launch {
                                 val opened = ovh.kweb.mail.ui.crypto.CryptoTemp.open(context, cryptoSession, header.id, file)

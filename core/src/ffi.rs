@@ -1075,6 +1075,15 @@ impl Core {
         compose::suggest(&self.store, &self.account_id()?, &text, limit)
     }
 
+    /// Display names from this account's cached contacts for the given addresses (trimmed,
+    /// case-insensitive). Returned entries carry the lower-case trimmed address in `email` and
+    /// the contact's display name in `name`; addresses with no named contact are omitted.
+    /// Display only, from the local cache, never touches the network or another account.
+    pub fn contact_names(&self, emails: Vec<String>) -> Result<Vec<Address>> {
+        let found = self.store.contact_names_for(&self.account_id()?, &emails)?;
+        Ok(found.into_iter().map(|(email, name)| Address { name, email }).collect())
+    }
+
     /// How much of the account's storage is used (network).
     pub fn quota(&self) -> Result<Vec<Quota>> {
         self.with_connection(|conn| async move { conn.quotas().await })

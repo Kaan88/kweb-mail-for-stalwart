@@ -50,8 +50,40 @@ object Preview {
 
 /** The sender as a row shows it. */
 object Sender {
+    /** Key for matching an address against cached contact display names (trimmed, lower case). */
+    fun emailKey(email: String): String = email.trim().lowercase(Locale.ROOT)
+
+    /** Turns the core's batch `contactNames` answer into a lower-case address to display name map. */
+    fun contactNamesMap(entries: List<Address>): Map<String, String> = buildMap {
+        for (entry in entries) {
+            val key = emailKey(entry.email)
+            val name = entry.name.trim()
+            if (key.isNotEmpty() && name.isNotEmpty()) putIfAbsent(key, name)
+        }
+    }
+
+    /** Distinct sender addresses in [messages] whose mail header gave no name, for one batch lookup per page. */
+    fun namelessEmails(messages: List<MessageHeader>): List<String> =
+        messages.asSequence()
+            .filter { it.fromName.isBlank() && it.fromEmail.isNotBlank() }
+            .map { it.fromEmail.trim() }
+            .distinctBy { emailKey(it) }
+            .toList()
+
     /** The display name, or the address when the server gave no name, or null when neither exists. */
     fun label(name: String, email: String): String? = name.trim().ifEmpty { email.trim() }.ifEmpty { null }
+
+    /**
+     * Display-only sender label: the name the mail gave wins; when the mail gave none, the user's
+     * own contact's name for that exact address (trimmed, case-insensitive) stands in; else the address.
+     */
+    fun displayLabel(name: String, email: String, contactNames: Map<String, String>): String? {
+        val given = name.trim()
+        if (given.isNotEmpty()) return given
+        val contact = contactNames[emailKey(email)]?.trim().orEmpty()
+        if (contact.isNotEmpty()) return contact
+        return email.trim().ifEmpty { null }
+    }
 
     /** First letter or digit of the sender, upper case, for the round avatar; "?" when there is none. */
     fun initial(name: String, email: String): String {
@@ -64,6 +96,10 @@ object Sender {
         }
         return "?"
     }
+
+    /** Avatar initial using [displayLabel] (given name, else contact name, else address). */
+    fun displayInitial(name: String, email: String, contactNames: Map<String, String>): String =
+        initial(displayLabel(name, email, contactNames).orEmpty(), "")
 }
 
 /** The line above a conversation's subject. The words around the names ("To: ") are the screen's. */

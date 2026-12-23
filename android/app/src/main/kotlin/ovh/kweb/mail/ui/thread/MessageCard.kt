@@ -169,6 +169,8 @@ fun MessageCard(
     messageCount: Int = 1,
     /** What the message is on its way out (a draft, a send not settled, a scheduled one); null for any other message. */
     outgoing: Outgoing? = null,
+    /** Display-only contact name when the mail header gave no sender name; null for shared mail or when unknown. */
+    contactName: String? = null,
 ) {
     // A draft is written, not read: one line that opens it in compose, never a card that opens (owner, 2026-12-20).
     val editDraft = actions.onEditDraft
@@ -176,8 +178,11 @@ fun MessageCard(
         DraftLine(header, shape, editDraft)
         return
     }
-    val sender = Sender.label(header.fromName, header.fromEmail) ?: stringResource(R.string.list_unknown_sender)
-    val initial = Sender.initial(header.fromName, header.fromEmail)
+    val shownName = header.fromName.ifBlank { contactName.orEmpty() }
+    val sender = Sender.label(shownName, header.fromEmail) ?: stringResource(R.string.list_unknown_sender)
+    val initial = Sender.initial(shownName, header.fromEmail)
+    // When a contact's name stands in for a nameless sender, keep the real address visible right below it on an opened card.
+    val addressUnderSender = header.fromEmail.trim().takeIf { header.fromName.isBlank() && !contactName.isNullOrBlank() && it.isNotEmpty() }
     val flatNow = flat && expanded
     val surface = when {
         flatNow -> Color.Transparent
@@ -227,7 +232,7 @@ fun MessageCard(
                 )
             }
         } else {
-            ExpandedHeader(header, sender, initial, body, ownAddresses, actions, labelNames, unsubscribe, crypto, refused, senderCheck, outgoing)
+            ExpandedHeader(header, sender, addressUnderSender, initial, body, ownAddresses, actions, labelNames, unsubscribe, crypto, refused, senderCheck, outgoing)
             Column(Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp)) {
                 // Mail the core opened (decrypted, or taken out of opaque signed data) is shown from the core's copy alone;
                 // remote content stays off for it when the core says so, whatever the user allowed.
@@ -246,6 +251,7 @@ fun MessageCard(
 private fun ExpandedHeader(
     header: MessageHeader,
     sender: String,
+    addressUnderSender: String?,
     initial: String,
     body: BodyState?,
     ownAddresses: Set<String>,
@@ -283,6 +289,15 @@ private fun ExpandedHeader(
             }
             Column(Modifier.weight(1f)) {
                 Text(sender, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (addressUnderSender != null) {
+                    Text(
+                        addressUnderSender,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
                 if (names != null) {
                     Text(
                         stringResource(R.string.thread_to_line, names),

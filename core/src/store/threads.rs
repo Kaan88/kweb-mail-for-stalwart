@@ -134,16 +134,25 @@ impl Store {
                  SELECT k, id, from_name, from_email FROM candidates
                  WHERE k IN (SELECT value FROM json_each(?3)) ORDER BY received_at, id"
             );
+            let member_rows: Vec<(String, String, String, String)> = c
+                .prepare(&members_sql)?
+                .query_map(params![account_id, mailbox_id, keys], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            let nameless: Vec<String> = member_rows
+                .iter()
+                .filter(|(_, _, name, email)| name.trim().is_empty() && !email.trim().is_empty())
+                .map(|(_, _, _, email)| email.clone())
+                .collect();
+            let contact_names = super::contacts::contact_names_in(c, account_id, &nameless)?;
             let mut members: HashMap<String, Members> = HashMap::new();
-            let mut stmt = c.prepare(&members_sql)?;
-            let rows = stmt.query_map(params![account_id, mailbox_id, keys], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))
-            })?;
-            for row in rows {
-                let (key, id, name, email) = row?;
+            for (key, id, name, email) in member_rows {
                 let entry = members.entry(key).or_default();
                 entry.message_ids.push(id);
-                let sender = if name.is_empty() { email } else { name };
+                let sender = if !name.trim().is_empty() {
+                    name
+                } else {
+                    contact_names.get(&email.trim().to_lowercase()).cloned().unwrap_or(email)
+                };
                 if !sender.is_empty() && !entry.senders.contains(&sender) {
                     entry.senders.push(sender);
                 }

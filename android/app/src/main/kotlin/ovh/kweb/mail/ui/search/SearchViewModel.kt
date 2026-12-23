@@ -16,6 +16,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ovh.kweb.mail.background.Background
 import ovh.kweb.mail.ui.SessionState
+import ovh.kweb.mail.ui.list.Sender
 import ovh.kweb.mail.ui.mailextras.CoreMailExtrasBackend
 import ovh.kweb.mail.ui.mailextras.LabelStore
 import ovh.kweb.mail.ui.mailextras.SnippetController
@@ -29,7 +30,11 @@ sealed interface SearchResults {
 
     data object Searching : SearchResults
 
-    data class Found(val messages: List<MessageHeader>, val fromCache: Boolean) : SearchResults
+    data class Found(
+        val messages: List<MessageHeader>,
+        val fromCache: Boolean,
+        val contactNames: Map<String, String> = emptyMap(),
+    ) : SearchResults
 
     data object Failed : SearchResults
 }
@@ -154,19 +159,28 @@ class SearchViewModel(app: Application, private val session: AccountSession) : A
     private suspend fun refreshShown() {
         val shown = stateFlow.value.results as? SearchResults.Found ?: return
         try {
-            val fresh = withContext(Dispatchers.IO) {
+            val (fresh, contactNames) = withContext(Dispatchers.IO) {
                 val core = session.core
-                shown.messages.mapNotNull { core.message(it.id) }
+                val rows = shown.messages.mapNotNull { core.message(it.id) }
+                rows to lookupContactNames(core, rows)
             }
             labels.load(fresh.map { it.id })
-            if (fresh == shown.messages) return
+            if (fresh == shown.messages && contactNames == shown.contactNames) return
             // A new search may have replaced these results meanwhile.
-            stateFlow.update { if (it.results === shown) it.copy(results = shown.copy(messages = fresh)) else it }
+            stateFlow.update {
+                if (it.results === shown) it.copy(results = shown.copy(messages = fresh, contactNames = contactNames)) else it
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.w(Background.TAG, "refreshing the search results failed", e)
         }
+    }
+
+    private fun lookupContactNames(core: uniffi.kweb_core.Core, messages: List<MessageHeader>): Map<String, String> {
+        val missing = Sender.namelessEmails(messages)
+        if (missing.isEmpty()) return emptyMap()
+        return runCatching { Sender.contactNamesMap(core.contactNames(missing)) }.getOrDefault(emptyMap())
     }
 
     fun onQueryChange(query: String) {
@@ -204,8 +218,12 @@ class SearchViewModel(app: Application, private val session: AccountSession) : A
                 if (folders != null) dropGoneFolders(folders)
                 val now = stateFlow.value
                 val narrow = SearchRules.coreFilter(now.filters, now.scope, System.currentTimeMillis() / 1000)
-                val found = withContext(Dispatchers.IO) { session.core.searchWith(SearchRules.words(query), narrow, SearchRules.LIMIT) }
-                SearchResults.Found(found.messages, found.fromCache)
+                val (found, contactNames) = withContext(Dispatchers.IO) {
+                    val core = session.core
+                    val result = core.searchWith(SearchRules.words(query), narrow, SearchRules.LIMIT)
+                    result to lookupContactNames(core, result.messages)
+                }
+                SearchResults.Found(found.messages, found.fromCache, contactNames)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
