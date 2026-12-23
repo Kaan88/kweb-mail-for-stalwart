@@ -1647,8 +1647,8 @@ fn migration_fifteen_keeps_a_draft_made_before_the_html_quote() {
 
     assert_eq!(
         schema::migrate(&mut conn, schema::MIGRATIONS).unwrap(),
-        5,
-        "the quote, the formatting, the encrypted flag, the handled time and the take-back wish"
+        6,
+        "the quote, the formatting, the encrypted flag, the handled time, the take-back wish and the birthday"
     );
     let st = Store::init(conn).unwrap();
     let row = st.draft_get(A, "d1").unwrap().expect("the draft is still there");
@@ -1684,8 +1684,8 @@ fn migration_sixteen_keeps_a_draft_made_before_formatting() {
 
     assert_eq!(
         schema::migrate(&mut conn, schema::MIGRATIONS).unwrap(),
-        4,
-        "the formatting, the encrypted flag, the handled time and the take-back wish"
+        5,
+        "the formatting, the encrypted flag, the handled time, the take-back wish and the birthday"
     );
     let st = Store::init(conn).unwrap();
     let row = st.draft_get(A, "d1").unwrap().expect("the draft is still there");
