@@ -198,8 +198,15 @@ sealed interface Route {
 object BackStack {
     val initial: List<Route> = listOf(Route.MailList)
 
-    /** Pushes [route]; the same route on top twice (a double tap) counts once. */
-    fun push(stack: List<Route>, route: Route): List<Route> = if (stack.last() == route) stack else stack + route
+    /**
+     * Pushes [route]; the same route on top twice (a double tap) counts once. So does the same draft: Undo opens it without the
+     * recipient it was started with, and a second screen of one draft would close the state both share.
+     */
+    fun push(stack: List<Route>, route: Route): List<Route> {
+        val top = stack.last()
+        val sameDraft = top is Route.Compose && route is Route.Compose && top.draftId == route.draftId
+        return if (top == route || sameDraft) stack else stack + route
+    }
 
     /**
      * A tap on an entry of the bottom bar: the mail list is the bottom of the stack, the agenda and the

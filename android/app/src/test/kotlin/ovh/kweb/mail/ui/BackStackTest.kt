@@ -58,6 +58,10 @@ class BackStackTest {
     @Test fun theSameDraftTwiceCountsOnce() {
         val once = BackStack.push(BackStack.initial, Route.Compose("d1"))
         assertEquals(once, BackStack.push(once, Route.Compose("d1")))
+        // Started from a contact, then opened by Undo, which does not know the recipient.
+        val fromContact = BackStack.push(BackStack.initial, Route.Compose("d1", uniffi.kweb_core.Address("", "a@b.c")))
+        assertEquals(fromContact, BackStack.push(fromContact, Route.Compose("d1")))
+        assertEquals(3, BackStack.push(fromContact, Route.Compose("d2")).size)
     }
 
     @Test fun sendingReturnsToWhereTheMessageWasWritten() {
