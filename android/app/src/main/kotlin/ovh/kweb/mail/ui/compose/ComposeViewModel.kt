@@ -449,7 +449,7 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
             if (state.identityId != id) return@launch
             // Send was tapped before this was known: what was asked for stays asked for. The check before the send says
             // that the key is missing; the message must never go out plain instead.
-            if (state.sending) {
+            if (state.sending || state.confirmPlain != null) {
                 update { it.copy(canProtect = can || it.protection.sign || it.protection.encrypt) }
                 return@launch
             }
@@ -693,7 +693,9 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
         for (uri in uris) {
             // Counted at once, without a name yet: asking a slow provider for it must not leave Send on.
             update { it.copy(attaching = it.attaching + "", attachError = null) }
-            val job = viewModelScope.launch { attachOne(uri, mine) }
+            // Not viewModelScope: a switch of account clears this view model, and a file waiting for its turn would be
+            // dropped without a word. [close] waits for these jobs; only a discard cancels them.
+            val job = lastSaveScope.launch(Dispatchers.Main.immediate) { attachOne(uri, mine) }
             uploads.add(job)
             job.invokeOnCompletion { uploads.remove(job) }
         }
@@ -758,7 +760,8 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
         if (!ComposeRules.offersOriginalAttachments(s.kind, s.protection.quotesDecrypted, s.originalAttachments, s.attachments)) return
         val mine = epoch
         update { it.copy(attachingOriginal = true, attachError = null) }
-        val job = viewModelScope.launch {
+        // As in [attach]: it goes on when this view model is cleared.
+        val job = lastSaveScope.launch(Dispatchers.Main.immediate) {
             val context = getApplication<Application>()
             try {
                 val added = withContext(Dispatchers.IO) {
@@ -1298,14 +1301,23 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
         jobs: List<Job>,
         identities: List<Identity>,
     ) {
+        var now = draft
+        var seen = known
         if (jobs.isNotEmpty()) {
-            storeLast(draft, opened, saved, known, identities, uploading = true)
+            // The second write goes on from the first: only what landed in between is new to it.
+            storeLast(now, opened, saved, seen, identities, uploading = true)?.let {
+                now = it
+                seen = it.attachments
+            }
             jobs.joinAll()
         }
-        storeLast(draft, opened, saved, known, identities, uploading = false)
+        storeLast(now, opened, saved, seen, identities, uploading = false)
     }
 
-    /** One write of [finalSave]. While files are [uploading] an untouched message is left alone: it may still get one. */
+    /**
+     * One write of [finalSave]. While files are [uploading] an untouched message is left alone: it may still get one.
+     * Returns the draft with the files that had landed, null when it could not be stored.
+     */
     private suspend fun storeLast(
         draft: Draft,
         opened: Draft?,
@@ -1313,8 +1325,8 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
         known: List<Attachment>,
         identities: List<Identity>,
         uploading: Boolean,
-    ) {
-        try {
+    ): Draft? {
+        return try {
             withContext(Dispatchers.IO) {
                 lock.withLock {
                     val core = acct.core
@@ -1325,7 +1337,7 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
                         Log.w(Background.TAG, "reading the draft on closing failed", e)
                         null
                     }
-                    val late = stored?.attachments.orEmpty().filter { it !in known && it !in draft.attachments }
+                    val late = ComposeRules.landed(stored?.attachments.orEmpty(), known)
                     val last = draft.copy(attachments = draft.attachments + late).let {
                         if (stored == null) it else it.copy(serverId = stored.serverId, updatedAt = stored.updatedAt, sendError = stored.sendError, edited = stored.edited)
                     }
@@ -1337,12 +1349,14 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
                         stored == null && saved != null && ComposeRules.sameContent(saved, last) -> Unit
                         else -> core.saveDraft(last)
                     }
+                    last
                 }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.w(Background.TAG, "saving the draft on closing failed", e)
+            null
         }
     }
 
@@ -1356,6 +1370,8 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
 
         /** How often a sender change is made again on newer text before the sender is changed alone. */
         private const val SENDER_TRIES = 5
+
+        /** What must be finished though the screen, or this view model, is gone: the last save and the picked files. */
         private val lastSaveScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
         /** The last saves still running, by account and draft: another view model may open the same draft. */

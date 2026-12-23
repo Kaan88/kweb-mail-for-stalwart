@@ -214,6 +214,16 @@ class ComposeRulesTest {
         assertEquals(listOf("b", "a"), SendRules.withHeld(held, pending("b", 104)).map { it.draftId })
     }
 
+    @Test fun filesThatLandedLateAreCountedNotJustLookedUp() {
+        val other = file.copy(blobId = "b2", name = "b.txt")
+        assertEquals(listOf(other), ComposeRules.landed(listOf(file, other), listOf(file)))
+        // Picked twice, one landed after the screen was gone.
+        assertEquals(listOf(file), ComposeRules.landed(listOf(file, file), listOf(file)))
+        // Removed by the user and already gone from the core: nothing comes back.
+        assertTrue(ComposeRules.landed(emptyList(), listOf(file)).isEmpty())
+        assertTrue(ComposeRules.landed(listOf(file), listOf(file, other)).isEmpty())
+    }
+
     @Test fun aPrefilledRecipientAloneIsStillAnUntouchedMessage() {
         val opened = draft()
         assertTrue(ComposeRules.discardsOnLeave(opened, draft(to = listOf(someone)), someone))

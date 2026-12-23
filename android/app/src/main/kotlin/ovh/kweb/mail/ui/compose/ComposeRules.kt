@@ -52,6 +52,10 @@ object ComposeRules {
         a.attachments == b.attachments &&
         a.protection.sign == b.protection.sign && a.protection.encrypt == b.protection.encrypt
 
+    /** The files in [stored] beyond those [known], counted: the same file added twice is there twice. */
+    fun landed(stored: List<Attachment>, known: List<Attachment>): List<Attachment> =
+        stored.toMutableList().apply { known.forEach { remove(it) } }
+
     /** The body a fresh new draft starts with for [signature], matching `compose::rules::with_signature("", sig)`. */
     fun startingBody(signature: String): String {
         val normalized = signature.replace("\r\n", "\n").trimEnd()
