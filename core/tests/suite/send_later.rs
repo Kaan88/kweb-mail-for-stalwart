@@ -1389,6 +1389,7 @@ fn the_identity_calls_need_an_account() {
                 updated_at: 0,
                 protection: Default::default(),
                 formats: vec![],
+                edited: false,
             },
             0
         )

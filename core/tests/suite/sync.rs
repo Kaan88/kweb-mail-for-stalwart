@@ -161,6 +161,7 @@ async fn a_state_that_went_backwards_is_a_full_resync_and_keeps_drafts_and_the_q
         updated_at: 1,
         protection: Default::default(),
         formats: Vec::new(),
+        edited: false,
     };
     store.draft_insert(ACCOUNT, &draft, None, true).unwrap();
     store.outbox_enqueue(ACCOUNT, &kweb_core::model::Action::Flag { message_id: kept.clone() }).unwrap();

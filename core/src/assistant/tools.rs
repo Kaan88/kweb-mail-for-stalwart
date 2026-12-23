@@ -2997,6 +2997,7 @@ pub(crate) mod fake {
                 updated_at: 0,
                 protection: Default::default(),
                 formats: vec![],
+                edited: false,
             };
             self.drafts.borrow_mut().push(draft.clone());
             Ok(draft)

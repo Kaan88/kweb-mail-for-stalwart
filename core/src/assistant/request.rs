@@ -147,9 +147,12 @@ pub fn tidy(text: &str) -> String {
 pub struct Prepared {
     pub system: String,
     pub user: String,
+    /// Wire-only prefix prepended to `user` (e.g. saved `<user_instructions>`), in bytes: kept out
+    /// of previews while included in `user` (what goes on the wire) and `characters`.
+    prefix_bytes: usize,
     /// Messages of the mailbox in it (0 for a rewrite).
     pub messages: u32,
-    /// Characters of `user`.
+    /// Characters of `user` (including any wire-only prefix).
     pub characters: u32,
     /// Something was left out to stay within the limits.
     pub is_cut: bool,
@@ -258,7 +261,13 @@ impl Prepared {
 
     pub(crate) fn prepend(&mut self, prefix: &str) {
         self.user.insert_str(0, prefix);
+        self.prefix_bytes += prefix.len();
         self.characters = chars(&self.user) as u32;
+    }
+
+    /// What a preview shows to the user: `user` without the wire-only prefix.
+    pub(crate) fn preview_text(&self) -> &str {
+        &self.user[self.prefix_bytes..]
     }
 }
 
@@ -341,7 +350,7 @@ pub(crate) fn check_with_budget(task_title: &str, mail: &MailInput, budget: usiz
 }
 
 pub(crate) fn done(system: String, user: String, messages: usize, is_cut: bool) -> Prepared {
-    Prepared { system, characters: chars(&user) as u32, user, messages: messages as u32, is_cut }
+    Prepared { system, characters: chars(&user) as u32, user, prefix_bytes: 0, messages: messages as u32, is_cut }
 }
 
 fn chars(text: &str) -> usize {

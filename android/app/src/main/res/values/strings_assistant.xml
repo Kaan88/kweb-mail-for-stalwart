@@ -94,7 +94,7 @@
     <string name="assistant_chat_consent_title">Let the chat read your mail?</string>
     <string name="assistant_chat_consent_text">In the chat, the assistant itself chooses which mail, folders and calendar entries it reads, and what it reads is sent to %1$s, using the model %2$s. You will not be asked again for this service and model.</string>
     <string name="assistant_chat_consent_failed">Your answer could not be stored. Save again to be asked again.</string>
-    <string name="assistant_privacy">Nothing is sent until you tap a button such as Summarize or send a message in the chat. A button sends the mail you chose to the service above, and nothing else. In the chat, the assistant itself chooses which mail, folders and calendar entries it reads to answer you, and those go to the same service. Nothing is sent, deleted or changed without your tap on a card that shows exactly that.</string>
+    <string name="assistant_privacy">Nothing is sent until you tap a button such as Summarize or send a message in the chat. A button sends the mail you chose to the service above, and nothing else. In the chat, the assistant itself chooses which mail, folders and calendar entries it reads to answer you, and those go to the same service. Sending and deleting always need your tap on a card; other changes do too, unless you switch on automatic changes in that chat.</string>
     <string name="assistant_save">Save</string>
     <string name="assistant_reset">Reset to default</string>
     <string name="assistant_reset_title">Reset the assistant?</string>

@@ -3,6 +3,7 @@ package ovh.kweb.mail.ui.compose
 import uniffi.kweb_core.Address
 import uniffi.kweb_core.Attachment
 import uniffi.kweb_core.Draft
+import uniffi.kweb_core.Identity
 
 /** The rules of the compose screen that need no Android. */
 object ComposeRules {
@@ -51,17 +52,39 @@ object ComposeRules {
         a.attachments == b.attachments &&
         a.protection.sign == b.protection.sign && a.protection.encrypt == b.protection.encrypt
 
+    /** The body a fresh new draft starts with for [signature], matching `compose::rules::with_signature("", sig)`. */
+    fun startingBody(signature: String): String {
+        val normalized = signature.replace("\r\n", "\n").trimEnd()
+        return if (normalized.isBlank()) "" else "\n\n-- \n$normalized"
+    }
+
     /**
      * Leaving throws the draft away instead of saving it: it was a blank new message when the
-     * screen opened (no recipients, subject or attachments, not an answer, never on the server;
-     * the text may be a signature) and nothing has been changed since. A [prefill] recipient the screen
-     * added itself is not a change: the message is still untouched when it is the only addition.
+     * screen opened (no recipients, subject, attachments, formatting or user text, not an answer,
+     * never edited and never on the server; the text may only be its sender's starting signature)
+     * and nothing has been changed since. A [prefill] recipient the screen added itself is not a
+     * change: the message is still untouched when it is the only addition.
      */
-    fun discardsOnLeave(opened: Draft, now: Draft, prefill: Address? = null): Boolean =
-        isBlankNew(opened) && (sameContent(opened, now) || (prefill != null && sameContent(opened.copy(to = listOf(prefill)), now)))
+    fun discardsOnLeave(
+        opened: Draft,
+        now: Draft,
+        prefill: Address? = null,
+        identities: List<Identity> = emptyList(),
+    ): Boolean = isBlankNew(opened, identities) &&
+        (sameContent(opened, now) || (prefill != null && sameContent(opened.copy(to = listOf(prefill)), now)))
 
-    /** A draft nobody has written in yet. */
-    fun isBlankNew(draft: Draft): Boolean = draft.sourceMessageId == null && draft.serverId == null &&
-        draft.sendError == null && draft.to.isEmpty() && draft.cc.isEmpty() && draft.bcc.isEmpty() &&
-        draft.subject.isBlank() && draft.attachments.isEmpty()
+    /**
+     * A draft nobody has written in yet. When [identities] does not name the draft's sender and
+     * the body is non-empty, keep the draft (when in doubt, never discard).
+     */
+    fun isBlankNew(draft: Draft, identities: List<Identity> = emptyList()): Boolean {
+        if (draft.edited || draft.sourceMessageId != null || draft.serverId != null ||
+            draft.sendError != null || draft.to.isNotEmpty() || draft.cc.isNotEmpty() ||
+            draft.bcc.isNotEmpty() || draft.subject.isNotBlank() || draft.attachments.isNotEmpty() ||
+            draft.formats.isNotEmpty()
+        ) return false
+        if (draft.body.isEmpty()) return true
+        val identity = identities.firstOrNull { it.id == draft.identityId } ?: return false
+        return draft.body == startingBody(identity.signature)
+    }
 }

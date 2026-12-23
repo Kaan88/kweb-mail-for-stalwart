@@ -344,6 +344,7 @@ fn empty_draft(id: String, identity: Option<&Identity>, now: i64) -> Draft {
         updated_at: now,
         protection: Default::default(),
         formats: Vec::new(),
+        edited: false,
     }
 }
 

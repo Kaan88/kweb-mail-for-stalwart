@@ -550,7 +550,7 @@ private fun SignedInContent(app: AppViewModel, snackbar: SnackbarHostState) {
                         onAskAssistant = { app.open(Route.AssistantChatAbout(it)) },
                     )
                 }
-                is Route.Compose -> key(route) { ComposeScreen(route.draftId, route.prefillTo, onLeave = app::back, onSent = app::sent) }
+                is Route.Compose -> key(route) { ComposeScreen(route.draftId, route.prefillTo, onLeave = { app.leaveCompose(route.draftId) }, onSent = { app.sent(route.draftId) }) }
                 Route.Settings -> SettingsScreen(
                     onBack = app::back,
                     onOpenDeliveryCheck = { app.open(Route.DeliveryCheck) },

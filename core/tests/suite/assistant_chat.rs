@@ -2165,6 +2165,35 @@ fn a_list_is_left_by_mail_only_as_the_card_said() {
     assert_eq!(sub.identity_id, "i2");
     assert_eq!(sub.recipients, ["leave-alias@lists.example.test"]);
     assert_eq!(rig.server.view(&sub.email_id).from, ("Lists".to_string(), "lists@example.test".to_string()));
+
+    // With multiple identities, if the delivery lookup fails the assistant's card reports the
+    // refusal, sends nothing, and is not recorded as done.
+    let bcc_id = rig.server.deliver("Maria", "maria@example.test", "Bcc news", "preview");
+    rig.server.set_bodies(&bcc_id, Some("News."), None);
+    rig.server.set_recipients(&bcc_id, &[("Subscribers", "subs@lists.example.test")], &[]);
+    rig.server.set_delivery_headers(&bcc_id, &[("Delivered-To", "lists@example.test")]);
+    rig.server.set_unsubscribe_headers(
+        &bcc_id,
+        Some("<mailto:leave-bcc@lists.example.test?subject=unsubscribe>"),
+        None,
+    );
+    rig.sync();
+    let _ = rig.core.message_body(bcc_id.clone()).unwrap();
+    let bcc_card = one_tool(&rig, "unsubscribe", json!({"message_id": bcc_id})).proposals[0].clone();
+    let before_sent = rig.server.submissions().len();
+    rig.server.set_delivery_headers_fail(true);
+    let err = rig.core.ai_apply(bcc_card.id.clone()).unwrap_err();
+    rig.server.set_delivery_headers_fail(false);
+    assert!(matches!(err, Error::Invalid { .. }), "expected Invalid refusal, got {err:?}");
+    assert!(err.to_string().to_lowercase().contains("which address"), "{err}");
+    settle(&rig);
+    assert_eq!(rig.server.submissions().len(), before_sent, "nothing sent on refused card");
+    // The card is settled as failed ("could not be done"), never "done" or "may have been done".
+    rig.ai.answer(&["Understood."]);
+    say(&rig, "What happened?").unwrap();
+    let last_user = rig.ai.last().user();
+    assert!(last_user.contains("could not be done"), "{last_user}");
+    assert!(!last_user.contains("may have been done"), "{last_user}");
 }
 
 #[test]

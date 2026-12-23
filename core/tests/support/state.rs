@@ -468,6 +468,8 @@ pub struct Mail {
     pub import_fail: usize,
     /// `Email/get` that asks for body values fails (see `MockServer::set_bodies_fail`).
     pub bodies_fail: bool,
+    /// `Email/get` that asks for delivery headers fails (see `MockServer::set_delivery_headers_fail`).
+    pub delivery_headers_fail: bool,
     /// The List-Id header of some messages, by message id.
     pub list_ids: BTreeMap<String, String>,
     /// The raw List-Unsubscribe and List-Unsubscribe-Post headers of some messages, by message id.
@@ -615,6 +617,7 @@ impl Mail {
             email_set_budget: None,
             import_fail: 0,
             bodies_fail: false,
+            delivery_headers_fail: false,
             list_ids: BTreeMap::new(),
             unsubscribe: BTreeMap::new(),
             raw_headers: BTreeMap::new(),
@@ -1110,6 +1113,11 @@ impl Mail {
         let body = BodyOpts::from_args(args)?;
         if self.bodies_fail && (body.fetch_text || body.fetch_html) {
             return Err(merr("serverFail", "the mock was told to fail body requests"));
+        }
+        if self.delivery_headers_fail
+            && props.iter().flatten().any(|p| p.eq_ignore_ascii_case("header:Delivered-To:asText:all"))
+        {
+            return Err(merr("serverFail", "the mock was told to fail delivery header lookups"));
         }
         // As Stalwart 1.1.0: this form is not known, and one unknown property fails the whole request.
         if let Some(p) = props.iter().flatten().find(|p| p.eq_ignore_ascii_case("header:list-unsubscribe:asText")) {

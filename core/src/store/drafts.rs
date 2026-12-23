@@ -117,12 +117,14 @@ fn from_row(r: &Row) -> rusqlite::Result<Option<DraftRow>> {
     let Ok(mut draft) = serde_json::from_str::<Draft>(&json) else { return Ok(None) };
     draft.server_id = r.get(1)?;
     draft.send_error = r.get(2)?;
+    let rev: i64 = r.get(7)?;
     let threading: Option<String> = r.get(8)?;
     let quote: Option<String> = r.get(10)?;
     let formats: Option<String> = r.get(11)?;
     // The text's formatting lives beside the draft (the record itself does not carry it); a row
     // written before formatting, or with an unreadable value, is the plain draft it was.
     draft.formats = formats.and_then(|f| serde_json::from_str(&f).ok()).unwrap_or_default();
+    draft.edited = rev > 0;
     Ok(Some(DraftRow {
         draft,
         quote: quote.and_then(|q| serde_json::from_str(&q).ok()),
@@ -130,7 +132,7 @@ fn from_row(r: &Row) -> rusqlite::Result<Option<DraftRow>> {
         send_at: r.get(4)?,
         dirty: r.get(5)?,
         discarded: r.get(6)?,
-        rev: r.get(7)?,
+        rev,
         threading: threading.and_then(|t| serde_json::from_str(&t).ok()),
         protected: r.get(9)?,
         take_back: r.get(12)?,
@@ -1052,6 +1054,7 @@ mod tests {
             updated_at: 1,
             protection: Default::default(),
             formats: Vec::new(),
+            edited: false,
         }
     }
 
@@ -1111,5 +1114,20 @@ mod tests {
         assert!(directory_due(None, start));
         assert!(!directory_due(Some(start), start + Duration::from_secs(3599)));
         assert!(directory_due(Some(start), start + DIRECTORY_EVERY));
+    }
+
+    #[test]
+    fn draft_edited_tracks_whether_any_edit_was_saved() {
+        let store = Store::open_in_memory().unwrap();
+        let d = draft("d1", "i1");
+        stored(&store, &d);
+        assert!(!store.draft_get("a", "d1").unwrap().unwrap().draft.edited);
+        let saved = store.draft_save("a", &d, 2).unwrap();
+        assert!(saved.edited);
+        assert!(store.draft_get("a", "d1").unwrap().unwrap().draft.edited);
+        // Sending and taking back keeps `edited` true.
+        store.draft_send("a", &saved, 100, 3).unwrap();
+        let undone = store.draft_undo_send("a", "d1").unwrap();
+        assert!(undone.edited);
     }
 }
