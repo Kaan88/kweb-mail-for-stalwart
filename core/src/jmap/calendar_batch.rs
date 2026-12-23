@@ -156,18 +156,7 @@ impl Connection {
                 let rid = value["recurrenceId"].as_str().unwrap_or_default();
                 let previous = value["previous"].clone();
                 let build = |event: &Value| {
-                    let mut overrides = event["recurrenceOverrides"].as_object().cloned().unwrap_or_default();
-                    if previous.is_null() {
-                        overrides.remove(rid);
-                    } else {
-                        overrides.insert(rid.to_string(), previous.clone());
-                    }
-                    // The whole map is set (see `exclude_patch`); an empty one is no map.
-                    Ok(if overrides.is_empty() {
-                        json!({ "recurrenceOverrides": null })
-                    } else {
-                        json!({ "recurrenceOverrides": overrides })
-                    })
+                    Ok(jscal::override_patch(event, rid, Some(previous.clone()).filter(|p| !p.is_null())))
                 };
                 self.change(account, id, false, build).await
             }

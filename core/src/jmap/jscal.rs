@@ -506,29 +506,11 @@ pub fn is_over(event: &Value, recurrence_id: Option<&str>, now: i64) -> bool {
     true
 }
 
-/// `event` with top-level properties of `patch` applied (null removes the property).
-pub fn apply_patch(event: &Value, patch: &Value) -> Value {
-    let mut out = event.clone();
-    if let (Some(target), Some(fields)) = (out.as_object_mut(), patch.as_object()) {
-        for (key, value) in fields {
-            if key.contains('/') {
-                continue;
-            }
-            if value.is_null() {
-                target.remove(key);
-            } else {
-                target.insert(key.clone(), value.clone());
-            }
-        }
-    }
-    out
-}
-
 /// Whether an edit (`patch` over `event`) is strictly in the past: both the existing event and the
 /// edited event must be over at `now`. Moving a past meeting into the future, or a future meeting
 /// into the past, is treated as not over so guests are still asked about and told.
 pub fn edit_is_over(event: &Value, patch: &Value, recurrence_id: Option<&str>, now: i64) -> bool {
-    is_over(event, recurrence_id, now) && is_over(&apply_patch(event, patch), recurrence_id, now)
+    is_over(event, recurrence_id, now) && is_over(&super::devcal::apply_patch(event, patch), recurrence_id, now)
 }
 
 /// Like [`delete_role`], distinguishing an organised meeting that is already over at `now`.
@@ -1125,8 +1107,35 @@ fn alerts_patch(existing: &Value, minutes: &[u32]) -> Option<Value> {
     }
 }
 
-/// The patch that leaves one occurrence of a repeating event out. The whole overrides map is
-/// set: Stalwart 1.1 refuses a patch into one the event does not have yet.
+/// The path of one occurrence's override in a patch.
+pub fn override_path(recurrence_id: &str) -> String {
+    format!("recurrenceOverrides/{}", escaped(recurrence_id))
+}
+
+/// A name as one part of a patch path.
+pub fn escaped(name: &str) -> String {
+    name.replace('~', "~0").replace('/', "~1")
+}
+
+/// The patch that makes `entry` the whole override of one occurrence, or takes its override out.
+/// Only that occurrence is named: an override made over CalDAV can hold properties Stalwart does
+/// not give over JMAP, and setting the whole map takes them away from the other occurrences. The
+/// map is set whole only when the event has none yet (Stalwart 1.1 refuses a patch into it then),
+/// and goes with its last override. Nothing to take out is an empty patch.
+pub fn override_patch(existing: &Value, recurrence_id: &str, entry: Option<Value>) -> Value {
+    let overrides = existing["recurrenceOverrides"].as_object().filter(|all| !all.is_empty());
+    let path = override_path(recurrence_id);
+    match (overrides, entry) {
+        (None, Some(entry)) => json!({ "recurrenceOverrides": { recurrence_id: entry } }),
+        (Some(_), Some(entry)) => json!({ path: entry }),
+        (Some(all), None) if !all.contains_key(recurrence_id) => json!({}),
+        (Some(all), None) if all.len() == 1 => json!({ "recurrenceOverrides": null }),
+        (Some(_), None) => json!({ path: null }),
+        (None, None) => json!({}),
+    }
+}
+
+/// The patch that leaves one occurrence of a repeating event out.
 pub fn exclude_patch(existing: &Value, recurrence_id: &str) -> Result<Value> {
     if parse_strict(recurrence_id).is_none() {
         return Err(Error::invalid("An occurrence is named by its start, such as 2026-11-12T10:00:00."));
@@ -1134,9 +1143,7 @@ pub fn exclude_patch(existing: &Value, recurrence_id: &str) -> Result<Value> {
     if rules_of(existing).is_empty() {
         return Err(Error::invalid("This event does not repeat."));
     }
-    let mut overrides = existing["recurrenceOverrides"].as_object().cloned().unwrap_or_default();
-    overrides.insert(recurrence_id.to_string(), json!({ "excluded": true }));
-    Ok(json!({ "recurrenceOverrides": overrides }))
+    Ok(override_patch(existing, recurrence_id, Some(json!({ "excluded": true }))))
 }
 
 /// The patch that sets the user's answer to an invitation.
@@ -1953,7 +1960,7 @@ mod tests {
     }
 
     #[test]
-    fn one_occurrence_is_excluded_by_setting_the_whole_overrides_map() {
+    fn an_excluded_occurrence_names_only_itself_once_there_are_overrides() {
         assert_eq!(
             exclude_patch(&daily(), "2026-11-17T08:00:00").unwrap(),
             json!({"recurrenceOverrides": {"2026-11-17T08:00:00": {"excluded": true}}})
@@ -1963,8 +1970,16 @@ mod tests {
             json!({"2026-11-17T08:00:00": {"excluded": true}, "2026-11-18T08:00:00": {"title": "moved"}});
         assert_eq!(
             exclude_patch(&event, "2026-11-18T08:00:00").unwrap(),
-            json!({"recurrenceOverrides": {"2026-11-17T08:00:00": {"excluded": true}, "2026-11-18T08:00:00": {"excluded": true}}})
+            json!({"recurrenceOverrides/2026-11-18T08:00:00": {"excluded": true}})
         );
+        // Let back in: only its own entry goes, and the map with the last one.
+        assert_eq!(
+            override_patch(&event, "2026-11-17T08:00:00", None),
+            json!({"recurrenceOverrides/2026-11-17T08:00:00": null})
+        );
+        assert_eq!(override_patch(&event, "2026-11-19T08:00:00", None), json!({}));
+        event["recurrenceOverrides"] = json!({"2026-11-17T08:00:00": {"excluded": true}});
+        assert_eq!(override_patch(&event, "2026-11-17T08:00:00", None), json!({"recurrenceOverrides": null}));
         assert!(invalid(exclude_patch(&timed(), "2026-11-16T10:00:00")).contains("repeat"));
         assert!(invalid(exclude_patch(&daily(), "tomorrow")).contains("occurrence"));
     }
@@ -2439,5 +2454,12 @@ mod tests {
         assert!(edit_is_over(&past, &json!({"title": "Fixed"}), None, now));
         assert!(!edit_is_over(&past, &json!({"start": "2026-12-25T10:00:00"}), None, now));
         assert!(!edit_is_over(&future, &json!({"start": "2026-12-20T10:00:00"}), None, now));
+        // A past occurrence moved into the future by a patch that names only that occurrence.
+        let mut series = daily();
+        series["recurrenceOverrides"] = json!({"2026-11-18T08:00:00": {"title": "B"}});
+        let rid = Some("2026-11-17T08:00:00");
+        let moved = json!({"recurrenceOverrides/2026-11-17T08:00:00": {"start": "2099-11-17T08:00:00"}});
+        assert!(edit_is_over(&series, &json!({"recurrenceOverrides/2026-11-17T08:00:00": {"title": "A"}}), rid, now));
+        assert!(!edit_is_over(&series, &moved, rid, now));
     }
 }

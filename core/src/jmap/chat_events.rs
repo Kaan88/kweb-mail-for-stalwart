@@ -67,13 +67,15 @@ pub fn fields_of(event: &Value, me: &[String], recurrence_id: Option<&str>) -> R
     })
 }
 
-/// Builds the patch that changes `event` (or `recurrence_id`) from `now` to `after`.
+/// Builds the patch that changes `event` (or `recurrence_id`) from `now` to `after`. `told`: the
+/// guests are told of it (see [`occurrence_patch`]).
 fn fields_patch(
     event: &Value,
     me: &[String],
     recurrence_id: Option<&str>,
     now: &AiEventFields,
     after: &AiEventFields,
+    told: bool,
 ) -> Result<Value> {
     match recurrence_id {
         None => {
@@ -89,7 +91,7 @@ fn fields_patch(
             input.description = after.description.clone();
             jscal::update_patch(event, &input)
         }
-        Some(rid) => occurrence_patch(event, rid, now, after, &as_card(&fields_of(event, me, None)?)),
+        Some(rid) => occurrence_patch(event, rid, now, after, &as_card(&fields_of(event, me, None)?), told),
     }
 }
 
@@ -110,7 +112,7 @@ impl Connection {
         };
         let me = me_of(self).await?;
         let current = as_card(&fields_of(&event, &me, recurrence_id)?);
-        let patch = fields_patch(&event, &me, recurrence_id, &current, after)?;
+        let patch = fields_patch(&event, &me, recurrence_id, &current, after, false)?;
         Ok(jscal::edit_is_over(&event, &patch, recurrence_id, now))
     }
 
@@ -148,8 +150,8 @@ impl Connection {
             if now != *before {
                 return Err(Error::invalid(EVENT_CHANGED));
             }
-            let patch = fields_patch(event, &me, recurrence_id, &now, after)?;
-            let over = jscal::edit_is_over(event, &patch, recurrence_id, now_unix());
+            let quiet = fields_patch(event, &me, recurrence_id, &now, after, false)?;
+            let over = jscal::edit_is_over(event, &quiet, recurrence_id, now_unix());
             let now_role = if raw_role == DeleteRole::Organiser && over { DeleteRole::OrganiserPast } else { raw_role };
             let notify = match role {
                 DeleteRole::Organiser => match now_role {
@@ -178,6 +180,7 @@ impl Connection {
                 DeleteRole::Guest => return Err(Error::invalid(INVITATION)),
                 DeleteRole::Unknown => return Err(Error::invalid(NOT_KNOWN)),
             };
+            let patch = if notify { fields_patch(event, &me, recurrence_id, &now, after, true)? } else { quiet };
             Ok((patch, notify))
         })
         .await
@@ -292,22 +295,25 @@ impl Connection {
     }
 }
 
-/// The override of one occurrence with the fields of `after` that differ from `now`. The whole
-/// overrides map is set (Stalwart refuses a patch into a map the event does not have yet). A key
-/// this change writes whose value is the series' own again is taken out; keys it did not write
-/// are left as they were.
+/// The patch that gives one occurrence the fields of `after` that differ from `now`. A key this
+/// change writes whose value is the series' own again is taken out of the override; keys it did
+/// not write are left as they were, and so is every other occurrence ([`jscal::override_patch`]).
+///
+/// `told`: the guests are told of this change. An override that would then hold nothing any more
+/// is kept with the occurrence's own start: Stalwart tells the guests of an override that is gone
+/// with a cancellation, and they would lose an occurrence that still takes place.
 fn occurrence_patch(
     event: &Value,
     rid: &str,
     now: &AiEventFields,
     after: &AiEventFields,
     series: &AiEventFields,
+    told: bool,
 ) -> Result<Value> {
     if now.all_day != after.all_day {
         return Err(Error::invalid("one occurrence cannot be made all-day or timed; change the series"));
     }
-    let mut overrides = event["recurrenceOverrides"].as_object().cloned().unwrap_or_default();
-    let old = overrides.get(rid).cloned();
+    let old = event["recurrenceOverrides"].get(rid).cloned();
     let mut entry: Map<String, Value> = old.as_ref().and_then(Value::as_object).cloned().unwrap_or_default();
     // (key, value, whether it is the series' own again)
     let mut written: Vec<(&str, Value, bool)> = Vec::new();
@@ -367,15 +373,18 @@ fn occurrence_patch(
             entry.insert(key.to_string(), value);
         }
     }
-    if entry.is_empty() {
-        overrides.remove(rid);
-    } else {
-        overrides.insert(rid.to_string(), Value::Object(entry));
+    if entry.is_empty() && told {
+        entry.insert("start".into(), json!(rid));
     }
-    Ok(if overrides.is_empty() {
-        json!({ "recurrenceOverrides": null })
-    } else {
-        json!({ "recurrenceOverrides": overrides })
+    Ok(match old.as_ref().and_then(Value::as_object) {
+        // Only what differs is named, so that what Stalwart does not show of this override stays too.
+        Some(old) if !entry.is_empty() => {
+            let gone = old.keys().filter(|key| !entry.contains_key(*key)).map(|key| (key, Value::Null));
+            let set = entry.iter().filter(|(key, value)| old.get(*key) != Some(*value)).map(|(k, v)| (k, v.clone()));
+            let path = jscal::override_path(rid);
+            Value::Object(gone.chain(set).map(|(k, v)| (format!("{path}/{}", jscal::escaped(k)), v)).collect())
+        }
+        _ => jscal::override_patch(event, rid, (!entry.is_empty()).then_some(Value::Object(entry))),
     })
 }
 
@@ -398,7 +407,7 @@ mod tests {
         let now = fields_of(&event, &[], Some(rid)).unwrap();
         assert_eq!(now.description, "Room 4");
         let after = AiEventFields { description: "Room 5".into(), ..now.clone() };
-        let written = occurrence_patch(&event, rid, &now, &after, &series).unwrap();
+        let written = occurrence_patch(&event, rid, &now, &after, &series, false).unwrap();
         assert_eq!(
             written,
             json!({"recurrenceOverrides": {rid: {"description": "Room 5", "descriptionContentType": "text/plain"}}})
@@ -410,8 +419,48 @@ mod tests {
         assert_eq!(now.description, "Room 5");
         let back = AiEventFields { description: series.description.clone(), ..now.clone() };
         assert_eq!(
-            occurrence_patch(&changed, rid, &now, &back, &series).unwrap(),
+            occurrence_patch(&changed, rid, &now, &back, &series, false).unwrap(),
             json!({"recurrenceOverrides": null})
+        );
+    }
+
+    /// The patch for a change of one occurrence, from its fields as they are now.
+    fn patch(event: &Value, rid: &str, told: bool, change: impl Fn(&mut AiEventFields)) -> Value {
+        let now = fields_of(event, &[], Some(rid)).unwrap();
+        let mut after = now.clone();
+        change(&mut after);
+        occurrence_patch(event, rid, &now, &after, &fields_of(event, &[], None).unwrap(), told).unwrap()
+    }
+
+    #[test]
+    fn a_change_of_one_occurrence_names_only_that_occurrence_and_what_differs() {
+        let (one, two) = ("2026-11-17T08:00:00", "2026-11-18T08:00:00");
+        let path = |rest: &str| format!("recurrenceOverrides/{rest}");
+        let mut event = html_series();
+        assert_eq!(
+            patch(&event, one, false, |f| f.title = "A".into()),
+            json!({"recurrenceOverrides": {one: {"title": "A"}}})
+        );
+        event["recurrenceOverrides"] = json!({ one: {"title": "A", "locations/l1/name": "Room"} });
+        assert_eq!(patch(&event, two, false, |f| f.title = "B".into()), json!({path(two): {"title": "B"}}));
+        let later = |f: &mut AiEventFields| f.start = "2026-11-17T09:00:00".into();
+        assert_eq!(patch(&event, one, false, later), json!({path(one) + "/start": "2026-11-17T09:00:00"}));
+        // Back to the series: only the key goes, and its name is escaped where it is a path itself.
+        assert_eq!(patch(&event, one, false, |f| f.title = "Daily".into()), json!({path(one) + "/title": null}));
+        event["locations"] = json!({ "l1": {"name": "Hall"} });
+        assert_eq!(
+            patch(&event, one, false, |f| f.location = "Hall".into()),
+            json!({path(one) + "/locations~1l1~1name": null})
+        );
+        // The last key goes with its entry, the last entry with the map.
+        event["recurrenceOverrides"] = json!({ one: {"title": "A"}, two: {"excluded": true} });
+        assert_eq!(patch(&event, one, false, |f| f.title = "Daily".into()), json!({path(one): null}));
+        event["recurrenceOverrides"] = json!({ one: {"title": "A"} });
+        assert_eq!(patch(&event, one, false, |f| f.title = "Daily".into()), json!({"recurrenceOverrides": null}));
+        // When the guests are told the entry stays, with the occurrence's own start.
+        assert_eq!(
+            patch(&event, one, true, |f| f.title = "Daily".into()),
+            json!({path(one) + "/start": one, path(one) + "/title": null})
         );
     }
 }

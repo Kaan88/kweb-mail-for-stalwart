@@ -1759,6 +1759,24 @@ fn one_occurrence_is_changed_or_deleted_and_put_back() {
 }
 
 #[test]
+fn the_undo_of_a_change_to_one_occurrence_of_a_meeting_does_not_cancel_it_for_the_guests() {
+    let rig = ready();
+    let mut series = with_guests(a_series(), true);
+    series["start"] = json!("2099-11-16T09:00:00");
+    let id = rig.server.add_event(series);
+    rig.core.calendars().unwrap();
+    let rid = "2099-11-18T09:00:00";
+    let args = json!({"event_id": id, "which": "this", "recurrence_id": rid, "title": "Planning"});
+    let card = one_tool(&rig, "change_event", args).proposals[0].clone();
+    assert!(matches!(card.change, AiChange::ChangeEvent { guests_told: true, .. }));
+    rig.core.ai_apply(card.id.clone()).unwrap();
+    rig.core.ai_undo(card.id).unwrap();
+    // The server tells the guests of an override that is gone with a cancellation, so an empty one stays.
+    assert_eq!(rig.server.event(&id).unwrap()["recurrenceOverrides"], json!({rid: {"start": rid}}));
+    assert_eq!(rig.server.scheduled_events().len(), 2);
+}
+
+#[test]
 fn a_deleted_event_comes_back_with_its_uid_and_never_in_a_batch() {
     let rig = ready();
     let id = rig.server.add_event(an_event("Lunch"));
