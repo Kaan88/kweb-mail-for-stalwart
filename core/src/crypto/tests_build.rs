@@ -979,6 +979,6 @@ fn overlong_headers_and_filenames_stay_under_998_and_round_trip() {
     assert_whole_message_under_998(&raw);
     let msg = mail_parser::MessageParser::default().parse(&raw).unwrap();
     assert!(msg.message_id().is_some_and(|id| id.ends_with("@example.test") && id.len() < 100));
-    assert!(msg.in_reply_to().is_empty());
-    assert!(msg.references().is_empty());
+    assert!(msg.in_reply_to().is_none());
+    assert!(msg.references().is_none());
 }

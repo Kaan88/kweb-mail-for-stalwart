@@ -2190,7 +2190,7 @@ fn a_list_is_left_by_mail_only_as_the_card_said() {
     assert_eq!(rig.server.submissions().len(), before_sent, "nothing sent on refused card");
     // The card is settled as failed ("could not be done"), never "done" or "may have been done".
     rig.ai.answer(&["Understood."]);
-    send(&rig, "What happened?").unwrap();
+    say(&rig, "What happened?").unwrap();
     let last_user = rig.ai.last().user();
     assert!(last_user.contains("could not be done"), "{last_user}");
     assert!(!last_user.contains("may have been done"), "{last_user}");
