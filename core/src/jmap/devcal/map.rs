@@ -294,7 +294,7 @@ fn exception_row(
 }
 
 /// A JSCalendar patch applied to a copy of the object: each key is a path of `/`-separated names, null removes.
-pub(super) fn apply_patch(event: &Value, patch: &Value) -> Value {
+pub(in crate::jmap) fn apply_patch(event: &Value, patch: &Value) -> Value {
     let mut out = event.clone();
     for (path, value) in patch.as_object().into_iter().flatten() {
         let parts: Vec<String> = path.split('/').map(|p| p.replace("~1", "/").replace("~0", "~")).collect();

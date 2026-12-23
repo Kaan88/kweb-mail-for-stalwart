@@ -56,6 +56,8 @@ mod manage;
 mod mark_all_read;
 #[path = "suite/mock_server.rs"]
 mod mock_server;
+#[path = "suite/occurrence_edit.rs"]
+mod occurrence_edit;
 #[path = "suite/public_links.rs"]
 mod public_links;
 #[path = "suite/push.rs"]

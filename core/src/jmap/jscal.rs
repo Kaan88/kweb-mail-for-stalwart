@@ -137,6 +137,16 @@ fn shape(event: &Value, reader: Tz) -> Option<Shape> {
     Some(Shape { task, all_day, zone, repeats, first, offset })
 }
 
+/// The shape of one occurrence: the series', with what its override says of the zone and of
+/// being all-day (a calendar app over CalDAV can move one occurrence to another zone, or make it
+/// all-day; Stalwart gives it as `timeZone` and `showWithoutTime`, null for "none").
+fn occurrence_shape(event: &Value, series: &Shape, patch: Option<&Value>, reader: Tz) -> Shape {
+    let own = |key: &str| patch.and_then(|p| p.get(key));
+    let all_day = own("showWithoutTime").map_or(series.all_day, |v| *v == true);
+    let zone = own("timeZone").or(event.get("timeZone")).and_then(Value::as_str).filter(|_| !all_day).and_then(zone);
+    Shape { all_day, zone: zone.unwrap_or(reader), ..*series }
+}
+
 /// Where an occurrence is: its start (a task: its due time) as a local date-time. An override
 /// may move it; for a task a moved `start` carries the due time along.
 fn placed(shape: &Shape, patch: Option<&Value>, at: NaiveDateTime) -> NaiveDateTime {
@@ -198,8 +208,9 @@ pub fn occurrences(event: &Value, from: i64, to: i64, view: &View) -> Vec<Occurr
             continue;
         }
         let at = placed(&shape, patch, instance.start);
-        let starts_at = unix(at, shape.zone);
-        let ends_at = end_instant(&shape, at, field("duration").and_then(Value::as_str).unwrap_or_default(), starts_at);
+        let own = occurrence_shape(event, &shape, patch, view.zone);
+        let starts_at = unix(at, own.zone);
+        let ends_at = end_instant(&own, at, field("duration").and_then(Value::as_str).unwrap_or_default(), starts_at);
         // An entry without a length is a point in time.
         if !(starts_at < to && ends_at.max(starts_at.saturating_add(1)) > from) {
             continue;
@@ -212,7 +223,7 @@ pub fn occurrences(event: &Value, from: i64, to: i64, view: &View) -> Vec<Occurr
             location: first_location(event, patch),
             starts_at,
             ends_at,
-            all_day: shape.all_day,
+            all_day: own.all_day,
             is_task: shape.task,
             is_done: field("progress").and_then(Value::as_str) == Some("completed"),
             is_recurring: shape.repeats,
@@ -483,15 +494,22 @@ pub fn detail_at(
     let input = &mut found.input;
     input.start = format_local(placed(&shape, patch, instance.start));
     let own = |key: &str| patch.and_then(|p| p.get(key)).and_then(Value::as_str);
-    if !shape.task {
-        input.duration_secs = own("duration").and_then(parse_duration).unwrap_or(input.duration_secs);
+    // A key that is there wins over the series, also with null: Stalwart gives null for what the
+    // occurrence does not have (an occurrence without a description in a series with one).
+    let has = |key: &str| patch.is_some_and(|p| p.get(key).is_some());
+    if !shape.task && has("duration") {
+        input.duration_secs = own("duration").and_then(parse_duration).unwrap_or(0);
     }
-    if let Some(title) = own("title") {
-        input.title = title.to_string();
+    if has("title") {
+        input.title = own("title").unwrap_or_default().to_string();
     }
-    if let Some(description) = own("description") {
-        input.description = plain_description(description, description_type(event, patch));
+    if has("description") {
+        input.description = plain_description(own("description").unwrap_or_default(), description_type(event, patch));
     }
+    if has("timeZone") {
+        input.time_zone = own("timeZone").map(str::to_string);
+    }
+    input.all_day = occurrence_shape(event, &shape, patch, Tz::UTC).all_day;
     input.location = first_location(event, patch);
     found.is_done = own("progress").map_or(found.is_done, |p| p == "completed");
     found.my_status = my_status_in(event, patch, me);
