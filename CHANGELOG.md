@@ -4,8 +4,8 @@
 
 - Assistant: sign in with ChatGPT to use your ChatGPT plan, with no API key. The chat can now also search by sender, unread, files and dates; mark a folder read; rename, move or delete folders and delete labels; reorder or remove filter rules; take mail out of Spam, or delete it for good from Trash or Spam; list and cancel scheduled messages; manage trusted senders for pictures, sending addresses and masked addresses; switch folder notifications; and add a repeat or reminders to a new event or task. Each change waits for your tap on its card, and anything that deletes or cancels asks first.
 - Conversations: your drafts look like drafts (a pencil and "Draft") and open in Compose with a tap; a message on its way shows "Sending", and a scheduled one "Scheduled for …".
-- Fixes from the release review: a message just sent or scheduled can no longer be reopened as a draft before the next sync.
-- Signed and encrypted mail: a subject or a name with letters such as ğ or é no longer breaks the headers of a protected message, which used to push Message-ID and Content-Type into the text of the mail. Header values are also cleaned of line breaks.
+- Fixes from the release review: a message just sent or scheduled can no longer be reopened as a draft before the next sync, and a new message with only text, not yet on the server, is no longer thrown away when you open it again and leave.
+- Signed and encrypted mail: a subject or a name with letters such as ğ or é no longer breaks the headers of a protected message, which used to push Message-ID and Content-Type into the text of the mail. Header values are also cleaned of line breaks, and a very long subject, name or file name no longer makes a line longer than mail servers accept.
 - Characters: é, €, curly quotes and every other named or numbered HTML character now show as the character itself in quotes, forwards, search results, the away message and what the assistant reads.
 - Stalwart 1.3: an event description written as HTML shows as text instead of tags, and editing one saves plain text; a filter pattern with look-around or back-references, which the server refuses, is caught before saving and names the rule; as an administrator you can no longer switch off the domain you sign in with.
 - Filters: a rule whose text contains the server's own rule markers stays harmless text (Bulwark 1.24), and rule values are written on one line as Bulwark writes them.
@@ -13,10 +13,10 @@
 - Assistant: "Accept, and accept the rest in this chat" is offered only for the changes that may really happen by themselves; cards that switch something show the new state under "New state" rather than "Now"; a finished rename names the new folder; and the texts no longer claim the assistant never deletes mail, since it can offer to, on a card you tap.
 - Fixes: a reply you schedule from a conversation shows "Scheduled for …" straight away; Save and the switches wait while ChatGPT sign-in runs; the keyboard closes when you leave Compose; the helper text on Manage folders clears the gesture bar; and the assistant's step lines no longer show internal ids.
 - Mail lists: a small mark shows what you answered or forwarded, and mail without a sender name shows the name you gave that address in your contacts, also in notifications.
-- Unsubscribe by mail is sent from the address the newsletter came to, so the list recognises it.
+- Unsubscribe by mail is sent from the address the newsletter came to, so the list recognises it. When that address cannot be found out, nothing is sent.
 - Compose: a reply can take along the original message's files with one tap, and an address such as gmial.com brings a quiet "Did you mean …?" that never blocks sending.
-- Launcher: hold the app icon for Compose and Search. What you were writing stays open underneath.
-- Calendar: changing, deleting or restoring one occurrence of a repeating event leaves the other occurrences untouched, and undoing a change to one occurrence of a meeting no longer tells the guests it was cancelled. Changing or deleting a meeting that is over no longer promises a mail to its guests, since the server sends none.
+- Launcher: hold the app icon for Compose and Search. What you were writing stays open underneath, also after you send the new message.
+- Calendar: changing, deleting or restoring one occurrence of a repeating event leaves the other occurrences untouched, and undoing a change to one occurrence of a meeting no longer tells the guests it was cancelled. Changing or deleting a meeting that is over no longer promises a mail to its guests, since the server sends none. Before a meeting you organise is deleted, the question names the guests who get a cancellation; nobody else is told, and nothing is deleted when they could not be checked.
 - Connections prefer a post-quantum key exchange when the server offers it, and several libraries were updated.
 
 ## 0.3.7
