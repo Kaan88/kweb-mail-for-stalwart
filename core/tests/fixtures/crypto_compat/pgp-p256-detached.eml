@@ -1,0 +1,38 @@
+From: Compat P256 <p256@example.test>
+To: Compat P256 <p256@example.test>
+Subject: Compat pgp-p256
+Date: Fri, 02 Jan 2026 03:04:05 +0000
+Message-ID: <compat-pgp-p256@example.test>
+MIME-Version: 1.0
+Content-Type: multipart/signed; protocol="application/pgp-signature"; micalg=pgp-sha256; boundary="kweb-29f37fec642bfb628b2120cf"
+
+--kweb-29f37fec642bfb628b2120cf
+Content-Type: multipart/mixed; boundary="kweb-0a90892a573cb6f88fc65381"
+
+--kweb-0a90892a573cb6f88fc65381
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+Compat P-256 message
+--kweb-0a90892a573cb6f88fc65381
+Content-Type: text/plain; name="compat.txt"
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="compat.txt"
+
+Y29tcGF0IGF0dGFjaG1lbnQNCg==
+--kweb-0a90892a573cb6f88fc65381--
+
+--kweb-29f37fec642bfb628b2120cf
+Content-Type: application/pgp-signature; name="signature.asc"
+Content-Description: OpenPGP digital signature
+Content-Disposition: attachment; filename="signature.asc"
+
+-----BEGIN PGP SIGNATURE-----
+
+wnUEABMIAB0WIQSMrbWX456tBLseELnWhN9KsEYZvQUCaygtaAAKCRDWhN9KsEYZ
+vdmJAP4tqg97+cBhjgTO63nGZ8dfDfMHk5suYgQ9D6I126+TswEA5APUpH1/qCTr
+YI5Psrc6jU0ViNBdUBIrKXzPFWEGp/k=
+=jeRn
+-----END PGP SIGNATURE-----
+
+--kweb-29f37fec642bfb628b2120cf--

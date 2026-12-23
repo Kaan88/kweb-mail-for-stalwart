@@ -148,4 +148,6 @@ mod tests_build;
 #[cfg(test)]
 mod tests_chain;
 #[cfg(test)]
+mod tests_compat;
+#[cfg(test)]
 mod tests_decrypt;

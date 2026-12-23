@@ -1,0 +1,45 @@
+From: Compat RSA3072 <rsa3072@example.test>
+To: Compat RSA3072 <rsa3072@example.test>
+Subject: Compat pgp-rsa3072
+Date: Fri, 02 Jan 2026 03:04:05 +0000
+Message-ID: <compat-pgp-rsa3072@example.test>
+MIME-Version: 1.0
+Content-Type: multipart/signed; protocol="application/pgp-signature"; micalg=pgp-sha256; boundary="kweb-14c8277a59984eb39edd489f"
+
+--kweb-14c8277a59984eb39edd489f
+Content-Type: multipart/mixed; boundary="kweb-b6dfac53e5a6989c249169b5"
+
+--kweb-b6dfac53e5a6989c249169b5
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+Compat RSA-3072 message
+--kweb-b6dfac53e5a6989c249169b5
+Content-Type: text/plain; name="compat.txt"
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="compat.txt"
+
+Y29tcGF0IGF0dGFjaG1lbnQNCg==
+--kweb-b6dfac53e5a6989c249169b5--
+
+--kweb-14c8277a59984eb39edd489f
+Content-Type: application/pgp-signature; name="signature.asc"
+Content-Description: OpenPGP digital signature
+Content-Disposition: attachment; filename="signature.asc"
+
+-----BEGIN PGP SIGNATURE-----
+
+wsDzBAABCAAdFiEEFHWkIakwyTbw9M8ygiDcCrh5XoYFAmsoLWcACgkQgiDcCrh5
+XoYJoAwAjiWrtUaL/N+uW+lRjfdyt5zUQi72iX/9bLcZ7jKtoOVZYKPnuK+9rVgG
+3whXiwml/EJGa5BKpWmDzONa8GTqZxrX9Csv2bnoXxoizZOPFlytFgYDCDBJyF59
+4ZeqW44y0MZjVX+XIWlaP8OOmIzkdBPne9AMLU37V37zMPz8RGc8IZlciL2bABeA
+EyKTycRGKgRrH/KwnFmDJ2aZ+CKgUkYMakVFJCgBpzI6/FImsUvr6IXkXxFMwv0q
+ho4WpSZXEUbHTXji0dgRtO2EjgWjZbh2nm1/ajKsH2LLgqmUdPoGzIbVWY+ytuE5
+l74UqYhHpm0Sud1ge0go3KmzHJOBtffKmKhPLbXjm3iZM9bIK5NjuWPXWZjYka7A
+ec89GSv4LY+bj2nDvTnkXN14q5CmUGJ2axdhn2OT7CW6QjzlV383hHX5ctjUFkPO
++ArcG82oZ0lVjtM1yEM+LKBdh+Cgaj9quVJnKwAWARqkPscoqpjvrevFoEVzarkL
+pow0tdPm
+=ou2W
+-----END PGP SIGNATURE-----
+
+--kweb-14c8277a59984eb39edd489f--

@@ -1,0 +1,38 @@
+From: Compat Ed25519 <ed25519@example.test>
+To: Compat Ed25519 <ed25519@example.test>
+Subject: Compat pgp-ed25519
+Date: Fri, 02 Jan 2026 03:04:05 +0000
+Message-ID: <compat-pgp-ed25519@example.test>
+MIME-Version: 1.0
+Content-Type: multipart/signed; protocol="application/pgp-signature"; micalg=pgp-sha256; boundary="kweb-0881495e28fb396dba29b5f3"
+
+--kweb-0881495e28fb396dba29b5f3
+Content-Type: multipart/mixed; boundary="kweb-c821684aad16ad81f1703712"
+
+--kweb-c821684aad16ad81f1703712
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+Compat Ed25519/X25519 message
+--kweb-c821684aad16ad81f1703712
+Content-Type: text/plain; name="compat.txt"
+Content-Transfer-Encoding: base64
+Content-Disposition: attachment; filename="compat.txt"
+
+Y29tcGF0IGF0dGFjaG1lbnQNCg==
+--kweb-c821684aad16ad81f1703712--
+
+--kweb-0881495e28fb396dba29b5f3
+Content-Type: application/pgp-signature; name="signature.asc"
+Content-Description: OpenPGP digital signature
+Content-Disposition: attachment; filename="signature.asc"
+
+-----BEGIN PGP SIGNATURE-----
+
+wnUEABYIAB0WIQR1QXcaYDW+qIGCCmJwCef6USDWxQUCaygtaAAKCRBwCef6USDW
+xY/sAP4n7A6bl6UBzdJxJ8ua9XzQ1MRwjJTlCaktvOHPYjtbEQEAmhRgTYhZidhk
+a+KEOQeyXsKbPvrCJbaZbhWA7h3M/wo=
+=EWc8
+-----END PGP SIGNATURE-----
+
+--kweb-0881495e28fb396dba29b5f3--
