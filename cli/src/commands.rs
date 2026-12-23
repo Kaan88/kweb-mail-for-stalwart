@@ -1485,6 +1485,7 @@ mod tests {
             is_default: true,
             is_visible: true,
             may_write: true,
+            from_subscription: false,
         };
         assert_eq!(calendar_line(&c), "Personal  default  shown  writable  #3a7bd5  [cal1]");
         let other = Calendar { is_default: false, is_visible: false, may_write: false, color: None, ..c };

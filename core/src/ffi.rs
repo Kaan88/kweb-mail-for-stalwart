@@ -23,6 +23,7 @@ mod enterprise;
 mod filter_rules;
 mod notices;
 mod sparkle;
+mod subscribed;
 
 pub use admin::{
     AdminAccess, AdminSummary, BlockedAddress, LogLine, Maintenance, QueuePage, QueuedMessage, QueuedRecipient,
@@ -1289,18 +1290,18 @@ impl Core {
         F: Fn(Arc<Connection>) -> Fut,
         Fut: Future<Output = Result<T>>,
     {
-        let (tokens, server_url) = {
+        let (tokens, server_url, account_id) = {
             let inner = self.lock();
             let session = inner.session.as_ref().ok_or_else(not_signed_in)?;
-            (session.tokens.clone(), session.account.server_url.clone())
+            (session.tokens.clone(), session.account.server_url.clone(), session.account.id.clone())
         };
         let run = async {
-            let first = async { f(self.reader(&tokens, &server_url).await?).await }.await;
+            let first = async { f(self.reader(&tokens, &server_url, &account_id).await?).await }.await;
             match first {
                 Err(e) if is_unauthorized(&e) => {
                     tokens.invalidate().await;
                     self.lock().reader = None;
-                    f(self.reader(&tokens, &server_url).await?).await
+                    f(self.reader(&tokens, &server_url, &account_id).await?).await
                 }
                 other => other,
             }
@@ -1316,7 +1317,7 @@ impl Core {
     }
 
     /// The shared connection, made again when the access token is not the one it was made with.
-    async fn reader(&self, tokens: &Tokens, server_url: &str) -> Result<Arc<Connection>> {
+    async fn reader(&self, tokens: &Tokens, server_url: &str, account_id: &str) -> Result<Arc<Connection>> {
         let token = tokens.access_token().await?;
         if let Some((used, conn)) = &self.lock().reader {
             if *used == token.token {
@@ -1324,6 +1325,7 @@ impl Core {
             }
         }
         let conn = Arc::new(Connection::connect(server_url, &token.token).await?);
+        self.keep_subscribed(&conn, account_id);
         self.lock().reader = Some((token.token, conn.clone()));
         Ok(conn)
     }

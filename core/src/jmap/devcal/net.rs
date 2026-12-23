@@ -9,6 +9,7 @@ use crate::{
     jmap::{
         calendars::CALENDARS_CAPABILITY,
         send::{created_id, destroyed, response, CREATE_ID},
+        subscribed::Ask,
         Connection,
     },
     Error, Result,
@@ -24,6 +25,8 @@ pub(super) struct ServerCalendar {
     pub readable: bool,
     pub write_all: bool,
     pub write_own: bool,
+    /// Filled from a subscription: not writable, whatever its rights are.
+    pub subscribed: bool,
 }
 
 pub(super) enum Page {
@@ -48,7 +51,9 @@ impl Connection {
             "accountId": self.devcal_account(),
             "properties": ["name", "color", "sortOrder", "isSubscribed", "timeZone", "myRights"],
         });
-        let responses = self.calendar_call(&[("Calendar/get", args)]).await?;
+        let calls = [("Calendar/get", args)];
+        let (_, responses) = tokio::join!(self.refresh_subscribed(Ask::Always), self.calendar_call(&calls));
+        let responses = responses?;
         let get = response(&responses, "Calendar/get")?;
         // No list is not "no calendars": an answer without one stops the run before anything is removed.
         let list = get["list"].as_array().ok_or_else(|| Error::temporary("the server's answer has no calendars"))?;
@@ -56,14 +61,16 @@ impl Connection {
         for c in list {
             let Some(id) = c["id"].as_str() else { continue };
             let rights = &c["myRights"];
+            let subscribed = self.is_subscribed(&[id]);
             out.push(ServerCalendar {
                 id: id.to_string(),
                 name: c["name"].as_str().unwrap_or_default().to_string(),
                 color: c["color"].as_str().filter(|s| !s.is_empty()).map(str::to_string),
                 time_zone: c["timeZone"].as_str().filter(|s| !s.is_empty()).map(str::to_string),
                 readable: rights["mayReadItems"] != false && c["isSubscribed"] != false,
-                write_all: rights["mayWriteAll"] == true,
-                write_own: rights["mayWriteOwn"] == true,
+                write_all: rights["mayWriteAll"] == true && !subscribed,
+                write_own: rights["mayWriteOwn"] == true && !subscribed,
+                subscribed,
             });
         }
         Ok((out, get["state"].as_str().map(str::to_string)))

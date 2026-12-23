@@ -17,6 +17,9 @@ use kweb_core::{
 use serde_json::{json, Value};
 use tokio::runtime::Runtime;
 
+#[path = "subscribed/calendar.rs"]
+mod subscribed;
+
 const ZONE: &str = "Europe/Istanbul";
 
 struct Rig {

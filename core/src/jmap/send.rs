@@ -607,7 +607,7 @@ const REFUSED_PREFIX: &str = "the server refused it: ";
 /// Whether the error is the server refusing one object of a `/set` for good (a SetError of a kind in
 /// [`REFUSED_FOR_GOOD`]), and not a method-level error or one made on this side.
 pub(in crate::jmap) fn refused_for_good(e: &Error) -> bool {
-    matches!(e, Error::Invalid { msg } if msg.starts_with(REFUSED_PREFIX))
+    matches!(e, Error::Invalid { msg } if msg.starts_with(REFUSED_PREFIX) || msg == super::subscribed::SUBSCRIBED)
 }
 
 pub(super) fn set_error(e: &Value) -> Error {

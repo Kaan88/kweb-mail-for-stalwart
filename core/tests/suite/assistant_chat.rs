@@ -24,6 +24,9 @@ use kweb_core::{
     Error,
 };
 
+#[path = "subscribed/assistant.rs"]
+mod subscribed;
+
 const CHAT: &str = "chat-1";
 const ZONE: &str = "Europe/Berlin";
 const CHANGE_TOOLS: [&str; 5] = ["archive", "move_messages", "mark_messages", "tag_messages", "add_event"];

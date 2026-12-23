@@ -1462,6 +1462,7 @@ fn calendar(id: &str, name: &str) -> Calendar {
         is_default: id == "c1",
         is_visible: true,
         may_write: true,
+        from_subscription: false,
     }
 }
 

@@ -93,7 +93,7 @@ fun TasksBody(
                             late = TaskRules.isLate(section.bucket),
                             shape = Groups.shape(index, section.items.size),
                             onOpen = { if (selection.isNotEmpty()) onSelect(entry) else onOpen(entry) },
-                            onToggle = if (selection.isNotEmpty()) null else { done -> onToggle(entry, done) },
+                            onToggle = if (!SubscribedCalendars.tickable(entry, selection.isNotEmpty(), readOnly)) null else { done -> onToggle(entry, done) },
                             onLongClick = if (CalendarSelectionRules.selectable(entry, readOnly)) ({ onSelect(entry) }) else null,
                             selected = CalendarSelectionRules.key(entry) in selection,
                             modifier = Modifier.padding(bottom = 2.dp),

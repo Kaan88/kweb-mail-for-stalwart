@@ -37,6 +37,7 @@ mod shared;
 mod sharing;
 mod sieve;
 pub mod state;
+mod subscribed;
 mod totp;
 mod vacation;
 
@@ -157,6 +158,8 @@ pub struct Connection {
     calendar_span: tokio::sync::OnceCell<u64>,
     /// The raw session, read once for the limits of the file storage.
     files_session: tokio::sync::OnceCell<serde_json::Value>,
+    /// Which of the user's calendars are filled from a subscription.
+    subscribed: subscribed::Subscribed,
 }
 
 impl Connection {
@@ -189,6 +192,7 @@ impl Connection {
             origin: base.as_str().trim_end_matches('/').to_string(),
             calendar_span: tokio::sync::OnceCell::new(),
             files_session: tokio::sync::OnceCell::new(),
+            subscribed: subscribed::Subscribed::default(),
         })
     }
 

@@ -41,6 +41,8 @@ data class EditState(
     val error: CalendarMessage? = null,
     /** The guests an update goes to, while the user is asked whether to send it; null when not asking. */
     val confirmGuests: List<UpdateGuest>? = null,
+    /** The entry can only be read because its calendar is filled from a subscription. */
+    val fromSubscription: Boolean = false,
 ) {
     val dirty: Boolean get() = form != initial
 }
@@ -120,6 +122,7 @@ class EditEventViewModel(
                         // What the form was opened with is the way it was loaded, except a start the caller asked for: that is a change.
                         initial = if (back != null) back.second ?: back.first else loadedForm ?: form,
                         calendars = menu,
+                        fromSubscription = detail?.fromSubscription == true,
                     )
                 }
             } catch (e: CancellationException) {

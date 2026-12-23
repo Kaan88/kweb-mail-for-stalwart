@@ -2364,7 +2364,15 @@ pub(crate) mod fake {
     }
 
     pub(crate) fn calendar(id: &str, name: &str, is_default: bool, may_write: bool) -> Calendar {
-        Calendar { id: id.into(), name: name.into(), color: None, is_default, is_visible: true, may_write }
+        Calendar {
+            id: id.into(),
+            name: name.into(),
+            color: None,
+            is_default,
+            is_visible: true,
+            may_write,
+            from_subscription: false,
+        }
     }
 
     impl Fake {
@@ -2674,6 +2682,7 @@ pub(crate) mod fake {
                 my_status: self.statuses.borrow().get(id).cloned(),
                 has_complex_repeat: o.is_recurring,
                 may_write: true,
+                from_subscription: false,
             })
         }
     }
