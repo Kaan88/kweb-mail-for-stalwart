@@ -9,6 +9,7 @@
 //! server holds (see `flush`).
 
 pub mod clean;
+pub mod domain_typo;
 mod flush;
 pub mod html;
 pub mod later;
@@ -498,6 +499,29 @@ pub fn suggest(store: &Store, account_id: &str, text: &str, limit: u32) -> Resul
         }
     }
     Ok(out)
+}
+
+/// Suggests a likely domain correction for `email`, or `None` when the domain is not a likely typo
+/// of a common provider, belongs to one of the user's own addresses, or the exact address is
+/// already known from contacts or cached mail. Cache only: no network, no DNS, no logging.
+pub fn suggest_typo(store: &Store, account_id: &str, email: &str) -> Result<Option<String>> {
+    let Some(suggested) = domain_typo::suggest_address(email) else { return Ok(None) };
+    let key = address_key(email);
+    let domain = key.rsplit_once('@').map(|(_, d)| d).unwrap_or_default();
+    if store
+        .identities_list(account_id)?
+        .iter()
+        .any(|id| address_key(&id.email).rsplit_once('@').is_some_and(|(_, d)| d == domain))
+    {
+        return Ok(None);
+    }
+    if store.contacts_list(account_id)?.iter().any(|c| address_key(&c.email) == key) {
+        return Ok(None);
+    }
+    if store.people_in_mail(account_id, MAIL_SCAN)?.iter().any(|p| address_key(&p.email) == key) {
+        return Ok(None);
+    }
+    Ok(Some(suggested))
 }
 
 #[cfg(test)]

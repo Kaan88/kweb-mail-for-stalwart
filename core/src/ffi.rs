@@ -1141,6 +1141,13 @@ impl Core {
         compose::suggest(&self.store, &self.account_id()?, &text, limit)
     }
 
+    /// Suggests a corrected recipient address when `email`'s domain looks like a misspelt common
+    /// mail provider, skipping the user's own domains and addresses already known from contacts
+    /// or cached mail. Cache only: no network, no DNS.
+    pub fn suggest_recipient_typo(&self, email: String) -> Result<Option<String>> {
+        compose::suggest_typo(&self.store, &self.account_id()?, &email)
+    }
+
     /// How much of the account's storage is used (network).
     pub fn quota(&self) -> Result<Vec<Quota>> {
         self.with_connection(|conn| async move { conn.quotas().await })

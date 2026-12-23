@@ -13,4 +13,6 @@
         <item quantity="other">Attach %d original files</item>
     </plurals>
     <string name="compose_attach_original_failed">Could not attach the original files.</string>
+    <string name="compose_did_you_mean">Did you mean %1$s?</string>
+    <string name="compose_did_you_mean_dismiss">Dismiss suggestion</string>
 </resources>

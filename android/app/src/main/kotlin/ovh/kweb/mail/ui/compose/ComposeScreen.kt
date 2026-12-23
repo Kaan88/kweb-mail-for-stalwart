@@ -988,6 +988,9 @@ private fun Form(
                 onPick = { vm.pick(field, it) },
                 onOpen = { if (!s.sending) recipientSheet = field to it },
                 onDismissSuggestions = vm::clearSuggestions,
+                typoHint = s.typoHints[field]?.suggestedEmail,
+                onAcceptTypo = { vm.acceptTypo(field) },
+                onDismissTypo = { vm.dismissTypo(field) },
                 focusRequester = if (field == Field.To) toFocus else null,
                 trailing = if (field == Field.To && !s.ccBccOpen) {
                     { CcBccToggle(vm::openCcBcc) }
