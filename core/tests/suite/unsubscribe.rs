@@ -330,7 +330,7 @@ fn leaving_by_mail_sends_from_the_identity_the_newsletter_came_to() {
         None,
     );
 
-    // 4. No identity matches anywhere: falls back to the default identity.
+    // 4. It came to an address that is no identity (a catch-all, a masked address): refused below.
     let no_match = rig.server.deliver("News", "news@lists.example.org", "Weekly Other", "News.");
     rig.server.set_recipients(&no_match, &[("Subscribers", "subs@lists.example.org")], &[]);
     rig.server.set_delivery_headers(&no_match, &[("Delivered-To", "catchall@example.test")]);
@@ -346,7 +346,6 @@ fn leaving_by_mail_sends_from_the_identity_the_newsletter_came_to() {
         (&in_to, "i2", "Lists Alias", "lists@example.test", "leave-to@lists.example.org"),
         (&in_cc, "i2", "Lists Alias", "lists@example.test", "leave-cc@lists.example.org"),
         (&in_delivery, "i2", "Lists Alias", "lists@example.test", "leave-deliv@lists.example.org"),
-        (&no_match, "i1", "Default Me", USERNAME, "leave-default@lists.example.org"),
     ];
     for (idx, (id, want_id, want_name, want_email, want_to)) in cases.iter().enumerate() {
         rig.core.unsubscribe((*id).clone()).unwrap();
@@ -362,6 +361,15 @@ fn leaving_by_mail_sends_from_the_identity_the_newsletter_came_to() {
         assert!(rig.core.drafts().unwrap().is_empty());
         assert!(rig.core.pending_sends().unwrap().is_empty());
     }
+
+    let refused = |id: &str, sent: usize| {
+        let why = rig.refusal(rig.core.unsubscribe(id.to_string()));
+        assert!(why.contains("an address you can send from"), "{why}");
+        rig.sync();
+        assert_eq!(rig.server.submissions().len(), sent, "the list learns no other address");
+        assert!(rig.core.drafts().unwrap().is_empty());
+    };
+    refused(&no_match, cases.len());
 
     // 5. Message not in cache: recipients are asked from the server, so the right identity is used.
     let uncached = rig.server.deliver("News", "news@lists.example.org", "Uncached", "News.");
@@ -408,7 +416,8 @@ fn leaving_by_mail_sends_from_the_identity_the_newsletter_came_to() {
     assert_eq!(rig.server.submissions().len(), cases.len() + 1, "nothing sent when uncached lookup fails");
     rig.server.set_delivery_headers_fail(false);
 
-    // 8. With only one identity: nothing is looked up, so a failing delivery lookup does not stop it.
+    // 8. With only one identity it is the same: a mail to that address is answered from it, one to
+    // another address is not, and a failed lookup sends nothing.
     rig.server.set_identities(&[("i1", "Default Me", USERNAME, "")]);
     let single_uncached = rig.server.deliver("News", "news@lists.example.org", "Single Id", "News.");
     rig.server.set_recipients(&single_uncached, &[("Subscribers", "subs@lists.example.org")], &[]);
@@ -418,6 +427,11 @@ fn leaving_by_mail_sends_from_the_identity_the_newsletter_came_to() {
         None,
     );
     rig.server.set_delivery_headers_fail(true);
+    let why = rig.refusal(rig.core.unsubscribe(single_uncached.clone()));
+    assert!(why.contains("which address"), "{why}");
+    rig.server.set_delivery_headers_fail(false);
+    refused(&no_match, cases.len() + 1);
+    rig.server.set_delivery_headers(&single_uncached, &[("Delivered-To", USERNAME)]);
     rig.core.unsubscribe(single_uncached).unwrap();
     rig.sync();
     let sent = rig.server.submissions();

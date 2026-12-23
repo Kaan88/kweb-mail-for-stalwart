@@ -571,6 +571,11 @@ fn collect_guests(event: &Value, me: &[String], recurrence_id: Option<&str>) -> 
     out.into_iter().map(|(address, name)| (name, address)).collect()
 }
 
+/// Whether an occurrence's override takes it out of the series, whatever else the server keeps in it.
+pub fn is_excluded(entry: Option<&Value>) -> bool {
+    entry.is_some_and(|p| p["excluded"] == json!(true))
+}
+
 /// Whether an occurrence's override is strictly the exclusion `{"excluded": true}`.
 pub fn is_excluded_only(entry: Option<&Value>) -> bool {
     entry.and_then(Value::as_object).is_some_and(|p| p.len() == 1 && p.get("excluded") == Some(&json!(true)))

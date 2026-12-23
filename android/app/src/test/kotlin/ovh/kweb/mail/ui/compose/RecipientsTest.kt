@@ -14,6 +14,11 @@ class RecipientsTest {
 
     @Test fun aPlainAddressIsValid() = assertTrue(Recipients.isValid("a@b.c"))
 
+    @Test fun anAddressLongerThanAnyServerTakesIsNotValid() {
+        assertTrue(Recipients.isValid("a".repeat(64) + "@" + "b".repeat(255)))
+        assertFalse(Recipients.isValid("a".repeat(1000) + "@example.org"))
+    }
+
     @Test fun exactlyOneAtSign() {
         assertFalse(Recipients.isValid("ab.c"))
         assertFalse(Recipients.isValid("a@b@c"))

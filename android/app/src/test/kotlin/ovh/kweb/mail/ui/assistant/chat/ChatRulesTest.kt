@@ -130,7 +130,6 @@ class ChatRulesTest {
         override fun none() = "(none)"
         override fun wholeSeriesTime() = "Series time"
         override fun lastingDays(start: String, days: Int) = "$start, $days days"
-        override fun andMore(list: String, more: Int) = "$list and $more more"
         override fun answer(status: String) = "answer:$status"
         override fun blockAction() = "to Trash"
         override fun unsubscribeRequest(host: String) = "request to $host"
@@ -510,8 +509,8 @@ class ChatRulesTest {
         val day = old.copy(allDay = true, start = "2026-11-20T00:00:00", durationSecs = 172_800uL)
         assertTrue(ChatRules.`when`(day, Words, Locale.UK, null).endsWith("2 days"))
         val many = (1..12).map { "Guest $it <g$it@example.test>" }
-        assertTrue(ChatRules.guestLine(many, Words).endsWith("Guest 10 <g10@example.test> and 2 more"))
-        assertEquals("A B", ChatRules.guestLine(listOf("A\nB"), Words))
+        assertEquals(many.joinToString(", "), ChatRules.guestLine(many))
+        assertEquals("A B", ChatRules.guestLine(listOf("A\nB")))
         // An invitation's delete names nobody it is sent to.
         assertTrue(ChatRules.detailLines(delete, Words, Locale.UK, zone).none { it.field == DetailField.SENT_TO })
         assertEquals(DetailLine(DetailField.WHICH, "The whole series"), ChatRules.detailLines(delete, Words, Locale.UK, zone)[0])

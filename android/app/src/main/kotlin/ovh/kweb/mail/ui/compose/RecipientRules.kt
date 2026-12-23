@@ -19,6 +19,8 @@ object Recipients {
     )
 
     fun isValid(email: String): Boolean {
+        // The core's MAX_ADDRESS, counted in bytes as it does.
+        if (email.toByteArray().size > 320) return false
         val at = email.indexOf('@')
         return at > 0 && at == email.lastIndexOf('@') && at < email.length - 1 && email.none { it.isWhitespace() }
     }

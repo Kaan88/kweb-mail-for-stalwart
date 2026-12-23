@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use serde_json::{json, Map, Value};
 
 use super::{
-    calendars::{has_multiple_participants, normalize_agreed, role_and_guests, NO_SUCH_EVENT},
+    calendars::{has_multiple_participants, is_gone, normalize_agreed, role_and_guests, NO_SUCH_EVENT},
     clock::now_unix,
     errors::is_state_mismatch,
     jscal,
@@ -44,7 +44,7 @@ impl Connection {
             if !events.contains_key(&target.event_id) {
                 let fetched = match self.event_get_in(&account, &target.event_id).await {
                     Ok((event, _)) => Ok(event),
-                    Err(Error::Invalid { .. }) => Err(DeleteRole::Alone),
+                    Err(e) if is_gone(&e) => Err(DeleteRole::Alone),
                     Err(e @ Error::SignInNeeded { .. }) => return Err(e),
                     Err(_) => Err(DeleteRole::Unknown),
                 };
@@ -120,13 +120,13 @@ impl Connection {
         for _ in 0..2 {
             let (event, state) = match self.event_get_in(account, id).await {
                 Ok(read) => read,
-                Err(Error::Invalid { .. }) => return Ok(BatchOne::Deleted(None)),
+                Err(e) if is_gone(&e) => return Ok(BatchOne::Deleted(None)),
                 Err(e) => return Err(e),
             };
             let rid = item.recurrence_id.as_deref();
             if let Some(rid) = rid {
                 let patch = jscal::exclude_patch(&event, rid)?;
-                if jscal::is_excluded_only(event["recurrenceOverrides"].get(rid)) {
+                if jscal::is_excluded(event["recurrenceOverrides"].get(rid)) {
                     return Ok(BatchOne::Deleted(None));
                 }
                 let now_guests = self.delete_guests_strict(&event, me, Some(rid), now_unix()).await?;
@@ -232,7 +232,7 @@ impl Connection {
                 let rid = value["recurrenceId"].as_str().unwrap_or_default();
                 let previous = value["previous"].clone();
                 let build = |event: &Value| {
-                    if !jscal::is_excluded_only(event["recurrenceOverrides"].get(rid)) {
+                    if !jscal::is_excluded(event["recurrenceOverrides"].get(rid)) {
                         return Err(Error::invalid("the occurrence changed since it was deleted"));
                     }
                     Ok(jscal::override_patch(event, rid, Some(previous.clone()).filter(|p| !p.is_null())))

@@ -54,6 +54,8 @@ pub struct Calendar {
     pub no_calendars: bool,
     /// `CalendarEvent/set` fails as a method (`forbidden`), for every object.
     pub set_fails: bool,
+    /// `CalendarEvent/get` fails as a whole, method-level `forbidden`.
+    pub get_fails: bool,
     /// The server's records of what others did: `CalendarEventNotification` (`event`) and
     /// `ShareNotification` (`share`), by id, as the server holds them until they are destroyed.
     pub event_notices: BTreeMap<String, Value>,
@@ -78,6 +80,7 @@ impl Default for Calendar {
             refuse: BTreeSet::new(),
             no_calendars: false,
             set_fails: false,
+            get_fails: false,
             event_notices: BTreeMap::new(),
             share_notices: BTreeMap::new(),
         };
@@ -210,6 +213,9 @@ impl Calendar {
             "Calendar/get" => self.calendars_get(args),
             "ParticipantIdentity/get" if self.identities_fail => Err(invalid("identities unavailable")),
             "ParticipantIdentity/get" => Ok(self.identities()),
+            "CalendarEvent/get" if self.get_fails => {
+                Err(MethodError { kind: "forbidden", description: "no access to this calendar".into() })
+            }
             "CalendarEvent/get" => {
                 let answer = self.get(args);
                 if let Some((id, property, value)) = self.interfere.pop_front() {

@@ -54,11 +54,11 @@ class EventRulesTest {
         assertEquals("Ayşe", EventRules.label(person(" Ayşe ", "a@example.org")))
     }
 
-    @Test fun theUpdateQuestionNamesTenGuestsAndCountsTheRest() {
+    @Test fun theQuestionNamesEveryGuestHoweverMany() {
         val few = listOf(UpdateGuest("Ann", "ann@x.org"), UpdateGuest("", "b@x.org"))
-        assertEquals("Ann (ann@x.org), b@x.org", EventRules.guestNames(few) { "and $it more" })
+        assertEquals("Ann (ann@x.org), b@x.org", EventRules.guestNames(few))
         val many = (1..13).map { UpdateGuest("", "g$it@x.org") }
-        assertEquals((1..10).joinToString(", ") { "g$it@x.org" } + ", and 3 more", EventRules.guestNames(many) { "and $it more" })
+        assertEquals((1..13).joinToString(", ") { "g$it@x.org" }, EventRules.guestNames(many))
     }
 
     @Test fun deleteDialogBlocksWhilePendingAndOnFailedOrUnknownLookup() {

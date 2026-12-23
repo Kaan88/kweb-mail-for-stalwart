@@ -196,11 +196,10 @@ fun EditEventScreen(eventId: String?, startHint: String?, onBack: () -> Unit, on
     }
 
     state.confirmGuests?.let { guests ->
-        val resources = LocalContext.current.resources
         AlertDialog(
             onDismissRequest = vm::cancelConfirm,
             title = { Text(stringResource(R.string.cal_update_title)) },
-            text = { Text(stringResource(R.string.cal_update_text, EventRules.guestNames(guests) { n -> resources.getString(R.string.cal_update_more, n) })) },
+            text = { Text(stringResource(R.string.cal_update_text, EventRules.guestNames(guests)), Modifier.verticalScroll(rememberScrollState())) },
             confirmButton = { TextButton(onClick = vm::confirmSave) { Text(stringResource(R.string.cal_update_send)) } },
             dismissButton = { TextButton(onClick = vm::cancelConfirm) { Text(stringResource(R.string.cancel)) } },
         )
