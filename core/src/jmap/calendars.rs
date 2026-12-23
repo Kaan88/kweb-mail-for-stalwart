@@ -33,14 +33,14 @@ use chrono_tz::Tz;
 use serde_json::{json, Value};
 
 use super::{
-    clock::parse_duration,
+    clock::{now_unix, parse_duration},
     errors::{is_state_mismatch, unauthorized},
     is_unauthorized, jscal,
     send::{created_id, destroyed, response, updated, CREATE_ID},
     Connection,
 };
 use crate::{
-    model::{Calendar, EventDetail, EventInput, Occurrence, UpdateGuest},
+    model::{Calendar, DeleteRole, EventDetail, EventInput, Occurrence, UpdateGuest},
     Error, Result,
 };
 
@@ -241,14 +241,19 @@ impl Connection {
     }
 
     /// Who would get an update if the user saved `input` as a change to this event now: empty unless the user
-    /// organises it with guests and `input` changes something the guests see. Reads the user's addresses strictly
-    /// (only when others are on the event), so a server that cannot say who the user is stops the save.
+    /// organises it with guests, `input` changes something the guests see, and the meeting is not already over.
+    /// Reads the user's addresses strictly (only when others are on the event), so a server that cannot say who the
+    /// user is stops the save.
     pub async fn event_update_guests(&self, id: &str, input: &EventInput) -> Result<Vec<UpdateGuest>> {
         let (event, _) = self.event_get_in(&self.calendar_account_id(), id).await?;
         if event["participants"].as_object().map_or(0, serde_json::Map::len) <= 1 {
             return Ok(Vec::new());
         }
         if jscal::current_input(&event).is_some_and(|old| !jscal::guest_visible_change(&old, input)) {
+            return Ok(Vec::new());
+        }
+        let patch = jscal::update_patch(&event, input)?;
+        if jscal::edit_is_over(&event, &patch, None, now_unix()) {
             return Ok(Vec::new());
         }
         let me = self.my_addresses_strict().await?;
@@ -278,32 +283,43 @@ impl Connection {
             let responses = self.calendar_call(&[("CalendarEvent/set", args)]).await?;
             return created_id(response(&responses, "CalendarEvent/set")?);
         };
-        self.change_by(
-            account,
-            id,
-            |_| tell.is_some(),
-            |event| {
-                if let Some((told, me)) = tell {
-                    let now: Vec<String> = jscal::update_guests(event, me).into_iter().map(|(_, a)| a).collect();
-                    if now != told {
-                        return Err(Error::invalid(GUESTS_CHANGED));
-                    }
+        self.change_deciding(account, id, |event| {
+            if let Some((told, me)) = tell {
+                let now_guests: Vec<String> = jscal::update_guests(event, me).into_iter().map(|(_, a)| a).collect();
+                if now_guests != told {
+                    return Err(Error::invalid(GUESTS_CHANGED));
                 }
-                jscal::validate(input, &calendars, jscal::current_input(event).as_ref())?;
-                jscal::update_patch(event, input)
-            },
-        )
+            }
+            jscal::validate(input, &calendars, jscal::current_input(event).as_ref())?;
+            let patch = jscal::update_patch(event, input)?;
+            let notify = tell.is_some() && !jscal::edit_is_over(event, &patch, None, now_unix());
+            Ok((patch, notify))
+        })
         .await?;
         Ok(id.to_string())
     }
 
+    /// How the user stands to one event (or one occurrence of a repeating event) when deleting it.
+    pub async fn delete_role(&self, id: &str, recurrence_id: Option<&str>) -> Result<DeleteRole> {
+        let account = self.calendar_account_id();
+        let me = self.my_addresses().await?;
+        match self.event_get_in(&account, id).await {
+            Ok((event, _)) => Ok(jscal::delete_role_at(&event, &me, recurrence_id, now_unix())),
+            Err(Error::Invalid { .. }) => Ok(DeleteRole::Alone),
+            Err(e @ Error::SignInNeeded { .. }) => Err(e),
+            Err(_) => Ok(DeleteRole::Unknown),
+        }
+    }
+
     /// Deletes an event or task, or one occurrence of a repeating event. The guests are told (a cancellation) when
-    /// the user organises it and has guests; the server sends nothing otherwise.
+    /// the user organises it, has guests, and it is not already over; the server sends nothing otherwise.
     pub async fn delete_event(&self, id: &str, recurrence_id: Option<&str>) -> Result<()> {
         let account = self.calendar_account_id();
         // One that is already gone is as good as deleted: nothing to tell.
         let notify = match self.event_get_in(&account, id).await {
-            Ok((event, _)) => jscal::organises_with_guests(&event, &self.my_addresses().await?),
+            Ok((event, _)) => {
+                jscal::organises_with_guests(&event, &self.my_addresses().await?, recurrence_id, now_unix())
+            }
             Err(Error::Invalid { .. }) => false,
             Err(e) => return Err(e),
         };
@@ -467,21 +483,19 @@ impl Connection {
         notify: bool,
         build: impl Fn(&Value) -> Result<Value>,
     ) -> Result<()> {
-        self.change_by(account, id, |_| notify, build).await
+        self.change_deciding(account, id, |event| Ok((build(event)?, notify))).await
     }
 
-    /// Like [`Connection::change`], with `notify` decided from the event as it was read for this try.
-    pub(super) async fn change_by(
+    /// Like [`Connection::change`], with both the patch and `notify` decided from the event as read for this try.
+    pub(super) async fn change_deciding(
         &self,
         account: &str,
         id: &str,
-        notify: impl Fn(&Value) -> bool,
-        build: impl Fn(&Value) -> Result<Value>,
+        build: impl Fn(&Value) -> Result<(Value, bool)>,
     ) -> Result<()> {
         for _ in 0..2 {
             let (event, state) = self.event_get_in(account, id).await?;
-            let notify = notify(&event);
-            let patch = build(&event)?;
+            let (patch, notify) = build(&event)?;
             if patch.as_object().is_some_and(|fields| fields.is_empty()) {
                 return Ok(());
             }

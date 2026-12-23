@@ -211,6 +211,8 @@ pub(super) fn propose(look: &Look<'_>, env: &Env<'_>, kind: AiToolKind, args: &V
             if recurrence_id.is_some() && after.all_day != before.all_day {
                 return refuse("one occurrence cannot be made all-day or timed; change the series");
             }
+            let guests_told = role == DeleteRole::Organiser
+                && !look.event_is_over(&event_id, recurrence_id.as_deref(), Some((&before, &after)), env.now)?;
             Ok(AiChange::ChangeEvent {
                 event_id,
                 recurrence_id,
@@ -218,21 +220,30 @@ pub(super) fn propose(look: &Look<'_>, env: &Env<'_>, kind: AiToolKind, args: &V
                 calendar_name,
                 before: AiEventFields { title: shown(&before.title), ..before },
                 after: AiEventFields { title: shown(&after.title), ..after },
-                guests_told: role == DeleteRole::Organiser,
-                guests: guests_of(&detail),
+                guests_told,
+                guests: if guests_told { guests_of(&detail) } else { Vec::new() },
                 zone,
             })
         }
-        AiToolKind::DeleteEvent => Ok(AiChange::DeleteEvent {
-            event_id,
-            recurrence_id,
-            series,
-            calendar_name,
-            fields: AiEventFields { title: shown(&before.title), ..before },
-            guests: guests_of(&detail),
-            role,
-            zone,
-        }),
+        AiToolKind::DeleteEvent => {
+            let role = if role == DeleteRole::Organiser
+                && look.event_is_over(&event_id, recurrence_id.as_deref(), None, env.now)?
+            {
+                DeleteRole::OrganiserPast
+            } else {
+                role
+            };
+            Ok(AiChange::DeleteEvent {
+                event_id,
+                recurrence_id,
+                series,
+                calendar_name,
+                fields: AiEventFields { title: shown(&before.title), ..before },
+                guests: if role == DeleteRole::Organiser { guests_of(&detail) } else { Vec::new() },
+                role,
+                zone,
+            })
+        }
         _ => refuse("that tool suggests no change"),
     }
 }
@@ -262,7 +273,10 @@ pub(super) fn apply(writer: &dyn Writer, change: &AiChange) -> Applied {
             let card_guests = crate::jmap::card_addresses(guests);
             let check = |now: &AiEventFields, now_role: DeleteRole, now_guests: &[String]| {
                 let same = AiEventFields { title: shown(&now.title), ..now.clone() } == *fields;
-                if same && now_role == *role && now_guests == card_guests.as_slice() {
+                let role_ok =
+                    now_role == *role || (*role == DeleteRole::Organiser && now_role == DeleteRole::OrganiserPast);
+                let guests_ok = now_role != DeleteRole::Organiser || now_guests == card_guests.as_slice();
+                if same && role_ok && guests_ok {
                     Ok(())
                 } else {
                     refuse(CHANGED)

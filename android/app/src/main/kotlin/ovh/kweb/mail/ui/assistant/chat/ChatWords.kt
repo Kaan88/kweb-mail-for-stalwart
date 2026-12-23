@@ -352,6 +352,7 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
     override fun deleteEventWarning(role: DeleteRole): String = resources.getString(
         when (role) {
             DeleteRole.ORGANISER -> R.string.chat_delete_event_organiser
+            DeleteRole.ORGANISER_PAST -> R.string.chat_delete_event_organiser_past
             DeleteRole.GUEST -> R.string.chat_delete_event_guest
             else -> R.string.chat_delete_event_warning
         },

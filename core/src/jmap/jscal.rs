@@ -377,9 +377,172 @@ pub fn delete_role(event: &Value, me: &[String]) -> DeleteRole {
     }
 }
 
-/// The user organises the event and others are invited: deleting it should tell them.
-pub fn organises_with_guests(event: &Value, me: &[String]) -> bool {
-    delete_role(event, me) == DeleteRole::Organiser
+/// Latest possible end instant (Unix seconds) of one occurrence, or `None` when unclear (unknown
+/// time zone, unparseable duration, or overflow). For an all-day or floating event, uses UTC-12
+/// (the latest instant on Earth at which that wall-clock end passes), so an event still running in
+/// any time zone is never wrongly treated as over.
+fn occurrence_end(event: &Value, shape: &Shape, patch: Option<&Value>, start: NaiveDateTime) -> Option<i64> {
+    let all_day = patch.and_then(|p| p.get("showWithoutTime")).and_then(Value::as_bool).unwrap_or(shape.all_day);
+    let tz = if all_day {
+        None
+    } else {
+        let tz_val = patch.and_then(|p| p.get("timeZone")).or_else(|| event.get("timeZone"));
+        match tz_val {
+            None | Some(Value::Null) => None,
+            Some(Value::String(name)) if name.is_empty() => None,
+            Some(Value::String(name)) => Some(zone(name)?),
+            Some(_) => return None,
+        }
+    };
+    let dur_val = patch.and_then(|p| p.get("duration")).or_else(|| event.get("duration"));
+    let (date, time) = match dur_val {
+        None | Some(Value::Null) => {
+            if all_day {
+                (86_400, 0)
+            } else {
+                (0, 0)
+            }
+        }
+        Some(Value::String(s)) if s.is_empty() => {
+            if all_day {
+                (86_400, 0)
+            } else {
+                (0, 0)
+            }
+        }
+        Some(Value::String(s)) => parse_duration_split(s)?,
+        Some(_) => return None,
+    };
+    let at = placed(shape, patch, start);
+    if shape.task {
+        return match tz {
+            Some(tz) => Some(unix(at, tz)),
+            None => at.and_utc().timestamp().checked_add(12 * 3600),
+        };
+    }
+    let secs = |n: u64| i64::try_from(n).ok().and_then(Duration::try_seconds);
+    match tz {
+        Some(tz) => {
+            let base = unix(at.checked_add_signed(secs(date)?)?, tz);
+            base.checked_add(i64::try_from(time).ok()?)
+        }
+        None => {
+            let local_end = at.checked_add_signed(secs(date.checked_add(time)?)?)?;
+            local_end.and_utc().timestamp().checked_add(12 * 3600)
+        }
+    }
+}
+
+/// Whether `event` (or one occurrence `recurrence_id` of a repeating event) is already over at
+/// `now` (Unix seconds): every non-excluded, non-cancelled occurrence ends strictly before `now`.
+/// A series without an end is never over. Whenever it is unclear (missing start, unknown time zone,
+/// unparseable duration or repeat rule), returns `false` so callers keep asking and telling guests.
+pub fn is_over(event: &Value, recurrence_id: Option<&str>, now: i64) -> bool {
+    let Some(shape) = shape(event, Tz::UTC) else { return false };
+    if !shape.all_day
+        && event.get("timeZone").is_some_and(|v| !v.is_null() && v.as_str() != Some(""))
+        && text(event, "timeZone").and_then(zone).is_none()
+    {
+        return false;
+    }
+    if let Some(rid) = recurrence_id {
+        if !shape.repeats {
+            return false;
+        }
+        let Some(instance) = find_instance(event, &shape, rid) else { return false };
+        let patch = instance.patch.filter(|p| p.is_object());
+        return occurrence_end(event, &shape, patch, instance.start).is_some_and(|end| end < now);
+    }
+    let overrides = event["recurrenceOverrides"].as_object();
+    if !shape.repeats {
+        let Some(end) = occurrence_end(event, &shape, None, shape.first) else { return false };
+        if end >= now {
+            return false;
+        }
+        for (key, patch) in overrides.into_iter().flatten() {
+            let patch = Some(patch).filter(|p| p.is_object());
+            if patch.is_some_and(|p| p["excluded"] == true || text(p, "status") == Some("cancelled")) {
+                continue;
+            }
+            let Some(start) = parse_local(key) else { return false };
+            if occurrence_end(event, &shape, patch, start).is_none_or(|end| end >= now) {
+                return false;
+            }
+        }
+        return true;
+    }
+    let max_after = overrides.map_or(0, Map::len);
+    // Any un-overridden occurrence starting more than a day after `now` in UTC ends after `now` in every zone.
+    let stop_after = local_naive(now, Tz::UTC) + Duration::days(1);
+    let starts = match recur::all_finite(&json!(rules_of(event)), shape.first, stop_after, max_after) {
+        Some(recur::Finite::Ended(starts)) => starts,
+        Some(recur::Finite::Continues) | None => return false,
+    };
+    let mut known = BTreeSet::new();
+    for start in starts {
+        let id = format_local(start);
+        known.insert(id.clone());
+        let patch = overrides.and_then(|o| o.get(&id)).filter(|p| p.is_object());
+        if patch.is_some_and(|p| p["excluded"] == true || text(p, "status") == Some("cancelled")) {
+            continue;
+        }
+        if occurrence_end(event, &shape, patch, start).is_none_or(|end| end >= now) {
+            return false;
+        }
+    }
+    for (key, patch) in overrides.into_iter().flatten() {
+        if known.contains(key) {
+            continue;
+        }
+        let patch = Some(patch).filter(|p| p.is_object());
+        if patch.is_some_and(|p| p["excluded"] == true || text(p, "status") == Some("cancelled")) {
+            continue;
+        }
+        let Some(start) = parse_local(key) else { return false };
+        if occurrence_end(event, &shape, patch, start).is_none_or(|end| end >= now) {
+            return false;
+        }
+    }
+    true
+}
+
+/// `event` with top-level properties of `patch` applied (null removes the property).
+pub fn apply_patch(event: &Value, patch: &Value) -> Value {
+    let mut out = event.clone();
+    if let (Some(target), Some(fields)) = (out.as_object_mut(), patch.as_object()) {
+        for (key, value) in fields {
+            if key.contains('/') {
+                continue;
+            }
+            if value.is_null() {
+                target.remove(key);
+            } else {
+                target.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    out
+}
+
+/// Whether an edit (`patch` over `event`) is strictly in the past: both the existing event and the
+/// edited event must be over at `now`. Moving a past meeting into the future, or a future meeting
+/// into the past, is treated as not over so guests are still asked about and told.
+pub fn edit_is_over(event: &Value, patch: &Value, recurrence_id: Option<&str>, now: i64) -> bool {
+    is_over(event, recurrence_id, now) && is_over(&apply_patch(event, patch), recurrence_id, now)
+}
+
+/// Like [`delete_role`], distinguishing an organised meeting that is already over at `now`.
+pub fn delete_role_at(event: &Value, me: &[String], recurrence_id: Option<&str>, now: i64) -> DeleteRole {
+    match delete_role(event, me) {
+        DeleteRole::Organiser if is_over(event, recurrence_id, now) => DeleteRole::OrganiserPast,
+        role => role,
+    }
+}
+
+/// The user organises the event and others are invited, and it is not already over at `now`:
+/// deleting it should tell them.
+pub fn organises_with_guests(event: &Value, me: &[String], recurrence_id: Option<&str>, now: i64) -> bool {
+    delete_role_at(event, me, recurrence_id, now) == DeleteRole::Organiser
 }
 
 /// Who hears of a change the user makes to this event: one entry per address (name, lower-case address), sorted by
@@ -2200,5 +2363,81 @@ mod tests {
             (done.input.start.as_str(), done.is_done, done.input.duration_secs),
             ("2026-11-18T20:00:00", true, 0)
         );
+    }
+
+    #[test]
+    fn is_over_covers_past_future_running_all_day_zones_and_series() {
+        let now = at("UTC", "2026-12-23T12:00:00");
+        let make = |start: &str, tz: Option<&str>, dur: Option<&str>, all_day: bool| {
+            let mut e = json!({"@type": "Event", "title": "M", "start": start});
+            if let Some(tz) = tz {
+                e["timeZone"] = json!(tz);
+            }
+            if let Some(dur) = dur {
+                e["duration"] = json!(dur);
+            }
+            if all_day {
+                e["showWithoutTime"] = json!(true);
+            }
+            e
+        };
+        // Past, future, running now, ending at exact now.
+        assert!(is_over(&make("2026-12-23T10:00:00", Some("UTC"), Some("PT1H"), false), None, now));
+        assert!(!is_over(&make("2026-12-23T13:00:00", Some("UTC"), Some("PT1H"), false), None, now));
+        assert!(!is_over(&make("2026-12-23T11:30:00", Some("UTC"), Some("PT1H"), false), None, now));
+        assert!(!is_over(&make("2026-12-23T11:00:00", Some("UTC"), Some("PT1H"), false), None, now));
+        assert!(is_over(&make("2026-12-23T10:59:59", Some("UTC"), Some("PT1H"), false), None, now));
+        // No duration (point in time): past vs future.
+        assert!(is_over(&make("2026-12-23T11:59:59", Some("UTC"), None, false), None, now));
+        assert!(!is_over(&make("2026-12-23T12:00:00", Some("UTC"), None, false), None, now));
+
+        // All-day today is not over; all-day two days ago is over; all-day without duration defaults to 1 day.
+        assert!(!is_over(&make("2026-12-23T00:00:00", None, Some("P1D"), true), None, now));
+        assert!(!is_over(&make("2026-12-23", None, None, true), None, now));
+        assert!(is_over(&make("2026-12-21T00:00:00", None, Some("P1D"), true), None, now));
+        assert!(is_over(&make("2026-12-21", None, None, true), None, now));
+
+        // Another time zone: 10:00-11:00 America/New_York is 15:00-16:00 UTC (future at 12:00 UTC);
+        // 15:00-16:00 Asia/Tokyo is 06:00-07:00 UTC (past at 12:00 UTC).
+        assert!(!is_over(&make("2026-12-23T10:00:00", Some("America/New_York"), Some("PT1H"), false), None, now));
+        assert!(is_over(&make("2026-12-23T15:00:00", Some("Asia/Tokyo"), Some("PT1H"), false), None, now));
+
+        // Unclear inputs stay not over (keep asking and telling).
+        assert!(!is_over(&make("2026-12-20T10:00:00", Some("Mars/Base"), Some("PT1H"), false), None, now));
+        assert!(!is_over(&make("2026-12-20T10:00:00", Some("UTC"), Some("P1M"), false), None, now));
+        assert!(!is_over(&json!({"@type": "Event", "title": "No start"}), None, now));
+
+        // Repeating series: ended by count, ended by until, goes on without end, long-interval count still live.
+        let mut ended_count = make("2026-12-01T10:00:00", Some("UTC"), Some("PT1H"), false);
+        ended_count["recurrenceRule"] = json!({"frequency": "daily", "count": 5});
+        assert!(is_over(&ended_count, None, now));
+
+        let mut ended_until = make("2026-12-01T10:00:00", Some("UTC"), Some("PT1H"), false);
+        ended_until["recurrenceRule"] = json!({"frequency": "daily", "until": "2026-12-10T23:59:59"});
+        assert!(is_over(&ended_until, None, now));
+
+        // Ended series with an override moving one occurrence into the future is not over.
+        let mut moved_future = ended_count.clone();
+        moved_future["recurrenceOverrides"] = json!({"2026-12-03T10:00:00": {"start": "2026-12-30T10:00:00"}});
+        assert!(!is_over(&moved_future, None, now));
+
+        let mut infinite = make("2026-12-01T10:00:00", Some("UTC"), Some("PT1H"), false);
+        infinite["recurrenceRule"] = json!({"frequency": "weekly"});
+        assert!(!is_over(&infinite, None, now));
+        // One past occurrence of a live series is over; a future one is not.
+        assert!(is_over(&infinite, Some("2026-12-01T10:00:00"), now));
+        assert!(!is_over(&infinite, Some("2026-12-29T10:00:00"), now));
+
+        // Long-interval series with count whose next occurrence is years ahead is not over.
+        let mut sparse = make("2020-01-01T10:00:00", Some("UTC"), Some("PT1H"), false);
+        sparse["recurrenceRule"] = json!({"frequency": "yearly", "interval": 10, "count": 3});
+        assert!(!is_over(&sparse, None, now));
+
+        // Edit moving past -> future or future -> past is not over; past -> past is over.
+        let past = make("2026-12-20T10:00:00", Some("UTC"), Some("PT1H"), false);
+        let future = make("2026-12-25T10:00:00", Some("UTC"), Some("PT1H"), false);
+        assert!(edit_is_over(&past, &json!({"title": "Fixed"}), None, now));
+        assert!(!edit_is_over(&past, &json!({"start": "2026-12-25T10:00:00"}), None, now));
+        assert!(!edit_is_over(&future, &json!({"start": "2026-12-20T10:00:00"}), None, now));
     }
 }

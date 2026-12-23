@@ -40,17 +40,27 @@ class EventViewModel(app: Application, private val session: AccountSession, priv
     private val stateFlow = MutableStateFlow(EventState())
     private val leaveChannel = Channel<Unit>(Channel.BUFFERED)
     private val roleFlow = MutableStateFlow<uniffi.kweb_core.DeleteRole?>(null)
+    private val occurrenceRoleFlow = MutableStateFlow<uniffi.kweb_core.DeleteRole?>(null)
     private var loadJob: Job? = null
 
     val state: StateFlow<EventState> get() = stateFlow
 
-    /** How the user stands to this event when deleting it, as the core says (the same answer the selection's delete acts on). */
+    /** How the user stands to this event (the whole series for a repeating one) when deleting it. */
     val deleteRole: StateFlow<uniffi.kweb_core.DeleteRole?> get() = roleFlow
+
+    /** How the user stands to this single occurrence when deleting only it; null for a single event. */
+    val occurrenceDeleteRole: StateFlow<uniffi.kweb_core.DeleteRole?> get() = occurrenceRoleFlow
 
     fun loadDeleteRole() {
         viewModelScope.launch {
             try {
-                roleFlow.value = withContext(Dispatchers.IO) { session.core.deleteRoles(listOf(eventId)).firstOrNull()?.role }
+                val (series, one) = withContext(Dispatchers.IO) {
+                    val series = session.core.deleteRole(eventId, null)
+                    val one = recurrenceId?.let { session.core.deleteRole(eventId, it) }
+                    series to one
+                }
+                roleFlow.value = series
+                occurrenceRoleFlow.value = one
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

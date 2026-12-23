@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Release 0.3.8 compose-items -->
+    <string name="cal_delete_guests_past">This meeting is over: the guests are not told.</string>
+    <string name="cal_delete_guests_series_only">Deleting the whole series sends your guests a cancellation. This occurrence is already over, so deleting only it tells nobody.</string>
+    <plurals name="cal_sel_delete_guests_past">
+        <item quantity="one">%d of them is a past meeting you organise: it is over, so the guests are not told, and Undo is offered.</item>
+        <item quantity="other">%d of them are past meetings you organise: they are over, so the guests are not told, and Undo is offered.</item>
+    </plurals>
+    <string name="chat_delete_event_organiser_past">This meeting is over: the guests are not told. It is done only when you tap Approve.</string>
+</resources>

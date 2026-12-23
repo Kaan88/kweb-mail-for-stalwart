@@ -1581,6 +1581,12 @@ impl Core {
         self.with_connection(|conn| async move { conn.delete_roles(ids).await })
     }
 
+    /// How the user stands to one event (or one occurrence of a repeating event) when deleting it (network).
+    pub fn delete_role(&self, event_id: String, recurrence_id: Option<String>) -> Result<crate::model::DeleteRole> {
+        let (id, rid) = (&event_id, recurrence_id.as_deref());
+        self.with_connection(|conn| async move { conn.delete_role(id, rid).await })
+    }
+
     /// Puts back what [`Core::delete_events`] kept (network): an event is made again with the same `uid`, an
     /// occurrence is let back into its series. Returns how many could not be put back.
     pub fn restore_events(&self, undo: Vec<String>) -> Result<u32> {

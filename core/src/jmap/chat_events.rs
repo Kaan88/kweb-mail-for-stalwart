@@ -10,7 +10,7 @@ use serde_json::{json, Map, Value};
 
 use super::{
     calendar::effective_locations,
-    clock::format_duration,
+    clock::{format_duration, now_unix},
     errors::is_state_mismatch,
     jscal,
     send::{destroyed, response},
@@ -67,11 +67,57 @@ pub fn fields_of(event: &Value, me: &[String], recurrence_id: Option<&str>) -> R
     })
 }
 
+/// Builds the patch that changes `event` (or `recurrence_id`) from `now` to `after`.
+fn fields_patch(
+    event: &Value,
+    me: &[String],
+    recurrence_id: Option<&str>,
+    now: &AiEventFields,
+    after: &AiEventFields,
+) -> Result<Value> {
+    match recurrence_id {
+        None => {
+            let mut input = jscal::current_input(event).ok_or_else(|| Error::invalid(EVENT_CHANGED))?;
+            // A title the card shows shortened is kept whole when it is not changed.
+            if after.title != now.title {
+                input.title = after.title.clone();
+            }
+            input.start = after.start.clone();
+            input.duration_secs = after.duration_secs;
+            input.all_day = after.all_day;
+            input.location = after.location.clone();
+            input.description = after.description.clone();
+            jscal::update_patch(event, &input)
+        }
+        Some(rid) => occurrence_patch(event, rid, now, after, &as_card(&fields_of(event, me, None)?)),
+    }
+}
+
 impl Connection {
+    /// Whether `id` (or `recurrence_id`) is already over at `now`; with `edit`, whether both the
+    /// existing event and the edited event are over at `now`.
+    pub async fn event_is_over(
+        &self,
+        id: &str,
+        recurrence_id: Option<&str>,
+        edit: Option<(&AiEventFields, &AiEventFields)>,
+        now: i64,
+    ) -> Result<bool> {
+        let account = self.calendar_account_id();
+        let (event, _) = self.event_get_in(&account, id).await?;
+        let Some((_before, after)) = edit else {
+            return Ok(jscal::is_over(&event, recurrence_id, now));
+        };
+        let me = me_of(self).await?;
+        let current = as_card(&fields_of(&event, &me, recurrence_id)?);
+        let patch = fields_patch(&event, &me, recurrence_id, &current, after)?;
+        Ok(jscal::edit_is_over(&event, &patch, recurrence_id, now))
+    }
+
     /// Changes the event (or one occurrence) from `before` to `after`, writing only the fields
     /// that differ. Already `after`: nothing is written. Anything else than `before`, or a role
     /// other than `role` (the card's): refused. An event the user organises with guests is
-    /// changed with an update to them.
+    /// changed with an update to them unless it is already over.
     pub async fn change_event_fields(
         &self,
         id: &str,
@@ -89,41 +135,50 @@ impl Connection {
             DeleteRole::Unknown => return Err(Error::invalid(NOT_KNOWN)),
             _ => {}
         }
-        let notify = role == DeleteRole::Organiser;
-        self.change(&account, id, notify, |event| {
-            match jscal::delete_role(event, &me) {
-                DeleteRole::Guest => return Err(Error::invalid(INVITATION)),
-                now if now != role => return Err(Error::invalid(EVENT_CHANGED)),
-                _ => {}
-            }
-            // Others added or taken off since the card: it no longer says who hears of it.
-            if jscal::guest_addresses(event, &me) != guests {
-                return Err(Error::invalid(EVENT_CHANGED));
+        self.change_deciding(&account, id, |event| {
+            let raw_role = jscal::delete_role(event, &me);
+            if raw_role == DeleteRole::Guest {
+                return Err(Error::invalid(INVITATION));
             }
             let full = fields_of(event, &me, recurrence_id)?;
             let now = as_card(&full);
             if now == *after {
-                return Ok(json!({}));
+                return Ok((json!({}), false));
             }
             if now != *before {
                 return Err(Error::invalid(EVENT_CHANGED));
             }
-            match recurrence_id {
-                None => {
-                    let mut input = jscal::current_input(event).ok_or_else(|| Error::invalid(EVENT_CHANGED))?;
-                    // A title the card shows shortened is kept whole when it is not changed.
-                    if after.title != now.title {
-                        input.title = after.title.clone();
+            let patch = fields_patch(event, &me, recurrence_id, &now, after)?;
+            let over = jscal::edit_is_over(event, &patch, recurrence_id, now_unix());
+            let now_role = if raw_role == DeleteRole::Organiser && over { DeleteRole::OrganiserPast } else { raw_role };
+            let notify = match role {
+                DeleteRole::Organiser => match now_role {
+                    DeleteRole::Organiser => {
+                        // Others added or taken off since the card: it no longer says who hears of it.
+                        if jscal::guest_addresses(event, &me) != guests {
+                            return Err(Error::invalid(EVENT_CHANGED));
+                        }
+                        true
                     }
-                    input.start = after.start.clone();
-                    input.duration_secs = after.duration_secs;
-                    input.all_day = after.all_day;
-                    input.location = after.location.clone();
-                    input.description = after.description.clone();
-                    jscal::update_patch(event, &input)
+                    // The meeting ended between the card and the tap: save quietly without telling guests.
+                    DeleteRole::OrganiserPast => {
+                        if jscal::guest_addresses(event, &me) != guests {
+                            return Err(Error::invalid(EVENT_CHANGED));
+                        }
+                        false
+                    }
+                    _ => return Err(Error::invalid(EVENT_CHANGED)),
+                },
+                DeleteRole::Alone | DeleteRole::OrganiserPast => {
+                    if now_role == DeleteRole::Organiser {
+                        return Err(Error::invalid(EVENT_CHANGED));
+                    }
+                    false
                 }
-                Some(rid) => occurrence_patch(event, rid, &now, after, &as_card(&fields_of(event, &me, None)?)),
-            }
+                DeleteRole::Guest => return Err(Error::invalid(INVITATION)),
+                DeleteRole::Unknown => return Err(Error::invalid(NOT_KNOWN)),
+            };
+            Ok((patch, notify))
         })
         .await
     }
@@ -150,7 +205,7 @@ impl Connection {
                 Err(Error::Invalid { .. }) => return Ok(None),
                 Err(e) => return Err(plain(e)),
             };
-            let role = jscal::delete_role(&event, &me);
+            let role = jscal::delete_role_at(&event, &me, recurrence_id, now_unix());
             let fields = match fields_of(&event, &me, recurrence_id) {
                 Ok(fields) => fields,
                 // The occurrence is excluded already: done.
@@ -163,20 +218,26 @@ impl Connection {
             if let Some(rid) = recurrence_id {
                 let previous = event["recurrenceOverrides"].get(rid).cloned().unwrap_or(Value::Null);
                 let snapshot = json!({ "kind": "occurrence", "id": id, "recurrenceId": rid, "previous": previous });
-                let keep = (!notify).then(|| snapshot.to_string());
                 let read = (as_card(&fields), role, guests.clone());
+                let told = std::sync::atomic::AtomicBool::new(notify);
                 let done = self
-                    .change(&account, id, notify, |now| {
+                    .change_deciding(&account, id, |now| {
                         let fields_now = fields_of(now, &me, Some(rid)).map(|f| as_card(&f));
+                        let role_now = jscal::delete_role_at(now, &me, Some(rid), now_unix());
+                        let role_ok = role_now == read.1
+                            || (read.1 == DeleteRole::Organiser && role_now == DeleteRole::OrganiserPast);
                         if fields_now.ok() != Some(read.0.clone())
-                            || jscal::delete_role(now, &me) != read.1
+                            || !role_ok
                             || jscal::guest_addresses(now, &me) != read.2
                         {
                             return Err(Error::invalid(EVENT_CHANGED));
                         }
-                        jscal::exclude_patch(now, rid)
+                        let send = role_now == DeleteRole::Organiser;
+                        told.store(send, std::sync::atomic::Ordering::Relaxed);
+                        Ok((jscal::exclude_patch(now, rid)?, send))
                     })
                     .await;
+                let keep = (!told.load(std::sync::atomic::Ordering::Relaxed)).then(|| snapshot.to_string());
                 return match done {
                     Ok(()) => Ok(keep),
                     Err(e @ (Error::Invalid { .. } | Error::SignInNeeded { .. })) => Err((e, None)),

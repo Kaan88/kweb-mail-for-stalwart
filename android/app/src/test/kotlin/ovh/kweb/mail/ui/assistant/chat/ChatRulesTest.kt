@@ -516,6 +516,11 @@ class ChatRulesTest {
         assertTrue(ChatRules.detailLines(delete, Words, Locale.UK, zone).none { it.field == DetailField.SENT_TO })
         assertEquals(DetailLine(DetailField.WHICH, "The whole series"), ChatRules.detailLines(delete, Words, Locale.UK, zone)[0])
         assertEquals("Deletes (GUEST)", ChatRules.warning(AiProposal("p", AiRisk.CONFIRM, delete), Words))
+        // A past meeting the user organises names nobody and does not promise a cancellation.
+        val pastDelete = AiChange.DeleteEvent("e1", null, false, "Personal", old, emptyList(), uniffi.kweb_core.DeleteRole.ORGANISER_PAST, null)
+        assertTrue(ChatRules.detailLines(pastDelete, Words, Locale.UK, zone).none { it.field == DetailField.SENT_TO })
+        assertEquals("Deletes (ORGANISER_PAST)", ChatRules.warning(AiProposal("p", AiRisk.CONFIRM, pastDelete), Words))
+        assertFalse(ChatRules.undoneTellsGuests(series))
         val unknown = ChatRules.applyFailed(delete, CoreException.Temporary("offline")) as CardState.Failed
         assertTrue(unknown.canUndo && unknown.canRetry)
     }

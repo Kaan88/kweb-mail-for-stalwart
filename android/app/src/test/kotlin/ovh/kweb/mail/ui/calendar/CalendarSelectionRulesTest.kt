@@ -147,4 +147,22 @@ class CalendarSelectionRulesTest {
         assertFalse(CalendarSelectionRules.needsRole(entry("a")))
         assertTrue(CalendarSelectionRules.needsRole(entry("a", status = "accepted")))
     }
+
+    @Test fun pastOrganiserMeetingDoesNotAskOrNotifyGuests() {
+        val past = entry("past", status = "accepted")
+        val live = entry("live", status = "accepted")
+        val roles = mapOf("past" to Role.ORGANISER_PAST, "live" to Role.ORGANISER)
+        val pastOnly = CalendarSelectionRules.summary(listOf(past), roles)
+        assertEquals(0, pastOnly.organiser)
+        assertEquals(1, pastOnly.organiserPast)
+        assertFalse(CalendarSelectionRules.mustAsk(pastOnly, confirmSetting = false))
+        val both = CalendarSelectionRules.summary(listOf(past, live), roles)
+        assertEquals(1, both.organiser)
+        assertEquals(1, both.organiserPast)
+        assertTrue(CalendarSelectionRules.mustAsk(both, confirmSetting = false))
+        assertEquals(
+            listOf(EventDeletion("past", null, false), EventDeletion("live", null, true)),
+            CalendarSelectionRules.deletions(listOf(past, live), roles, Scope.ALL),
+        )
+    }
 }

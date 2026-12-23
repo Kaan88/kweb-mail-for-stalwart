@@ -137,8 +137,9 @@ internal fun DeleteSelectedDialog(request: DeleteRequest, onDelete: (CalendarSel
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (s.repeating > 0) Text(pluralStringResource(R.plurals.cal_sel_delete_repeating, s.repeating, s.repeating))
                 if (s.organiser > 0) Text(pluralStringResource(R.plurals.cal_sel_delete_guests, s.organiser, s.organiser))
+                if (s.organiserPast > 0) Text(pluralStringResource(R.plurals.cal_sel_delete_guests_past, s.organiserPast, s.organiserPast))
                 if (s.guest > 0) Text(pluralStringResource(R.plurals.cal_sel_delete_invited, s.guest, s.guest))
-                if (s.repeating == 0 && s.organiser == 0 && s.guest == 0) Text(stringResource(R.string.cal_sel_delete_plain))
+                if (s.repeating == 0 && s.organiser == 0 && s.organiserPast == 0 && s.guest == 0) Text(stringResource(R.string.cal_sel_delete_plain))
             }
         },
         confirmButton = {

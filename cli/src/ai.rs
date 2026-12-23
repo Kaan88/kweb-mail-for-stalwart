@@ -1054,6 +1054,9 @@ pub fn proposal_text(n: usize, proposal: &AiProposal) -> String {
                     "\n  The guests get a cancellation; this cannot be undone. Sent to: {}",
                     line(&guests.join(", "))
                 ),
+                kweb_core::model::DeleteRole::OrganiserPast => {
+                    "\n  This meeting is over; the guests are not told.".to_string()
+                }
                 kweb_core::model::DeleteRole::Guest => {
                     "\n  Taken off your calendar only; the organiser is not told.".to_string()
                 }
