@@ -108,7 +108,8 @@ pub fn info(key: &SignedPublicKey) -> KeyInfo {
         .chain(key.details.direct_signatures.iter())
         .filter(|s| s.created().is_some())
         .max_by_key(|s| s.created().map(|t| t.as_secs()));
-    let expires = latest.and_then(|s| s.key_expiration_time()).map(|d| created + i64::from(d.as_secs()));
+    let expires =
+        latest.and_then(|s| s.key_expiration_time()).and_then(|d| d.as_secs()).map(|d| created + i64::from(d));
     KeyInfo {
         fingerprint: hex_upper(key.primary_key.fingerprint().as_bytes()),
         user_ids,
@@ -195,8 +196,8 @@ fn issuer_text(sig: &pgp::packet::Signature) -> Option<String> {
 
 fn signer_of(sig: &pgp::packet::Signature, key_index: usize, key: &SignedPublicKey, now: i64) -> Signer {
     let made_at = sig.created().map(|t| i64::from(t.as_secs()));
-    let signature_expired = match (made_at, sig.signature_expiration_time()) {
-        (Some(at), Some(valid_for)) => at + i64::from(valid_for.as_secs()) < now,
+    let signature_expired = match (made_at, sig.signature_expiration_time().and_then(|d| d.as_secs())) {
+        (Some(at), Some(valid_for)) => at + i64::from(valid_for) < now,
         _ => false,
     };
     Signer { key_index, fingerprint: hex_upper(key.primary_key.fingerprint().as_bytes()), made_at, signature_expired }

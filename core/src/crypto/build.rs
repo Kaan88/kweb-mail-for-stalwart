@@ -473,7 +473,7 @@ fn pgp_encryption_target(key: &SignedPublicKey, now: i64) -> Option<PgpEncryptTo
             continue;
         }
         let created = i64::from(sub.key.created_at().as_secs());
-        if binding.key_expiration_time().is_some_and(|d| created + i64::from(d.as_secs()) < now) {
+        if binding.key_expiration_time().and_then(|d| d.as_secs()).is_some_and(|d| created + i64::from(d) < now) {
             continue;
         }
         subs.push((sub, created));

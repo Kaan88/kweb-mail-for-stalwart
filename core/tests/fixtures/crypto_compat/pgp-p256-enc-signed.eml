@@ -1,0 +1,41 @@
+From: Compat P256 <p256@example.test>
+To: Compat P256 <p256@example.test>
+Subject: Compat pgp-p256
+Date: Fri, 02 Jan 2026 03:04:05 +0000
+Message-ID: <compat-pgp-p256@example.test>
+MIME-Version: 1.0
+Content-Type: multipart/encrypted; protocol="application/pgp-encrypted"; boundary="kweb-83aa1bf13b549d24ee437e45"
+
+--kweb-83aa1bf13b549d24ee437e45
+Content-Type: application/pgp-encrypted
+Content-Description: PGP/MIME version identification
+
+Version: 1
+
+--kweb-83aa1bf13b549d24ee437e45
+Content-Type: application/octet-stream; name="encrypted.asc"
+Content-Description: OpenPGP encrypted message
+Content-Disposition: inline; filename="encrypted.asc"
+
+-----BEGIN PGP MESSAGE-----
+
+wX4DsV9dwSrD/24SAgMEEv8foF7/SdKnMjGpFDorKe8S7fFBOtYv6NncZK+9p6ir
+DwaSW3VcQl14vKfj4D//Jux8xmfJk6pF1PqBHnsZETCYhaGmTWOKGKfOwJMBZTGa
+6UY5zqiH8cAjg645AAkS4wS4pVOLKYuAtt9n4dFru5rSwb4BCeCCGlNp3DU7W49o
+WFP5QioNYTcN0asIPMnRWtCyBw2zHiF9jXPEREjfKuELmQxktyA6zAzhJPOaawmu
+0FaxE1qzwkLyazu/YaErdaytK8Amu4nZX77QB0sUaP68OPzVVjQKlRK6XkPhpbcy
+8pkGcAXYgdSL68yZ3Pf0xhC/2Co3bwRBtc5Iy90ih1ajPlN/PA5RDfmZ07IVGx+B
+VXW7edH+1uVgSxOWLJNTbLn36KovFh7vZf7KppKxxlD+J8AAPoZKHhept/0xXjkM
+q6ymIvq96Rhs0rxThZM0YRaM8kz+9ZsTAsoT+rn0j4YAsCZkdC6LwFCtY8nmeAQE
+1mH68wtCDhRDVjKCXyasNbqWuYjUxGLyCsj0X35OX1ea74vP0PWLhbFejl8GI/sM
+bWKDgE/Rc81dKmUqQQND0G1FIcWM8TKrpRLE5NnjOTeKDL67H86UoxHyGrZcoUze
+t3GrgV5X+zb9pTC4Cef1tDE6Jwv4eV9Jzy3jhh9ma/k+9WgJNt8Fqm8AAwDNKc6F
+qcV/hwb/xg+8lf1AtAag6w09xhPvPNGoOiVR/MHIVGooaokNuiUiY8gOHOjzKkvu
+Z5JdhIOILCKCbxgxxhYpVJd9GgNLI48gF3aHRZ+Rr5adH93AUAefhXOxiOd7lZAw
+zCuhcSB5GkD88yKFnuKRmw6+1NX05Bz5HyVm5MCcTQrmHt+CSlOT03Ns2U4uvX9A
+6+U9XCmFIfGG8aq+bHnBsqnxs2JkgiLf5ec12oE1FWWPbWLkAMd6NgRE7aF0pJ7f
+8LhIO+Rt1XsHNUqCqrQNdsJf54qiobEDc+zY78nszDgiln7n9rDRNRqhPxUnb0ND
+aA==
+=uBtX
+-----END PGP MESSAGE-----
+--kweb-83aa1bf13b549d24ee437e45--
