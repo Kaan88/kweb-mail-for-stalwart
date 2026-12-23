@@ -6,6 +6,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -1000,7 +1002,12 @@ private fun Form(
             )
             Line()
         }
-        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 11.dp).heightIn(min = 26.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            // A tap on the word goes to the field too; the field takes its own taps first.
+            Modifier.fillMaxWidth().pointerInput(Unit) { detectTapGestures { runCatching { subjectFocus.requestFocus() } } }
+                .padding(horizontal = 20.dp, vertical = 11.dp).heightIn(min = 26.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(
                 stringResource(R.string.compose_subject),
                 modifier = Modifier.width(FieldLabelWidth),

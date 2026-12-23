@@ -1,6 +1,8 @@
 package ovh.kweb.mail.ui.compose
 
 import kotlin.math.roundToInt
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -121,6 +123,8 @@ fun RecipientField(
     trailing: @Composable (() -> Unit)? = null,
 ) {
     val focusManager = LocalFocusManager.current
+    val ownFocus = remember { FocusRequester() }
+    val fieldFocus = focusRequester ?: ownFocus
     var focused by remember { mutableStateOf(false) }
     var hadFocus by remember { mutableStateOf(false) }
     var widthPx by remember { mutableIntStateOf(0) }
@@ -138,7 +142,9 @@ fun RecipientField(
             Row(Modifier.heightIn(min = 48.dp), verticalAlignment = Alignment.Top) {
                 Text(
                     label,
-                    modifier = Modifier.width(FieldLabelWidth).height(48.dp).wrapContentHeight(Alignment.CenterVertically),
+                    modifier = Modifier.width(FieldLabelWidth).height(48.dp)
+                        .pointerInput(fieldFocus) { detectTapGestures { runCatching { fieldFocus.requestFocus() } } }
+                        .wrapContentHeight(Alignment.CenterVertically),
                     maxLines = 1,
                     softWrap = false,
                     color = colors.onSurfaceVariant,
@@ -160,7 +166,7 @@ fun RecipientField(
                         value = text,
                         onValueChange = onText,
                         modifier = fieldModifier
-                            .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
+                            .focusRequester(fieldFocus)
                             .onFocusChanged {
                                 focused = it.isFocused
                                 // Leaving the field finishes what is typed in it.

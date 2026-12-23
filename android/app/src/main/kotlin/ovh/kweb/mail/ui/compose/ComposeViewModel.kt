@@ -185,6 +185,12 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
     /** "Discard draft" is running: [close] must throw the draft away, not save it. */
     private var discarding = false
 
+    /**
+     * The message was handed to the core to be sent. While a passphrase, a card or a yes is still asked for it was not
+     * ([ComposeState.sending] is on already), and the draft is saved like any other.
+     */
+    private var submitting = false
+
     /** The uploads in progress. They are kept so that leaving can wait for them and not lose their files. */
     private val uploads = ConcurrentHashMap.newKeySet<Job>()
 
@@ -205,6 +211,7 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
      */
     @Volatile
     private var saved: Draft? = null
+    private val saveKey get() = acct.record.id to draftId
     private var saveJob: Job? = null
     private var senderJob: Job? = null
     private var suggestJob: Job? = null
@@ -231,12 +238,16 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
         while (eventChannel.tryReceive().isSuccess) {
             // dropped
         }
+        submitting = false
         val mine = ++epoch
         viewModelScope.launch {
+            // The last save of an earlier opening may still wait for an upload: what it writes is what is opened.
+            finalSaves[saveKey]?.join()
+            if (mine != epoch) return@launch
             val loaded = withContext(Dispatchers.IO) {
                 try {
                     val c = acct.core
-                    val draft = c.draft(draftId)
+                    val draft = lock.withLock { c.draft(draftId) }
                     val identities = try {
                         c.identities()
                     } catch (e: CoreException) {
@@ -670,6 +681,8 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
         if (!state.ready || done || state.sending) return
         val mine = epoch
         for (uri in uris) {
+            // Counted at once, without a name yet: asking a slow provider for it must not leave Send on.
+            update { it.copy(attaching = it.attaching + "", attachError = null) }
             val job = viewModelScope.launch { attachOne(uri, mine) }
             uploads.add(job)
             job.invokeOnCompletion { uploads.remove(job) }
@@ -683,24 +696,30 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
 
     private suspend fun attachOne(uri: Uri, session: Int) {
         val context = getApplication<Application>()
-        val name = withContext(Dispatchers.IO) { PickedFile.displayName(context, uri) }
-        updateIn(session) { it.copy(attaching = it.attaching + name, attachError = null) }
+        // What [ComposeState.attaching] holds for this file: "" from [attach] until its name is known.
+        var name = ""
         var picked: PickedFile? = null
         try {
+            val found = withContext(Dispatchers.IO) { PickedFile.displayName(context, uri) }
+            updateIn(session) { it.copy(attaching = it.attaching - "" + found) }
+            name = found
             val added = withContext(Dispatchers.IO) {
-                val copy = PickedFile.copy(context, uri, name)
+                val copy = PickedFile.copy(context, uri, found)
                 picked = copy
                 lock.withLock {
                     val before = base?.attachments.orEmpty()
                     val after = acct.core.addAttachment(draftId, copy.file.path, copy.name, copy.mimeType)
                     // Only what is new: one the user removed meanwhile is in the core's list still and must stay removed.
                     val new = after.attachments.filter { it !in before }
-                    if (session == epoch) {
-                        base = after
-                        saved = null
-                    }
                     // On screen before the lock is let go: a save waiting for it would else write the draft without the file.
-                    withContext(NonCancellable + Dispatchers.Main.immediate) { updateIn(session) { it.copy(attachments = it.attachments + new) } }
+                    // [base] in the same step: [close] would else take the file for one the user had seen and removed.
+                    withContext(NonCancellable + Dispatchers.Main.immediate) {
+                        if (session == epoch) {
+                            base = after
+                            saved = null
+                            update { it.copy(attachments = it.attachments + new) }
+                        }
+                    }
                     new
                 }
             }
@@ -745,15 +764,15 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
                         val beforeIds = base?.attachments.orEmpty().mapTo(HashSet()) { it.blobId }
                         val after = acct.core.attachOriginalFiles(draftId)
                         val new = after.attachments.filter { it.blobId !in beforeIds }
-                        if (mine == epoch) {
-                            base = after
-                            saved = null
-                        }
-                        // As in [attachOne]: on screen before a waiting save can write the draft without them.
+                        // As in [attachOne]: on screen, and in [base], in one step before a waiting save or [close] can go on.
                         withContext(NonCancellable + Dispatchers.Main.immediate) {
-                            updateIn(mine) { current ->
-                                val present = current.attachments.mapTo(HashSet()) { it.blobId }
-                                current.copy(attachments = current.attachments + new.filter { it.blobId !in present })
+                            if (mine == epoch) {
+                                base = after
+                                saved = null
+                                update { current ->
+                                    val present = current.attachments.mapTo(HashSet()) { it.blobId }
+                                    current.copy(attachments = current.attachments + new.filter { it.blobId !in present })
+                                }
                             }
                         }
                         new
@@ -862,7 +881,7 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
     /** The screen went to the background: save now, and stay. */
     fun flush() {
         val s = state
-        if (!s.ready || done || s.sending) return
+        if (!s.ready || done || (s.sending && !leaving && (submitting || discarding))) return
         saveJob?.cancel()
         commitAll()
         // An untouched new message (e.g. one with only prefillTo) is not stored just because the app went to the background.
@@ -980,18 +999,20 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
     private fun begin(action: ComposeAction, plainConfirmed: Boolean = false) {
         val s = state
         if (!s.canSend || done) return
-        saveJob?.cancel()
         val context = getApplication<Application>()
         if (!commitAll()) {
             update { it.copy(error = context.getString(R.string.compose_error_bad_address)) }
             return
         }
         if (assemble() == null) return
+        saveJob?.cancel()
+        submitting = false
         update { it.copy(sending = true, error = null, canLeaveAnyway = false, passphrasePrompt = null, confirmPlain = null) }
         val mine = epoch
         // Decrypted text going out unencrypted is asked about first, on every path (the core refuses it otherwise).
         if (state.protection.let { it.quotesDecrypted && !it.encrypt && !it.plainConfirmed } && !plainConfirmed) {
             update { it.copy(sending = false, confirmPlain = action) }
+            scheduleSave()
             return
         }
         if (!state.protection.let { it.sign || it.encrypt }) {
@@ -999,6 +1020,9 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
             return
         }
         viewModelScope.launch {
+            // The autosave was cancelled above and a question may stay open for long: the text is kept first.
+            write()
+            if (mine != epoch) return@launch
             val draft = withBookkeeping(checkNotNull(assemble()))
             val check = withContext(Dispatchers.IO) {
                 try {
@@ -1058,6 +1082,7 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
     ) {
         val context = getApplication<Application>()
         val undoSeconds = ovh.kweb.mail.ui.UiPrefs(context).undoSeconds.toUInt()
+        submitting = true
         viewModelScope.launch {
             try {
                 val protected = state.protection.let { it.sign || it.encrypt }
@@ -1104,8 +1129,10 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
             } catch (e: CoreException.Card) {
                 // A wrong PIN, one try left, a card taken away: the draft is untouched; the card question stays with
                 // the reason and waits for the user (nothing is tried again by itself).
+                if (mine == epoch) submitting = false
                 updateIn(mine) { it.copy(cardPrompt = it.cardPrompt?.copy(busy = false, problem = ovh.kweb.mail.ui.crypto.cardProblemOf(e))) }
             } catch (e: CoreException.Invalid) {
+                if (mine == epoch) submitting = false
                 if (card != null) {
                     updateIn(mine) { it.copy(cardPrompt = it.cardPrompt?.copy(busy = false, problem = ovh.kweb.mail.ui.crypto.cardProblemOf(e))) }
                     return@launch
@@ -1207,8 +1234,8 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
             val id = draftId
             val core = acct.core
             val gate = lock
-            lastSaveScope.launch { runCatching { gate.withLock { withContext(Dispatchers.IO) { core.discardDraft(id) } } } }
-        } else if (s.ready && !done && (!s.sending || leaving)) {
+            finish { runCatching { gate.withLock { withContext(Dispatchers.IO) { core.discardDraft(id) } } } }
+        } else if (s.ready && !done && (!s.sending || leaving || !submitting)) {
             commitAll()
             val draft = assemble()
             if (draft != null) {
@@ -1219,7 +1246,7 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
                 val identities = s.identities
                 // Not viewModelScope: when the account is switched this view model is cleared (which cancels that scope)
                 // before or while the screen goes, and the text of the message must still reach its own account.
-                lastSaveScope.launch { finalSave(draft, firstOpened, lastSaved, known, jobs, identities) }
+                finish { finalSave(draft, firstOpened, lastSaved, known, jobs, identities) }
             }
         }
         leaving = false
@@ -1231,6 +1258,14 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
         opened = null
         saved = null
         state = ComposeState()
+    }
+
+    /** Runs [work] off the screen's lifetime; [start] waits for it before it reads the draft again. */
+    private fun finish(work: suspend () -> Unit) {
+        val key = saveKey
+        val job = lastSaveScope.launch { work() }
+        finalSaves[key] = job
+        job.invokeOnCompletion { finalSaves.remove(key, job) }
     }
 
     /**
@@ -1289,5 +1324,8 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
         /** How often a sender change is made again on newer text before the sender is changed alone. */
         private const val SENDER_TRIES = 5
         private val lastSaveScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+
+        /** The last saves still running, by account and draft: another view model may open the same draft. */
+        private val finalSaves = ConcurrentHashMap<Pair<String, String>, Job>()
     }
 }
