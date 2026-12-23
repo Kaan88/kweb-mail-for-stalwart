@@ -19,6 +19,7 @@ class RouteCodecTest {
             Route.Event("e1", "2026-12-10T09:00:00"),
             Route.EditEvent(null, "2026-12-11", prefill = EventPrefill("Dentist \"Dr\" ö", "2026-12-11T10:00:00", false, false, 45)),
             Route.EditEvent("e1", null, startAt = "2026-12-12T08:00:00", place = "Room 2"),
+            Route.EditEvent("e1", null, recurrenceId = "2026-12-10T09:00:00"),
             Route.Contact("c1"),
             Route.EditContact(null),
             Route.EditContact("c1"),

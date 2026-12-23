@@ -102,15 +102,15 @@ private enum class Picking { START_DATE, START_TIME, END_DATE, END_TIME, UNTIL }
 
 /**
  * The form for a new event or task ([eventId] null; [startHint] the day it is for) or for
- * changing one. [onBack] leaves, after a save and when the user lets changes go.
+ * changing one, with [recurrenceId] only that occurrence of it. [onBack] leaves, after a save and when the user lets changes go.
  */
 @Composable
-fun EditEventScreen(eventId: String?, startHint: String?, onBack: () -> Unit, onSaved: () -> Unit, account: String? = null, prefill: EventPrefill? = null, startAt: String? = null, place: String? = null) {
+fun EditEventScreen(eventId: String?, startHint: String?, onBack: () -> Unit, onSaved: () -> Unit, account: String? = null, prefill: EventPrefill? = null, startAt: String? = null, place: String? = null, recurrenceId: String? = null) {
     // The view model belongs to this visit (the store of its route, see ScreenStores): it survives a rotation and goes with the screen.
     val app = LocalContext.current.applicationContext as Application
     val accountSession = LocalAccountSession.current
     val vm: EditEventViewModel = viewModel(
-        factory = viewModelFactory { initializer { EditEventViewModel(app, accountSession, eventId, startHint, account, prefill, startAt, place, savedHandle()) } },
+        factory = viewModelFactory { initializer { EditEventViewModel(app, accountSession, eventId, startHint, account, prefill, startAt, place, savedHandle(), recurrenceId) } },
     )
     val state by vm.state.collectAsStateWithLifecycle()
     var confirmDiscard by remember { mutableStateOf(false) }
@@ -134,7 +134,7 @@ fun EditEventScreen(eventId: String?, startHint: String?, onBack: () -> Unit, on
                     Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.cal_close))
                 }
                 Text(
-                    stringResource(if (state.creating) R.string.cal_new else R.string.cal_edit_title),
+                    stringResource(if (recurrenceId != null) R.string.occ_form_title else if (state.creating) R.string.cal_new else R.string.cal_edit_title),
                     modifier = Modifier.weight(1f).padding(start = 8.dp),
                     style = MaterialTheme.typography.titleLarge,
                     maxLines = 1,
@@ -226,6 +226,7 @@ fun EditEventScreen(eventId: String?, startHint: String?, onBack: () -> Unit, on
 private fun Form(form: EventForm, state: EditState, edit: ((EventForm) -> EventForm) -> Unit, onAllDay: (Boolean) -> Unit) {
     val locale = rememberLocale()
     val words = rememberWords()
+    val locked = state.locked
     var picking by remember { mutableStateOf<Picking?>(null) }
     val dateFormat = remember(locale) { DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM).withLocale(locale) }
     val timeFormat = remember(locale) { DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withLocale(locale) }
@@ -251,7 +252,9 @@ private fun Form(form: EventForm, state: EditState, edit: ((EventForm) -> EventF
         }
 
         Group {
-            if (state.calendars.size > 1 || state.calendars.none { it.id == form.calendarId }) {
+            if (locked != null) {
+                if (locked.calendar.isNotEmpty()) add { shape -> LockedRow(shape, stringResource(R.string.cal_calendar), LockedField.CALENDAR, locked) }
+            } else if (state.calendars.size > 1 || state.calendars.none { it.id == form.calendarId }) {
                 add { shape ->
                     val name = state.calendars.firstOrNull { it.id == form.calendarId }?.name.orEmpty()
                     MenuRow(shape, stringResource(R.string.cal_calendar), name) { close ->
@@ -268,7 +271,11 @@ private fun Form(form: EventForm, state: EditState, edit: ((EventForm) -> EventF
                 }
             }
             add { shape ->
-                SwitchRow(shape, stringResource(R.string.cal_all_day_switch), form.allDay, onAllDay)
+                if (locked != null) {
+                    LockedRow(shape, stringResource(R.string.cal_all_day_switch), LockedField.ALL_DAY, locked)
+                } else {
+                    SwitchRow(shape, stringResource(R.string.cal_all_day_switch), form.allDay, onAllDay)
+                }
             }
             add { shape ->
                 PickerRow(
@@ -306,7 +313,9 @@ private fun Form(form: EventForm, state: EditState, edit: ((EventForm) -> EventF
         }
 
         Group(Modifier.padding(top = 16.dp)) {
-            if (form.repeatLocked) {
+            if (locked != null) {
+                add { shape -> LockedRow(shape, stringResource(R.string.cal_repeat), LockedField.REPEAT, locked) }
+            } else if (form.repeatLocked) {
                 add { shape -> StaticRow(shape, stringResource(R.string.cal_repeat), stringResource(R.string.cal_repeat_locked)) }
             } else {
                 val rule = form.repeat
@@ -394,7 +403,9 @@ private fun Form(form: EventForm, state: EditState, edit: ((EventForm) -> EventF
         }
 
         Group(Modifier.padding(top = 16.dp)) {
-            if (form.alertsLocked) {
+            if (locked != null) {
+                add { shape -> LockedRow(shape, stringResource(R.string.cal_reminder), LockedField.REMINDERS, locked) }
+            } else if (form.alertsLocked) {
                 add { shape ->
                     StaticRow(shape, stringResource(R.string.cal_reminder), pluralStringResource(R.plurals.cal_reminders_locked, form.alerts.size, form.alerts.size))
                 }

@@ -32,6 +32,7 @@ mod map;
 mod net;
 
 pub use engine::{run, Options};
+pub(in crate::jmap) use map::apply_patch;
 
 use std::collections::BTreeSet;
 

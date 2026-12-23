@@ -6,6 +6,8 @@
 //! cancellation (and a cancellation cannot be undone); an invitation the user only attends is
 //! never changed, and deleting it takes it off the user's own calendar without telling anyone.
 
+use std::collections::BTreeMap;
+
 use serde_json::{json, Map, Value};
 
 use super::{
@@ -122,7 +124,7 @@ impl Connection {
                     input.description = after.description.clone();
                     jscal::update_patch(event, &input)
                 }
-                Some(rid) => occurrence_patch(event, rid, &now, after, &as_card(&fields_of(event, &me, None)?)),
+                Some(rid) => occurrence_patch(event, rid, &now, after, &as_card(&fields_of(event, &me, None)?), notify),
             }
         })
         .await
@@ -231,22 +233,25 @@ impl Connection {
     }
 }
 
-/// The override of one occurrence with the fields of `after` that differ from `now`. The whole
-/// overrides map is set (Stalwart refuses a patch into a map the event does not have yet). A key
-/// this change writes whose value is the series' own again is taken out; keys it did not write
-/// are left as they were.
-fn occurrence_patch(
+/// The patch that gives one occurrence the fields of `after` that differ from `now`. A key this
+/// change writes whose value is the series' own again is taken out of the override; keys it did not
+/// write are left as they were, and so is every other occurrence (see [`override_patch`]).
+///
+/// `told`: the guests are told of this change. An override that would then hold nothing any more is
+/// kept with the occurrence's own start: Stalwart (1.1.0 and 1.3.2) tells the guests of an override
+/// that is gone with a cancellation, and they would lose an occurrence that still takes place.
+pub(super) fn occurrence_patch(
     event: &Value,
     rid: &str,
     now: &AiEventFields,
     after: &AiEventFields,
     series: &AiEventFields,
+    told: bool,
 ) -> Result<Value> {
     if now.all_day != after.all_day {
         return Err(Error::invalid("one occurrence cannot be made all-day or timed; change the series"));
     }
-    let mut overrides = event["recurrenceOverrides"].as_object().cloned().unwrap_or_default();
-    let old = overrides.get(rid).cloned();
+    let old = event["recurrenceOverrides"].get(rid).cloned();
     let mut entry: Map<String, Value> = old.as_ref().and_then(Value::as_object).cloned().unwrap_or_default();
     // (key, value, whether it is the series' own again)
     let mut written: Vec<(&str, Value, bool)> = Vec::new();
@@ -276,8 +281,18 @@ fn occurrence_patch(
     if now.location != after.location {
         // The occurrence's own places, with only the first named one renamed (or taken out).
         let mut places = effective_locations(event, old.as_ref());
-        let first =
-            places.iter().find(|(_, l)| l["name"].as_str().is_some_and(|n| !n.is_empty())).map(|(k, _)| k.clone());
+        let series_places = effective_locations(event, None);
+        let named = |all: &BTreeMap<String, Value>| {
+            all.iter().find(|(_, l)| l["name"].as_str().is_some_and(|n| !n.is_empty())).map(|(k, _)| k.clone())
+        };
+        let first = named(&places);
+        // The series' places again only when nothing but the first named one was the occurrence's own.
+        let others = |all: &BTreeMap<String, Value>| {
+            let mut rest = all.clone();
+            named(all).map(|key| rest.remove(&key));
+            rest
+        };
+        let series_again = after.location == series.location && others(&places) == others(&series_places);
         let place = after.location.trim();
         match (first, place.is_empty()) {
             (Some(key), true) => {
@@ -297,7 +312,7 @@ fn occurrence_patch(
         }
         entry.retain(|k, _| !k.starts_with("locations/"));
         let map: Map<String, Value> = places.into_iter().collect();
-        written.push(("locations", Value::Object(map), after.location == series.location));
+        written.push(("locations", Value::Object(map), series_again));
     }
     for (key, value, series_again) in written {
         if series_again {
@@ -306,16 +321,35 @@ fn occurrence_patch(
             entry.insert(key.to_string(), value);
         }
     }
-    if entry.is_empty() {
-        overrides.remove(rid);
-    } else {
-        overrides.insert(rid.to_string(), Value::Object(entry));
+    if entry.is_empty() && told {
+        entry.insert("start".into(), json!(rid));
     }
-    Ok(if overrides.is_empty() {
-        json!({ "recurrenceOverrides": null })
-    } else {
-        json!({ "recurrenceOverrides": overrides })
-    })
+    Ok(override_patch(event, rid, &entry))
+}
+
+/// The patch that makes `entry` the override of the occurrence `rid` (empty: it has none any more).
+/// Only what differs is named: an override made over CalDAV can hold properties Stalwart does not
+/// give over JMAP, and setting the whole map takes them away. The whole map is set only when the
+/// event has none yet (a patch into it is refused then), and taken out with its last override.
+fn override_patch(event: &Value, rid: &str, entry: &Map<String, Value>) -> Value {
+    let escaped = |name: &str| name.replace('~', "~0").replace('/', "~1");
+    let path = format!("recurrenceOverrides/{}", escaped(rid));
+    let all = event["recurrenceOverrides"].as_object().filter(|all| !all.is_empty());
+    match (all, all.and_then(|all| all.get(rid)).and_then(Value::as_object)) {
+        (None, _) if entry.is_empty() => json!({ "recurrenceOverrides": null }),
+        (None, _) => json!({ "recurrenceOverrides": { rid: entry } }),
+        (Some(all), _) if entry.is_empty() && all.keys().all(|key| key == rid) => {
+            json!({ "recurrenceOverrides": null })
+        }
+        (Some(_), _) if entry.is_empty() => json!({ path: null }),
+        (Some(_), None) => json!({ path: entry }),
+        (Some(_), Some(old)) => {
+            let gone = old.keys().filter(|key| !entry.contains_key(*key)).map(|key| (key, Value::Null));
+            let set = entry.iter().filter(|(key, value)| old.get(*key) != Some(*value)).map(|(k, v)| (k, v.clone()));
+            let named = gone.chain(set).map(|(key, value)| (format!("{path}/{}", escaped(key)), value));
+            Value::Object(named.collect())
+        }
+    }
 }
 
 #[cfg(test)]
@@ -337,7 +371,7 @@ mod tests {
         let now = fields_of(&event, &[], Some(rid)).unwrap();
         assert_eq!(now.description, "Room 4");
         let after = AiEventFields { description: "Room 5".into(), ..now.clone() };
-        let written = occurrence_patch(&event, rid, &now, &after, &series).unwrap();
+        let written = occurrence_patch(&event, rid, &now, &after, &series, false).unwrap();
         assert_eq!(
             written,
             json!({"recurrenceOverrides": {rid: {"description": "Room 5", "descriptionContentType": "text/plain"}}})
@@ -349,8 +383,64 @@ mod tests {
         assert_eq!(now.description, "Room 5");
         let back = AiEventFields { description: series.description.clone(), ..now.clone() };
         assert_eq!(
-            occurrence_patch(&changed, rid, &now, &back, &series).unwrap(),
+            occurrence_patch(&changed, rid, &now, &back, &series, false).unwrap(),
             json!({"recurrenceOverrides": null})
+        );
+    }
+
+    /// The patch for a change of one occurrence, from its fields as they are now.
+    fn patch(event: &Value, rid: &str, told: bool, change: impl Fn(&mut AiEventFields)) -> Value {
+        let now = fields_of(event, &[], Some(rid)).unwrap();
+        let mut after = now.clone();
+        change(&mut after);
+        occurrence_patch(event, rid, &now, &after, &fields_of(event, &[], None).unwrap(), told).unwrap()
+    }
+
+    #[test]
+    fn a_change_of_one_occurrence_names_only_that_occurrence_and_what_differs() {
+        // An override made over CalDAV can hold properties Stalwart does not show over JMAP; a write of the whole map
+        // takes them away, so it is written only while there is none.
+        let (one, two) = ("2026-11-17T08:00:00", "2026-11-18T08:00:00");
+        let path = |rest: &str| format!("recurrenceOverrides/{rest}");
+        let mut event = html_series();
+        assert_eq!(
+            patch(&event, one, false, |f| f.title = "A".into()),
+            json!({"recurrenceOverrides": {one: {"title": "A"}}})
+        );
+        event["recurrenceOverrides"] = json!({ one: {"title": "A", "locations/l1/name": "Room"} });
+        assert_eq!(patch(&event, two, false, |f| f.title = "B".into()), json!({path(two): {"title": "B"}}));
+        let later = |f: &mut AiEventFields| f.start = "2026-11-17T09:00:00".into();
+        assert_eq!(patch(&event, one, false, later), json!({path(one) + "/start": "2026-11-17T09:00:00"}));
+        // Back to the series: only the key goes, and its name is escaped where it is a path itself.
+        assert_eq!(patch(&event, one, false, |f| f.title = "Daily".into()), json!({path(one) + "/title": null}));
+        event["locations"] = json!({ "l1": {"name": "Hall"} });
+        event["recurrenceOverrides"] =
+            json!({ one: {"title": "A", "locations/l1/name": "Room"}, two: {"excluded": true} });
+        assert_eq!(
+            patch(&event, one, false, |f| f.location = "Hall".into()),
+            json!({path(one) + "/locations~1l1~1name": null})
+        );
+        // The last key goes with its entry, the last entry with the map.
+        event["recurrenceOverrides"] = json!({ one: {"title": "A"}, two: {"excluded": true} });
+        assert_eq!(patch(&event, one, false, |f| f.title = "Daily".into()), json!({path(one): null}));
+        event["recurrenceOverrides"] = json!({ one: {"title": "A"} });
+        assert_eq!(patch(&event, one, false, |f| f.title = "Daily".into()), json!({"recurrenceOverrides": null}));
+        // With guests the entry stays, with the occurrence's own start.
+        assert_eq!(
+            patch(&event, one, true, |f| f.title = "Daily".into()),
+            json!({path(one) + "/start": one, path(one) + "/title": null})
+        );
+    }
+
+    #[test]
+    fn a_place_set_back_keeps_the_other_places_the_occurrence_has() {
+        let rid = "2026-11-17T08:00:00";
+        let mut event = html_series();
+        event["locations"] = json!({ "l1": {"name": "Hall"} });
+        event["recurrenceOverrides"] = json!({ rid: {"locations": {"l1": {"name": "Room"}, "l2": {"name": "Cafe"}}} });
+        assert_eq!(
+            patch(&event, rid, false, |f| f.location = "Hall".into()),
+            json!({format!("recurrenceOverrides/{rid}/locations"): {"l1": {"name": "Hall"}, "l2": {"name": "Cafe"}}})
         );
     }
 }

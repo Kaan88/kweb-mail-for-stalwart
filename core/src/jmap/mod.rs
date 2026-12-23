@@ -28,6 +28,7 @@ mod jscal;
 mod jscontact;
 mod manage;
 mod notices;
+mod occurrence_edit;
 mod public_links;
 mod pushsub;
 mod recur;

@@ -22,6 +22,7 @@ mod download;
 mod enterprise;
 mod filter_rules;
 mod notices;
+mod occurrence;
 mod sparkle;
 
 pub use admin::{

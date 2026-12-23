@@ -8,6 +8,7 @@ use crate::support::{MockServer, SHARED_ACCOUNT};
 use kweb_core::{
     ffi::Core,
     jmap::devcal::{CalendarProvider, DeviceCalendar, DeviceEvent, DeviceSyncOutcome, DeviceSyncReport, ProviderError},
+    model::EventInput,
     secrets::MemorySecrets,
 };
 use serde_json::{json, Value};
@@ -289,6 +290,53 @@ fn the_calendar_and_its_events_are_mirrored_and_a_second_run_finds_nothing_to_do
     assert!(!again.full, "the stored state is used");
     assert_eq!((again.written, again.uploaded, again.created, again.destroyed), (0, 0, 0, 0));
     assert_eq!(rig.fake.writes(), writes, "nothing is written when nothing changed");
+}
+
+#[test]
+fn an_occurrence_changed_in_the_editor_is_an_exception_of_its_series_on_the_phone() {
+    let rig = Rig::new();
+    let id = rig.server.add_event(weekly());
+    rig.sync();
+    let rid = "2026-12-07T10:00:00";
+    let row = format!("{}#{rid}", sid(&id));
+    let edit = |change: &dyn Fn(&mut EventInput)| {
+        let before = rig.core.event(id.clone(), Some(rid.into())).unwrap().input;
+        let mut after = before.clone();
+        change(&mut after);
+        rig.core.save_occurrence(id.clone(), rid.into(), before, after, vec![]).unwrap();
+        rig.sync();
+    };
+    assert!(!rig.fake.has(&row));
+    edit(&|i| {
+        i.start = "2026-12-08T15:00:00".into();
+        i.duration_secs = 7200;
+        i.location = "Annex".into();
+    });
+    let shown = rig.fake.row(&row);
+    let at = |local: i64| local * 1000;
+    assert_eq!((shown.start_ms, shown.end_ms), (at(1_796_731_200), Some(at(1_796_738_400))), "15:00 to 17:00");
+    assert_eq!((shown.title.as_str(), shown.location.as_str()), ("Standup", "Annex"));
+    assert_eq!(shown.original_sync_id.as_deref(), Some(sid(&id).as_str()));
+    assert_eq!(shown.original_instance_ms, Some(at(1_796_626_800)), "it stands in for 7 December, 10:00");
+    // A second change moves the same row; the other occurrences and the series stay as they were.
+    edit(&|i| i.title = "Review".into());
+    assert_eq!((rig.fake.row(&row).title, rig.fake.row(&row).start_ms), ("Review".into(), shown.start_ms));
+    assert_eq!(rig.fake.titles(), ["Late standup", "Review", "Standup"]);
+    assert_eq!(rig.fake.row(&sid(&id)).exdate.as_deref(), Some("20261123T070000Z"));
+    // Set back: the row goes, or is the series' own again.
+    edit(&|i| {
+        i.title = "Standup".into();
+        i.start = rid.into();
+        i.duration_secs = 1800;
+        i.location = String::new();
+    });
+    assert!(!rig.fake.has(&row));
+    assert_eq!(rig.fake.titles(), ["Late standup", "Standup"]);
+    // Kept empty (what a meeting's guests need): shown with the series' values.
+    rig.server.patch_event(&id, json!({ format!("recurrenceOverrides/{rid}"): {"start": rid} }));
+    rig.sync();
+    let kept = rig.fake.row(&row);
+    assert_eq!((kept.title.as_str(), kept.start_ms), ("Standup", at(1_796_626_800)));
 }
 
 #[test]

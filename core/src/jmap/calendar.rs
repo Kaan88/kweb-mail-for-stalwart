@@ -189,7 +189,13 @@ fn apply_location_patch(places: &mut BTreeMap<String, Value>, key: &str, value: 
         None => {
             places.insert(path.to_string(), value.clone());
         }
-        _ => {}
+        // Something else of a place (its coordinates, a description): kept, so that a write of the
+        // whole map does not lose it.
+        Some((id, rest)) => {
+            if let Some(place) = places.get_mut(id) {
+                *place = super::devcal::apply_patch(place, &json!({ rest: value }));
+            }
+        }
     }
 }
 

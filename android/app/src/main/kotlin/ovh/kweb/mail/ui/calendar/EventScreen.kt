@@ -69,11 +69,11 @@ import uniffi.kweb_core.Participant
 
 /**
  * One event or task: when, where, notes, reminders, the guests and, for an invitation, the three
- * answers. [onEdit] opens the form; [onBack] leaves, also after a delete.
+ * answers. [onEdit] opens the form, with a recurrence id for only that occurrence; [onBack] leaves, also after a delete.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun EventScreen(eventId: String, recurrenceId: String?, onBack: () -> Unit, onEdit: (eventId: String) -> Unit) {
+fun EventScreen(eventId: String, recurrenceId: String?, onBack: () -> Unit, onEdit: (eventId: String, recurrenceId: String?) -> Unit) {
     // The view model belongs to this visit (the store of its route, see ScreenStores), so a new visit asks the core again.
     val app = LocalContext.current.applicationContext as Application
     val accountSession = LocalAccountSession.current
@@ -83,6 +83,8 @@ fun EventScreen(eventId: String, recurrenceId: String?, onBack: () -> Unit, onEd
     val state by vm.state.collectAsStateWithLifecycle()
     val detail = state.detail
     var asking by remember { mutableStateOf(false) }
+    var askingEdit by remember { mutableStateOf(false) }
+    val editAsk = detail?.let { OccurrenceRules.editAsk(it, recurrenceId) } ?: EditAsk.NONE
     val role by vm.deleteRole.collectAsStateWithLifecycle()
     LaunchedEffect(asking) { if (asking) vm.loadDeleteRole() }
 
@@ -100,7 +102,7 @@ fun EventScreen(eventId: String, recurrenceId: String?, onBack: () -> Unit, onEd
                 },
                 actions = {
                     if (detail != null && detail.mayWrite) {
-                        IconButton(onClick = { onEdit(detail.eventId) }, enabled = !state.busy) {
+                        IconButton(onClick = { if (editAsk == EditAsk.NONE) onEdit(detail.eventId, null) else askingEdit = true }, enabled = !state.busy) {
                             Icon(Icons.Filled.Edit, contentDescription = stringResource(R.string.cal_edit))
                         }
                         IconButton(onClick = { asking = true }, enabled = !state.busy) {
@@ -137,6 +139,16 @@ fun EventScreen(eventId: String, recurrenceId: String?, onBack: () -> Unit, onEd
         }
     }
 
+    if (askingEdit && detail != null) {
+        EditScopeDialog(
+            editAsk,
+            onEdit = { onlyThisOne ->
+                askingEdit = false
+                onEdit(detail.eventId, recurrenceId.takeIf { onlyThisOne })
+            },
+            onDismiss = { askingEdit = false },
+        )
+    }
     if (asking && detail != null) {
         DeleteDialog(
             ask = EventRules.deleteAsk(detail.input.repeat != null || detail.hasComplexRepeat, recurrenceId),

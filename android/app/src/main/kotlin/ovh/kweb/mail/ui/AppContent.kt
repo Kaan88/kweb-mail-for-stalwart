@@ -364,12 +364,12 @@ private fun SignedInContent(app: AppViewModel, snackbar: SnackbarHostState) {
                 // These keep their state in a store of their own that goes when the route does (see ScreenStores).
                 is Route.Event -> key(route) {
                     CompositionLocalProvider(LocalViewModelStoreOwner provides app.stores.owner(route)) {
-                        EventScreen(route.eventId, route.recurrenceId, onBack = app::back, onEdit = { app.open(Route.EditEvent(it, null)) })
+                        EventScreen(route.eventId, route.recurrenceId, onBack = app::back, onEdit = { id, occurrence -> app.open(Route.EditEvent(id, null, recurrenceId = occurrence)) })
                     }
                 }
                 is Route.EditEvent -> key(route) {
                     CompositionLocalProvider(LocalViewModelStoreOwner provides app.stores.owner(route)) {
-                        EditEventScreen(route.eventId, route.startHint, onBack = app::back, onSaved = app::eventSaved, account = route.account, prefill = route.prefill, startAt = route.startAt, place = route.place)
+                        EditEventScreen(route.eventId, route.startHint, onBack = app::back, onSaved = app::eventSaved, account = route.account, prefill = route.prefill, startAt = route.startAt, place = route.place, recurrenceId = route.recurrenceId)
                     }
                 }
                 is Route.Contact -> key(route) {

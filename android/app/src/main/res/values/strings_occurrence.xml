@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Changing one occurrence of a repeating event -->
+    <string name="occ_edit_title">Change this event?</string>
+    <string name="occ_edit_text">This event repeats. Change only this one, or all of them?</string>
+    <string name="occ_edit_invitation_text">This event repeats and someone else organises it, so this one cannot be changed on its own.</string>
+    <string name="occ_edit_this_one">This one</string>
+    <string name="occ_edit_all">All of them</string>
+    <string name="occ_form_title">Change only this one</string>
+    <string name="occ_yes">Yes</string>
+    <string name="occ_no">No</string>
+    <!-- Why a row of the form cannot be changed -->
+    <string name="occ_locked_calendar">All repeats are in the same calendar.</string>
+    <string name="occ_locked_all_day">Set for all of them.</string>
+    <string name="occ_locked_repeat">Change all of them to change this.</string>
+    <string name="occ_locked_reminders">The server keeps reminders only for all of them.</string>
+</resources>
