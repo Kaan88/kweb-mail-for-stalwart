@@ -2066,6 +2066,34 @@ fn a_list_is_left_by_mail_only_as_the_card_said() {
     // A message with no way out is no card.
     let other = rig.mail("Plain", "Hello.");
     assert!(one_tool(&rig, "unsubscribe", json!({"message_id": other})).proposals.is_empty());
+
+    // Sent to a second identity: the assistant's unsubscribe mail goes out from that identity,
+    // and still refuses if the list's way changed after the card was shown.
+    rig.server.set_identities(&[("i1", "Default", USERNAME, ""), ("i2", "Lists", "lists@example.test", "")]);
+    let alias_id = rig.server.deliver("Maria", "maria@example.test", "Alias news", "preview");
+    rig.server.set_bodies(&alias_id, Some("News."), None);
+    rig.server.set_recipients(&alias_id, &[("Lists", "lists@example.test")], &[]);
+    rig.server.set_unsubscribe_headers(
+        &alias_id,
+        Some("<mailto:leave-alias@lists.example.test?subject=unsubscribe>"),
+        None,
+    );
+    rig.sync();
+    let alias_card = one_tool(&rig, "unsubscribe", json!({"message_id": alias_id})).proposals[0].clone();
+    rig.server.set_unsubscribe_headers(&alias_id, Some("<mailto:other@lists.example.test?subject=unsubscribe>"), None);
+    assert!(rig.core.ai_apply(alias_card.id).is_err(), "changed way is refused");
+    rig.server.set_unsubscribe_headers(
+        &alias_id,
+        Some("<mailto:leave-alias@lists.example.test?subject=unsubscribe>"),
+        None,
+    );
+    let alias_card = one_tool(&rig, "unsubscribe", json!({"message_id": alias_id})).proposals[0].clone();
+    rig.core.ai_apply(alias_card.id).unwrap();
+    settle(&rig);
+    let sub = rig.server.submissions().last().unwrap().clone();
+    assert_eq!(sub.identity_id, "i2");
+    assert_eq!(sub.recipients, ["leave-alias@lists.example.test"]);
+    assert_eq!(rig.server.view(&sub.email_id).from, ("Lists".to_string(), "lists@example.test".to_string()));
 }
 
 #[test]

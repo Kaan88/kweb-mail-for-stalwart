@@ -298,7 +298,7 @@ fn unsubscribe_text(info: &Unsubscribe) -> String {
         (true, _, _) => {
             "It would send the list's server one request that asks to be removed (nothing of yours goes along)."
         }
-        (false, true, _) => "It would send a message to the list's address, from your default address.",
+        (false, true, _) => "It would send a message to the list's address, from the address the mail came to.",
         (false, false, _) => "It cannot do this itself: open the web page and leave the list there.",
     });
     out
@@ -1656,7 +1656,7 @@ mod tests {
         let all = unsubscribe_text(&info(true, true, Some("https://lists.example.org/u")));
         assert!(all.contains("One-click request: yes\nBy mail: yes\nWeb page: https://lists.example.org/u\n"));
         assert!(all.ends_with("(nothing of yours goes along)."));
-        assert!(unsubscribe_text(&info(false, true, None)).ends_with("from your default address."));
+        assert!(unsubscribe_text(&info(false, true, None)).ends_with("from the address the mail came to."));
         assert!(unsubscribe_text(&info(false, false, Some("https://x.org/"))).contains("open the web page"));
     }
 

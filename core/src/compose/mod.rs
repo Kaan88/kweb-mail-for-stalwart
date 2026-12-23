@@ -356,21 +356,29 @@ pub fn blank(identities: &[Identity], id: String, now: i64) -> Draft {
     Draft { body: rules::with_signature("", signature(identity)), ..empty_draft(id, identity, now) }
 }
 
-/// The identity for an answer or forward of `source`. `delivered` are the addresses of its
-/// delivery headers and says the full rule applies ([`rules::pick_identity_for_reply`]); `None`
-/// is the exact rule only ([`rules::pick_identity`]), which a message of a shared account keeps.
-fn identity_for<'a>(
+/// A plain message from the given identity, with no signature (for an automated request such as
+/// leaving a mailing list).
+pub fn plain_from(identity: Option<&Identity>, id: String, now: i64) -> Draft {
+    empty_draft(id, identity, now)
+}
+
+/// The identity an answer, a forward or an unsubscribe mail for `body` is sent as. `delivered` are
+/// the addresses of its delivery headers and says the full rule applies
+/// ([`rules::pick_identity_for_reply`]); `None` is the exact rule only ([`rules::pick_identity`]),
+/// which a message of a shared account keeps.
+pub fn reply_identity<'a>(
+    body: &MessageBody,
     identities: &'a [Identity],
-    recipients: &[Address],
     delivered: Option<&[String]>,
 ) -> Option<&'a Identity> {
+    let recipients = [body.to.as_slice(), body.cc.as_slice()].concat();
     match delivered {
-        Some(delivered) => rules::pick_identity_for_reply(identities, recipients, delivered),
-        None => rules::pick_identity(identities, recipients),
+        Some(delivered) => rules::pick_identity_for_reply(identities, &recipients, delivered),
+        None => rules::pick_identity(identities, &recipients),
     }
 }
 
-/// An answer to `source`: to its sender, or to everyone on it. `delivered`: see [`identity_for`].
+/// An answer to `source`: to its sender, or to everyone on it. `delivered`: see [`reply_identity`].
 /// The second value is what the HTML version quotes of the original (see [`quote_of`]).
 pub fn answer(
     all: bool,
@@ -382,8 +390,7 @@ pub fn answer(
     zone: rules::Zone,
 ) -> (Draft, Option<DraftQuote>) {
     let (header, body) = source;
-    let recipients = [body.to.as_slice(), body.cc.as_slice()].concat();
-    let identity = identity_for(identities, &recipients, delivered);
+    let identity = reply_identity(body, identities, delivered);
     let mut own = rules::own_keys(identities);
     // What the delivery headers say the message was delivered to is the user too, whatever the identities are.
     own.extend(delivered.unwrap_or_default().iter().map(|a| rules::address_key(a)));
@@ -402,7 +409,7 @@ pub fn answer(
     (draft, quote)
 }
 
-/// `source` passed on, with its files. `delivered`: see [`identity_for`]. The second value is
+/// `source` passed on, with its files. `delivered`: see [`reply_identity`]. The second value is
 /// what the HTML version quotes of the original (see [`quote_of`]).
 pub fn forward(
     source: (&MessageHeader, &MessageBody),
@@ -413,8 +420,7 @@ pub fn forward(
     zone: rules::Zone,
 ) -> (Draft, Option<DraftQuote>) {
     let (header, body) = source;
-    let recipients = [body.to.as_slice(), body.cc.as_slice()].concat();
-    let identity = identity_for(identities, &recipients, delivered);
+    let identity = reply_identity(body, identities, delivered);
     let text = rules::forwarded_text(
         &sender(header),
         body.sent_at.unwrap_or(header.received_at),

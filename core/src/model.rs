@@ -1210,7 +1210,8 @@ pub enum AiChange {
     },
     /// Leaving the list that sent `messages` (one message): a one-click request to the host
     /// `one_click_host` when the list takes one, else (or when that is refused) a mail to
-    /// `mail_to` from the user's default address. Sends a request; cannot be undone.
+    /// `mail_to` from the address the message came to (or the default identity). Sends a request;
+    /// cannot be undone.
     Unsubscribe {
         messages: Vec<AiMessageRef>,
         one_click_host: Option<String>,

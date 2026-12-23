@@ -110,7 +110,7 @@ interface ChatWords {
     /** "A one-click request to <host>". */
     fun unsubscribeRequest(host: String): String
 
-    /** "A mail to <address>, from your default address". */
+    /** "A mail to <address>, from the address the mail came to". */
     fun unsubscribeMail(address: String): String
 
     fun replyWarning(organiser: String): String

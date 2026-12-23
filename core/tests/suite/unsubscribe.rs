@@ -290,3 +290,134 @@ fn a_list_that_cannot_be_reached_is_a_passing_trouble_and_sends_no_mail() {
     rig.sync();
     assert!(rig.server.submissions().is_empty(), "the mail is not a second try");
 }
+
+// ---- choosing the sender identity ----------------------------------------------------------
+
+fn crypto_fixture(name: &str) -> Vec<u8> {
+    let path = format!("{}/tests/fixtures/crypto/{name}", env!("CARGO_MANIFEST_DIR"));
+    std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
+}
+
+#[test]
+fn leaving_by_mail_sends_from_the_identity_the_newsletter_came_to() {
+    let rig = Rig::new();
+    rig.server.set_identities(&[
+        ("i1", "Default Me", USERNAME, "Default sig"),
+        ("i2", "Lists Alias", "lists@example.test", "Alias sig"),
+    ]);
+
+    // 1. Second identity in To.
+    let in_to = rig.server.deliver("News", "news@lists.example.org", "Weekly To", "News.");
+    rig.server.set_recipients(&in_to, &[("Lists Alias", "lists@example.test")], &[]);
+    rig.server.set_unsubscribe_headers(&in_to, Some("<mailto:leave-to@lists.example.org?subject=bye-to>"), None);
+
+    // 2. Second identity only in Cc.
+    let in_cc = rig.server.deliver("News", "news@lists.example.org", "Weekly Cc", "News.");
+    rig.server.set_recipients(
+        &in_cc,
+        &[("Subscribers", "subs@lists.example.org")],
+        &[("Lists Alias", "lists@example.test")],
+    );
+    rig.server.set_unsubscribe_headers(&in_cc, Some("<mailto:leave-cc@lists.example.org?subject=bye-cc>"), None);
+
+    // 3. Second identity only in Delivered-To.
+    let in_delivery = rig.server.deliver("News", "news@lists.example.org", "Weekly Bcc", "News.");
+    rig.server.set_recipients(&in_delivery, &[("Subscribers", "subs@lists.example.org")], &[]);
+    rig.server.set_delivery_headers(&in_delivery, &[("Delivered-To", "lists@example.test")]);
+    rig.server.set_unsubscribe_headers(
+        &in_delivery,
+        Some("<mailto:leave-deliv@lists.example.org?subject=bye-deliv>"),
+        None,
+    );
+
+    // 4. No identity matches anywhere: falls back to the default identity.
+    let no_match = rig.server.deliver("News", "news@lists.example.org", "Weekly Other", "News.");
+    rig.server.set_recipients(&no_match, &[("Subscribers", "subs@lists.example.org")], &[]);
+    rig.server.set_delivery_headers(&no_match, &[("Delivered-To", "catchall@example.test")]);
+    rig.server.set_unsubscribe_headers(
+        &no_match,
+        Some("<mailto:leave-default@lists.example.org?subject=bye-default>"),
+        None,
+    );
+
+    rig.sync();
+
+    let cases = [
+        (&in_to, "i2", "Lists Alias", "lists@example.test", "leave-to@lists.example.org"),
+        (&in_cc, "i2", "Lists Alias", "lists@example.test", "leave-cc@lists.example.org"),
+        (&in_delivery, "i2", "Lists Alias", "lists@example.test", "leave-deliv@lists.example.org"),
+        (&no_match, "i1", "Default Me", USERNAME, "leave-default@lists.example.org"),
+    ];
+    for (idx, (id, want_id, want_name, want_email, want_to)) in cases.iter().enumerate() {
+        rig.core.unsubscribe((*id).clone()).unwrap();
+        rig.sync();
+        let sent = rig.server.submissions();
+        assert_eq!(sent.len(), idx + 1);
+        let sub = &sent[idx];
+        assert_eq!(sub.identity_id, *want_id, "case {idx}: identity_id");
+        assert_eq!(sub.recipients, [*want_to]);
+        let mail = rig.server.view(&sub.email_id);
+        assert_eq!(mail.from, (want_name.to_string(), want_email.to_string()), "case {idx}: From header");
+        assert_eq!(mail.text.as_deref().unwrap_or("").trim(), "", "case {idx}: no signature injected");
+        assert!(rig.core.drafts().unwrap().is_empty());
+        assert!(rig.core.pending_sends().unwrap().is_empty());
+    }
+
+    // 5. Message not in cache (cannot be read): falls back to the default identity.
+    let uncached = rig.server.deliver("News", "news@lists.example.org", "Uncached", "News.");
+    rig.server.set_recipients(&uncached, &[("Lists Alias", "lists@example.test")], &[]);
+    rig.server.set_unsubscribe_headers(
+        &uncached,
+        Some("<mailto:leave-uncached@lists.example.org?subject=bye-uncached>"),
+        None,
+    );
+    rig.core.unsubscribe(uncached).unwrap();
+    rig.sync();
+    let sent = rig.server.submissions();
+    assert_eq!(sent.len(), cases.len() + 1);
+    let sub = &sent[cases.len()];
+    assert_eq!(sub.identity_id, "i1", "uncached message falls back to default identity");
+    assert_eq!(rig.server.view(&sub.email_id).from, ("Default Me".to_string(), USERNAME.to_string()));
+}
+
+#[test]
+fn unsubscribe_protection_uses_the_chosen_identity_and_failure_leaves_no_draft() {
+    let rig = Rig::new();
+    rig.server.set_identities(&[
+        ("i1", "Default Me", USERNAME, ""),
+        ("i2", "Mallory", "mallory@example.test", ""),
+        ("i3", "Bob", "bob@example.test", ""),
+    ]);
+    rig.core.set_crypto_enabled(true).unwrap();
+    rig.core.set_crypto_sign_default(true).unwrap();
+    // Default identity has no key; Mallory's key is unlocked; Bob's key needs a passphrase, so signing as Bob fails.
+    rig.core.crypto_import_private(crypto_fixture("mallory.sec.asc"), None).unwrap();
+    rig.core.crypto_import_private(crypto_fixture("bob.sec.asc"), None).unwrap();
+
+    let to_mallory = rig.server.deliver("News", "news@lists.example.org", "For Mallory", "News.");
+    rig.server.set_recipients(&to_mallory, &[("Mallory", "mallory@example.test")], &[]);
+    rig.server.set_unsubscribe_headers(&to_mallory, Some("<mailto:leave@lists.example.org?subject=bye>"), None);
+
+    let to_bob = rig.server.deliver("News", "news@lists.example.org", "For Bob", "News.");
+    rig.server.set_recipients(&to_bob, &[("Bob", "bob@example.test")], &[]);
+    rig.server.set_unsubscribe_headers(&to_bob, Some("<mailto:leave@lists.example.org?subject=bye>"), None);
+
+    rig.sync();
+
+    // Sent to Mallory: signed with Mallory's key and sent as Mallory.
+    rig.core.unsubscribe(to_mallory).unwrap();
+    rig.sync();
+    let sent = rig.server.submissions();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].identity_id, "i2");
+    let raw = String::from_utf8_lossy(&rig.server.raw_of(&sent[0].email_id).expect("signed raw message")).into_owned();
+    assert!(raw.contains("multipart/signed"), "signed because Mallory has a key and sign-by-default is on: {raw}");
+    assert!(raw.contains("Mallory <mallory@example.test>"), "From carries Mallory's name and address: {raw}");
+
+    // Sent to Bob: signing fails because Bob's key is locked; nothing is sent and no draft stays behind.
+    assert!(rig.core.unsubscribe(to_bob).is_err());
+    assert!(rig.core.drafts().unwrap().is_empty(), "a failed send leaves no draft");
+    assert!(rig.core.pending_sends().unwrap().is_empty());
+    rig.sync();
+    assert_eq!(rig.server.submissions().len(), 1, "nothing sent for Bob");
+}

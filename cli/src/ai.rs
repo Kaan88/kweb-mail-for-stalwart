@@ -1097,7 +1097,7 @@ pub fn proposal_text(n: usize, proposal: &AiProposal) -> String {
         AiChange::Unsubscribe { messages, one_click_host, mail_to, mail_subject, mail_body } => {
             let mail = |to: &str| {
                 format!(
-                    "a mail to {} from your default address, subject \"{}\", text \"{}\"",
+                    "a mail to {} from the address the mail came to, subject \"{}\", text \"{}\"",
                     line(to),
                     line(mail_subject.as_deref().unwrap_or("")),
                     line(mail_body.as_deref().unwrap_or(""))
