@@ -101,6 +101,8 @@ fun CalendarScreen(
     appSnackbar: SnackbarHostState,
     /** What a finding can open (a mail, the editor, the Tasks view). */
     attentionNav: AttentionNav = AttentionNav(openThread = { _, _ -> }, openEditor = {}),
+    /** A tap on a birthday. */
+    onOpenContact: (contactId: String) -> Unit = {},
     /** Where the buttons with a sparkle are wired (phase 2); the core only returns one when an assistant is set up. */
     onService: (Finding) -> Unit = {},
     vm: CalendarViewModel = viewModel(),
@@ -370,6 +372,8 @@ fun CalendarScreen(
                                     if (boxOpen && findings.isNotEmpty() && row.date == state.today) {
                                         Box(Modifier.padding(horizontal = 14.dp, vertical = 4.dp)) { attentionBox() }
                                     }
+                                    // While entries are chosen a tap is about them: the birthdays only stand there.
+                                    BirthdayLines(row.birthdays, onOpen = if (selecting) null else onOpenContact)
                                 }
                                 is AgendaRules.Row.Entry -> EntryCard(
                                     entry = row.occurrence,

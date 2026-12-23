@@ -22,6 +22,8 @@ mod assistant_history;
 mod attention;
 #[path = "suite/attention_service.rs"]
 mod attention_service;
+#[path = "suite/birthdays.rs"]
+mod birthdays;
 #[path = "suite/bulwark_filters.rs"]
 mod bulwark_filters;
 #[path = "suite/calendar.rs"]

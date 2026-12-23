@@ -64,6 +64,7 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import ovh.kweb.mail.R
 import ovh.kweb.mail.background.Background
+import ovh.kweb.mail.ui.calendar.BirthdayRules
 import ovh.kweb.mail.ui.calendar.GroupColumn
 import ovh.kweb.mail.ui.calendar.NoticeBar
 import ovh.kweb.mail.ui.calendar.rememberLocale
@@ -73,6 +74,7 @@ import ovh.kweb.mail.ui.list.Preview
 import ovh.kweb.mail.ui.list.RowContent
 import ovh.kweb.mail.ui.list.Sender
 import uniffi.kweb_core.Address
+import uniffi.kweb_core.Birthday
 import uniffi.kweb_core.ContactDetail
 import uniffi.kweb_core.Labeled
 import uniffi.kweb_core.MessageHeader
@@ -135,6 +137,7 @@ fun ContactScreen(
                 detail != null -> ContactDetails(
                     detail,
                     state.recent,
+                    birthday = state.birthday,
                     onWrite = vm::write,
                     onDial = { launch(context, Intent(Intent.ACTION_DIAL, ContactRules.dialUri(it).toUri()), R.string.contact_no_dialler) },
                     onMap = { launch(context, Intent(Intent.ACTION_VIEW, ContactRules.geoUri(it).toUri()), R.string.contact_no_map) },
@@ -184,7 +187,7 @@ internal fun launch(context: Context, intent: Intent, missing: Int) {
     }
 }
 
-/** The content of a contact screen. A contact of a shared address book is shown with [recent] empty. */
+/** The content of a contact screen. A contact of a shared address book is shown with [recent] empty and without a [birthday]. */
 @Composable
 internal fun ContactDetails(
     detail: ContactDetail,
@@ -193,6 +196,7 @@ internal fun ContactDetails(
     onDial: (String) -> Unit,
     onMap: (String) -> Unit,
     onOpenMail: (threadId: String, messageId: String) -> Unit,
+    birthday: Birthday? = null,
 ) {
     val contact = detail.contact
     val locale = rememberLocale()
@@ -223,6 +227,11 @@ internal fun ContactDetails(
         ValueGroup(emails, R.drawable.ic_mail, onWrite)
         ValueGroup(phones, R.drawable.ic_phone, onDial)
         ValueGroup(addresses, R.drawable.ic_place, onMap)
+        if (birthday != null) {
+            GroupColumn(Modifier.padding(top = 16.dp)) {
+                ValueRow(Groups.shape(0, 1), R.drawable.ic_cake, BirthdayRules.fullDate(birthday, locale), quiet = stringResource(R.string.birthday_label), onClick = null)
+            }
+        }
         if (notes.isNotEmpty()) {
             GroupColumn(Modifier.padding(top = 16.dp)) {
                 ValueRow(Groups.shape(0, 1), R.drawable.ic_notes, notes, quiet = stringResource(R.string.contact_notes), onClick = null)

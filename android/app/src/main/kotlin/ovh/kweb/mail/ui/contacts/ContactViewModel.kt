@@ -23,6 +23,7 @@ import ovh.kweb.mail.background.Background
 import ovh.kweb.mail.ui.UiMessage
 import ovh.kweb.mail.ui.compose.DraftLauncher
 import uniffi.kweb_core.Address
+import uniffi.kweb_core.Birthday
 import uniffi.kweb_core.ContactDetail
 import uniffi.kweb_core.DraftKind
 import uniffi.kweb_core.MessageHeader
@@ -33,6 +34,8 @@ enum class ContactPhase { LOADING, READY, FAILED, MISSING }
 data class ContactState(
     val phase: ContactPhase = ContactPhase.LOADING,
     val detail: ContactDetail? = null,
+    /** The contact's birthday, only to be shown. */
+    val birthday: Birthday? = null,
     /** Up to five messages with the contact's first mail address; empty when there is none or the search failed. */
     val recent: List<MessageHeader> = emptyList(),
     /** A delete is on its way. */
@@ -63,8 +66,9 @@ class ContactViewModel(app: Application, private val session: AccountSession, pr
     fun load() {
         loadJob?.cancel()
         loadJob = viewModelScope.launch {
-            val detail = try {
-                withContext(Dispatchers.IO) { session.core.contact(contactId) }
+            val (detail, birthday) = try {
+                // The birthday comes from the card the first call has just kept: no second request.
+                withContext(Dispatchers.IO) { session.core.contact(contactId) to runCatching { session.core.contactBirthday(contactId) }.getOrNull() }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: CoreException.Invalid) {
@@ -78,7 +82,7 @@ class ContactViewModel(app: Application, private val session: AccountSession, pr
                 }
                 return@launch
             }
-            stateFlow.update { it.copy(phase = ContactPhase.READY, detail = detail) }
+            stateFlow.update { it.copy(phase = ContactPhase.READY, detail = detail, birthday = birthday) }
             val address = ContactRules.firstEmail(detail.contact.emails)
             if (address == null) {
                 stateFlow.update { it.copy(recent = emptyList()) }

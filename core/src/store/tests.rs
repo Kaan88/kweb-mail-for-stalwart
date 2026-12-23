@@ -1,4 +1,5 @@
 use super::*;
+use crate::birthdays::{Birthday, Person};
 use crate::contacts::Entry;
 use crate::model::{
     Action, Address, AddressBook, Attachment, Calendar, Contact, Labeled, ListFilter, Mailbox, MessageBody,
@@ -1733,4 +1734,41 @@ fn migration_six_keeps_a_version_five_database_and_adds_the_notify_table() {
     // It goes with the account.
     st.delete_account(A).unwrap();
     assert_eq!(st.mailbox_notify_since(A, "w").unwrap(), None);
+}
+
+#[test]
+fn migration_twenty_keeps_the_contacts_and_the_next_listing_brings_their_birthdays() {
+    // A database from before the birthdays (19 migrations) with a contact and a suggestion in it.
+    let mut conn = Connection::open_in_memory().unwrap();
+    conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+    assert_eq!(schema::migrate(&mut conn, &schema::MIGRATIONS[..19]).unwrap(), 19);
+    let mut ann = card("c1", "Ann", &["ann@example.org"]);
+    conn.execute_batch("INSERT INTO accounts VALUES ('acc1', 'https://x', 'u', 5)").unwrap();
+    conn.execute(
+        "INSERT INTO contact_cards (account_id, id, position, sort_key, search, digits, row_json, contact_json)
+         VALUES ('acc1', 'c1', 0, 'ann', 'ann', '', ?1, ?2)",
+        [serde_json::to_string(&ann.row).unwrap(), serde_json::to_string(&ann.contact).unwrap()],
+    )
+    .unwrap();
+
+    assert_eq!(schema::migrate(&mut conn, schema::MIGRATIONS).unwrap(), schema::MIGRATIONS.len() - 19);
+    let st = Store::init(conn).unwrap();
+    assert_eq!(st.contact_card_get(A, "c1").unwrap(), Some(ann.contact.clone()));
+    assert_eq!(listed(&st), ["c1"]);
+    assert!(st.birthdays_list(A).unwrap().is_empty() && st.birthday_get(A, "c1").unwrap().is_none());
+
+    let birthday = Birthday { year: Some(1990), month: 4, day: 15 };
+    ann.birthday = Some(birthday);
+    replace(&st, &[ann.clone(), card("c2", "Bo", &[])]);
+    let person = Person { contact_id: "c1".into(), name: "Ann".into(), birthday };
+    assert_eq!(st.birthdays_list(A).unwrap(), std::slice::from_ref(&person));
+    assert_eq!(st.birthday_get(A, "c1").unwrap(), Some(birthday));
+
+    // Another account in the same store has its own.
+    st.save_account(&account("acc2")).unwrap();
+    assert!(st.birthdays_list("acc2").unwrap().is_empty() && st.birthday_get("acc2", "c1").unwrap().is_none());
+    st.contact_card_put("acc2", &ann).unwrap();
+    st.contact_card_forget(A, "c1").unwrap();
+    assert!(st.birthdays_list(A).unwrap().is_empty());
+    assert_eq!(st.birthdays_list("acc2").unwrap(), [person]);
 }

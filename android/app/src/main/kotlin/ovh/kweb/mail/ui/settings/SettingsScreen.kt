@@ -224,12 +224,13 @@ fun SettingsScreen(
             SectionTitle(stringResource(R.string.tab_calendar))
             Group {
                 SettingsRow(
-                    Groups.shape(0, 1),
+                    Groups.shape(0, 2),
                     stringResource(R.string.devcal_title),
                     stringResource(R.string.devcal_settings_detail),
                     icon = { Icon(painterResource(R.drawable.ic_calendar), contentDescription = null) },
                     onClick = onOpenDeviceCalendar,
                 )
+                BirthdaysSettingRow(Groups.shape(1, 2))
             }
 
             SectionTitle(stringResource(R.string.settings_storage))

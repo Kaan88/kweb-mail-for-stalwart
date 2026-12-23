@@ -7,6 +7,7 @@ mod android;
 pub mod assistant;
 pub mod attention;
 pub mod auth;
+pub mod birthdays;
 pub mod compose;
 pub mod contacts;
 pub mod crypto;

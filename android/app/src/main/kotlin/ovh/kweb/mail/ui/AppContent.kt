@@ -353,6 +353,7 @@ private fun SignedInContent(app: AppViewModel, snackbar: SnackbarHostState) {
                     bottomBar = bottomBar,
                     appSnackbar = snackbar,
                     attentionNav = attentionNav,
+                    onOpenContact = { app.open(Route.Contact(it)) },
                 )
                 Route.Contacts -> ContactsScreen(
                     onOpenContact = { app.open(Route.Contact(it)) },

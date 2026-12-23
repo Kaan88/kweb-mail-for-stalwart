@@ -5,6 +5,7 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import uniffi.kweb_core.AgendaBirthday
 import uniffi.kweb_core.Occurrence
 
 /** How the agenda's entries are grouped, ordered, named and coloured. */
@@ -13,7 +14,8 @@ object AgendaRules {
 
     /** One line of the agenda list: a day heading or an entry under it. */
     sealed interface Row {
-        data class Header(val date: LocalDate) : Row
+        /** [birthdays] are drawn under the heading; they are no entries of the list, so nothing that acts on entries sees them. */
+        data class Header(val date: LocalDate, val birthdays: List<AgendaBirthday> = emptyList()) : Row
 
         data class Entry(val date: LocalDate, val occurrence: Occurrence, val continues: Boolean = false) : Row {
             /** Unique among the rows of one list, for the list's keys: an entry of several days has a row per day. */

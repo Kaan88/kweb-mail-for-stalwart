@@ -12,6 +12,7 @@ use super::{
 };
 use crate::{
     assistant::people,
+    birthdays::birthday_of,
     contacts::Entry,
     model::{AddressBook, AiContactFields, Contact},
     Error, Result,
@@ -23,8 +24,8 @@ const NO_SUCH_CONTACT: &str = "the contact no longer exists on the server";
 const MAX_CARDS: usize = 50_000;
 /// What the list and the suggestions need of a card. Without it every picture and other media
 /// of every card would be downloaded with each listing.
-const LIST_PROPERTIES: [&str; 8] =
-    ["id", "addressBookIds", "name", "organizations", "emails", "phones", "addresses", "notes"];
+const LIST_PROPERTIES: [&str; 9] =
+    ["id", "addressBookIds", "name", "organizations", "emails", "phones", "addresses", "notes", "anniversaries"];
 
 /// Whether `e` says that the contact is not on the server any more.
 pub fn is_no_such_contact(e: &Error) -> bool {
@@ -392,7 +393,9 @@ impl Connection {
 
 /// A card of a `ContactCard/get` answer as a cache entry; `None` when it has no id.
 fn entry_from(card: &Value) -> Option<Entry> {
-    Some(Entry::new(card["id"].as_str()?.to_string(), jscontact::contact_from(card)))
+    let mut entry = Entry::new(card["id"].as_str()?.to_string(), jscontact::contact_from(card));
+    entry.birthday = birthday_of(card);
+    Some(entry)
 }
 
 #[cfg(test)]

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Birthdays from contacts: the line in the agenda, the row on the contact, the switch in the settings -->
+    <string name="birthday_label">Birthday</string>
+    <plurals name="birthday_age">
+        <item quantity="one">Birthday · %d year old</item>
+        <item quantity="other">Birthday · %d years old</item>
+    </plurals>
+    <string name="birthday_open">Open contact</string>
+    <string name="birthday_setting">Birthdays from contacts</string>
+    <string name="birthday_setting_detail">Shown in the agenda of this app only</string>
+</resources>

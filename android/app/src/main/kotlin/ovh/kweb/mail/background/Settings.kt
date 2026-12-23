@@ -101,6 +101,11 @@ class Settings(private val values: KeyValues) {
         get() = values.getBoolean(COPY_CODE, true)
         set(value) = write { putBoolean(COPY_CODE, value) }
 
+    /** "Birthdays from contacts": the agenda shows the birthdays of this account's own contacts. On unless the user switched it off. */
+    var birthdaysEnabled: Boolean
+        get() = values.getBoolean(BIRTHDAYS, true)
+        set(value) = write { putBoolean(BIRTHDAYS, value) }
+
     /** The device calendar is on: this account's own calendars are mirrored into the phone's calendar (see `devcal`). */
     var deviceCalendar: Boolean
         get() = values.getBoolean(DEVICE_CALENDAR, false)
@@ -246,6 +251,7 @@ class Settings(private val values: KeyValues) {
         private const val COPY_CODE = "notification_copy_code"
         private const val ADMIN_KEY = "admin_key_accepted"
         private const val ADMIN_DASHBOARD = "admin_may_dashboard"
+        private const val BIRTHDAYS = "calendar_birthdays"
         private const val DEVICE_CALENDAR = "device_calendar"
         private const val DEVICE_CALENDAR_AT = "device_calendar_at"
         private const val DEVICE_CALENDAR_RESULT = "device_calendar_result"

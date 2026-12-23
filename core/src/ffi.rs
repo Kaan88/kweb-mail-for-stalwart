@@ -10,6 +10,7 @@ mod admin_link;
 mod admin_more;
 mod ai_chat;
 mod attention;
+mod birthdays;
 mod catchup;
 mod chatgpt;
 mod crypto;

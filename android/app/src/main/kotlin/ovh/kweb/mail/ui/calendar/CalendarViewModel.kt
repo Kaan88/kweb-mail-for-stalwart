@@ -23,7 +23,9 @@ import ovh.kweb.mail.R
 import ovh.kweb.mail.background.Background
 import ovh.kweb.mail.ui.SessionState
 import ovh.kweb.mail.ui.UiPrefs
+import uniffi.kweb_core.AgendaBirthday
 import uniffi.kweb_core.Occurrence
+import uniffi.kweb_core.Exception as CoreException
 
 data class AgendaState(
     val zone: ZoneId,
@@ -34,6 +36,8 @@ data class AgendaState(
     /** Calendar ids in the core's order: a calendar's position gives its colour. */
     val calendarIds: List<String> = emptyList(),
     val entries: List<Occurrence> = emptyList(),
+    /** The contacts' birthdays in the window; never among [entries]. */
+    val birthdays: List<AgendaBirthday> = emptyList(),
     val rows: List<AgendaRules.Row> = emptyList(),
     /** An answer has come (from the core or from its cache) for the first time. */
     val loaded: Boolean = false,
@@ -197,6 +201,11 @@ class CalendarViewModel(app: Application, private val session: AccountSession) :
         job?.cancel()
         job = viewModelScope.launch {
             try {
+                // From the phone alone, so they are there before the server has answered. Not yet for a window that was just
+                // changed: its entries are still to come, and the list keeps the old ones until then.
+                val birthdays = withContext(Dispatchers.IO) { birthdays(window) }
+                if (asked != generation) return@launch
+                if (pendingScroll == null) stateFlow.update { it.copy(birthdays = birthdays).withEntries(it.entries) }
                 val (calendars, agenda) = withContext(Dispatchers.IO) {
                     val core = session.core
                     val list = try {
@@ -221,6 +230,7 @@ class CalendarViewModel(app: Application, private val session: AccountSession) :
                         refreshing = false,
                         failed = false,
                         fromCache = agenda.fromCache,
+                        birthdays = birthdays,
                     ).withEntries(agenda.entries)
                 }
                 pruneSelection()
@@ -237,7 +247,18 @@ class CalendarViewModel(app: Application, private val session: AccountSession) :
     }
 
     private fun AgendaState.withEntries(entries: List<Occurrence>): AgendaState =
-        copy(entries = entries, rows = AgendaRules.rows(AgendaRules.group(entries, zone, window.from, window.to), zone))
+        copy(
+            entries = entries,
+            rows = BirthdayRules.addTo(AgendaRules.rows(AgendaRules.group(entries, zone, window.from, window.to), zone), birthdays),
+        )
+
+    /** The birthdays of [window] when they are switched on (no network). A failure shows none: the agenda does not hang on them. */
+    private fun birthdays(window: AgendaWindow.Window): List<AgendaBirthday> = try {
+        BirthdayRules.read(session.settings.birthdaysEnabled, window, session.core::birthdays)
+    } catch (e: CoreException) {
+        Log.w(Background.TAG, "reading the birthdays failed: ${e.javaClass.simpleName}")
+        emptyList()
+    }
 
     /** Selects [date]: the strip and the title follow, the list scrolls to it, and the window grows when the day is near its edge. */
     fun select(date: LocalDate) {
@@ -266,9 +287,9 @@ class CalendarViewModel(app: Application, private val session: AccountSession) :
         val window = JumpRules.monthWindow(month)
         return try {
             val (from, to) = AgendaWindow.seconds(window, zone)
-            val agenda = withContext(Dispatchers.IO) { session.core.agenda(from, to, zone.id) }
+            val (agenda, birthdays) = withContext(Dispatchers.IO) { session.core.agenda(from, to, zone.id) to birthdays(window) }
             // Offline the answer is only what the phone has: say nothing, the dots the agenda holds stay.
-            if (agenda.fromCache) null else JumpRules.datesWithEntries(agenda.entries, zone, window.from, window.to)
+            if (agenda.fromCache) null else JumpRules.datesWithEntries(agenda.entries, zone, window.from, window.to) + BirthdayRules.dates(birthdays)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
