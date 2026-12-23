@@ -166,8 +166,11 @@ sealed interface ComposeEvent {
 class ComposeViewModel(app: Application, private val acct: AccountSession, private val draftId: String, private val prefillTo: Address? = null) : AndroidViewModel(app) {
     private val eventChannel = Channel<ComposeEvent>(Channel.BUFFERED)
 
-    /** Keeps saves, uploads and the send from running into each other on the same draft. */
+    /** Keeps saves, files being added and the send from running into each other on the same draft. Not held while a file goes up. */
     private val lock = Mutex()
+
+    /** One file goes up at a time: each is held in memory whole, and the server limits how many it takes at once. */
+    private val uploadLock = Mutex()
     private var started = false
     @Volatile
     private var done = false
@@ -443,6 +446,13 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
     private fun senderChanged(id: String) {
         viewModelScope.launch {
             val can = withContext(Dispatchers.IO) { canProtect(state.identities, id) }
+            if (state.identityId != id) return@launch
+            // Send was tapped before this was known: what was asked for stays asked for. The check before the send says
+            // that the key is missing; the message must never go out plain instead.
+            if (state.sending) {
+                update { it.copy(canProtect = can || it.protection.sign || it.protection.encrypt) }
+                return@launch
+            }
             // A sender without a private key cannot sign or encrypt: both switches go off, so nothing is asked of it.
             update { it.copy(canProtect = can, protection = if (can) it.protection else it.protection.copy(sign = false, encrypt = false)) }
             refreshCheck()
@@ -703,27 +713,28 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
             val found = withContext(Dispatchers.IO) { PickedFile.displayName(context, uri) }
             updateIn(session) { it.copy(attaching = it.attaching - "" + found) }
             name = found
-            val added = withContext(Dispatchers.IO) {
+            withContext(Dispatchers.IO) {
                 val copy = PickedFile.copy(context, uri, found)
                 picked = copy
-                lock.withLock {
-                    val before = base?.attachments.orEmpty()
-                    val after = acct.core.addAttachment(draftId, copy.file.path, copy.name, copy.mimeType)
-                    // Only what is new: one the user removed meanwhile is in the core's list still and must stay removed.
-                    val new = after.attachments.filter { it !in before }
-                    // On screen before the lock is let go: a save waiting for it would else write the draft without the file.
-                    // [base] in the same step: [close] would else take the file for one the user had seen and removed.
-                    withContext(NonCancellable + Dispatchers.Main.immediate) {
-                        if (session == epoch) {
-                            base = after
-                            saved = null
-                            update { it.copy(attachments = it.attachments + new) }
+                // Without the lock: it may take minutes, and what is typed meanwhile is saved as always.
+                val file = uploadLock.withLock { acct.core.uploadAttachment(draftId, copy.file.path, copy.name, copy.mimeType) }
+                // It is up: from here it reaches the draft even when the screen is gone.
+                withContext(NonCancellable) {
+                    lock.withLock {
+                        val after = acct.core.addUploaded(draftId, file)
+                        // On screen before the lock is let go: a save waiting for it would else write the draft without the file.
+                        // [base] in the same step: [close] would else take the file for one the user had seen and removed.
+                        withContext(Dispatchers.Main.immediate) {
+                            if (session == epoch) {
+                                base = after
+                                saved = null
+                                update { it.copy(attachments = it.attachments + file) }
+                            }
                         }
                     }
-                    new
                 }
             }
-            if (session == epoch && added.isNotEmpty()) scheduleSave()
+            if (session == epoch) scheduleSave()
         } catch (e: CancellationException) {
             throw e
         } catch (e: CoreException.Invalid) {
@@ -902,6 +913,8 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
         leaving = true
         val mine = epoch
         viewModelScope.launch {
+            // The files may take minutes: what was written is saved first.
+            if (uploads.isNotEmpty()) write(unlessUntouched = true)
             // Assembled once the uploads have landed, so their files are in the draft that is saved.
             uploads.toList().joinAll()
             if (mine != epoch) return@launch
@@ -1021,8 +1034,12 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
         }
         viewModelScope.launch {
             // The autosave was cancelled above and a question may stay open for long: the text is kept first.
-            write()
+            val kept = write()
             if (mine != epoch) return@launch
+            if (!kept) {
+                update { it.copy(sending = false, error = context.getString(R.string.compose_save_failed)) }
+                return@launch
+            }
             val draft = withBookkeeping(checkNotNull(assemble()))
             val check = withContext(Dispatchers.IO) {
                 try {
@@ -1269,8 +1286,8 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
     }
 
     /**
-     * The save of a screen that is gone: waits for the uploads still running, takes in the files they
-     * added (the screen can no longer show them) and writes the draft, or throws it away when it is
+     * The save of a screen that is gone: writes the draft at once, waits for the uploads still running, takes in
+     * the files they added (the screen can no longer show them) and writes it again, or throws it away when it is
      * still the blank message it was. [known] are the attachments the screen knew of.
      */
     private suspend fun finalSave(
@@ -1281,7 +1298,22 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
         jobs: List<Job>,
         identities: List<Identity>,
     ) {
-        jobs.joinAll()
+        if (jobs.isNotEmpty()) {
+            storeLast(draft, opened, saved, known, identities, uploading = true)
+            jobs.joinAll()
+        }
+        storeLast(draft, opened, saved, known, identities, uploading = false)
+    }
+
+    /** One write of [finalSave]. While files are [uploading] an untouched message is left alone: it may still get one. */
+    private suspend fun storeLast(
+        draft: Draft,
+        opened: Draft?,
+        saved: Draft?,
+        known: List<Attachment>,
+        identities: List<Identity>,
+        uploading: Boolean,
+    ) {
         try {
             withContext(Dispatchers.IO) {
                 lock.withLock {
@@ -1293,12 +1325,13 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
                         Log.w(Background.TAG, "reading the draft on closing failed", e)
                         null
                     }
-                    val late = if (jobs.isEmpty()) emptyList() else stored?.attachments.orEmpty().filter { it !in known }
+                    val late = stored?.attachments.orEmpty().filter { it !in known && it !in draft.attachments }
                     val last = draft.copy(attachments = draft.attachments + late).let {
                         if (stored == null) it else it.copy(serverId = stored.serverId, updatedAt = stored.updatedAt, sendError = stored.sendError, edited = stored.edited)
                     }
                     when {
-                        opened != null && StartedFromShare.discards(draftId, opened, last, prefillTo, identities) -> core.discardDraft(draftId)
+                        opened != null && StartedFromShare.discards(draftId, opened, last, prefillTo, identities) ->
+                            if (!uploading) core.discardDraft(draftId)
                         stored != null && ComposeRules.sameContent(stored, last) -> Unit
                         // Not there any more and nothing new was written: it is not brought back.
                         stored == null && saved != null && ComposeRules.sameContent(saved, last) -> Unit

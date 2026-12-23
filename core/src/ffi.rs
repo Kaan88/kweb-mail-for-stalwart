@@ -879,6 +879,20 @@ impl Core {
         name: String,
         mime_type: String,
     ) -> Result<Draft> {
+        let file = self.upload_attachment(draft_id.clone(), file_path, name, mime_type)?;
+        self.add_uploaded(draft_id, file)
+    }
+
+    /// The first half of [`Core::add_attachment`] (network, may take minutes): uploads a file for
+    /// the draft and changes nothing in it, so the draft can be saved meanwhile. What it returns
+    /// goes to [`Core::add_uploaded`].
+    pub fn upload_attachment(
+        &self,
+        draft_id: String,
+        file_path: String,
+        name: String,
+        mime_type: String,
+    ) -> Result<Attachment> {
         let account_id = self.account_id()?;
         match self.store.draft_get(&account_id, &draft_id)? {
             Some(row) if row.state == DraftState::Draft => {}
@@ -899,14 +913,20 @@ impl Core {
             }
             conn.upload(fs::read(path).map_err(read_error)?, mime).await
         })?;
-        let file = Attachment {
+        Ok(Attachment {
             blob_id: uploaded.blob_id,
             name,
             mime_type,
             size: uploaded.size,
             content_id: None,
             is_inline: false,
-        };
+        })
+    }
+
+    /// Adds a file from [`Core::upload_attachment`] to the draft as it is stored now. Never needs
+    /// the network. A draft that was thrown away, or that is being sent, is `Error::Invalid`.
+    pub fn add_uploaded(&self, draft_id: String, file: Attachment) -> Result<Draft> {
+        let account_id = self.account_id()?;
         let draft = self.store.draft_add_attachment(&account_id, &draft_id, file, now())?;
         self.poke();
         Ok(draft)

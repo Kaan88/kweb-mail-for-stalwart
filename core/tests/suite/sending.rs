@@ -1426,6 +1426,29 @@ fn a_file_is_uploaded_added_to_the_draft_and_sent_with_it() {
 }
 
 #[test]
+fn text_saved_while_a_file_goes_up_is_kept_with_the_file() {
+    let rig = Rig::synced();
+    let draft = rig.core.save_draft(rig.note("Slow file")).unwrap();
+    let path = rig.dir.path().join("slow.txt");
+    fs::write(&path, b"slow").unwrap();
+    let path = path.to_string_lossy().into_owned();
+    let file = rig.core.upload_attachment(draft.id.clone(), path.clone(), String::new(), "text/plain".into()).unwrap();
+    let stored = rig.core.draft(draft.id.clone()).unwrap().unwrap();
+    assert!(stored.attachments.is_empty(), "the upload alone changes nothing in the draft");
+
+    rig.core.save_draft(Draft { body: "typed meanwhile".into(), ..stored }).unwrap();
+    let with = rig.core.add_uploaded(draft.id.clone(), file.clone()).unwrap();
+    assert_eq!((with.body.as_str(), &with.attachments), ("typed meanwhile", &vec![file.clone()]));
+
+    // One that is on its way, or thrown away, takes no file any more.
+    rig.core.send(with, 60).unwrap();
+    assert!(matches!(rig.core.add_uploaded(draft.id, file.clone()), Err(Error::Invalid { .. })));
+    let gone = rig.core.save_draft(rig.note("Thrown away")).unwrap();
+    rig.core.discard_draft(gone.id.clone()).unwrap();
+    assert!(matches!(rig.core.add_uploaded(gone.id, file), Err(Error::Invalid { .. })));
+}
+
+#[test]
 fn a_name_and_type_given_are_used() {
     let rig = Rig::synced();
     let draft = rig.core.save_draft(rig.note("Named")).unwrap();
