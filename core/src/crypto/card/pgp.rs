@@ -375,7 +375,7 @@ pub fn signing_component(key: &SignedPublicKey, fpr: &[u8; 20], now: i64) -> Opt
             return None;
         }
         let created = i64::from(sub.key.created_at().as_secs());
-        if binding.key_expiration_time().is_some_and(|d| created + i64::from(d.as_secs()) < now) {
+        if binding.key_expiration_time().and_then(|d| d.as_secs()).is_some_and(|d| created + i64::from(d) < now) {
             return None;
         }
         return Some(Component::Sub(sub.key.clone()));

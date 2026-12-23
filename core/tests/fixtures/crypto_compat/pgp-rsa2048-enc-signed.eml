@@ -1,0 +1,48 @@
+From: Compat RSA2048 <rsa2048@example.test>
+To: Compat RSA2048 <rsa2048@example.test>
+Subject: Compat pgp-rsa2048
+Date: Fri, 02 Jan 2026 03:04:05 +0000
+Message-ID: <compat-pgp-rsa2048@example.test>
+MIME-Version: 1.0
+Content-Type: multipart/encrypted; protocol="application/pgp-encrypted"; boundary="kweb-5d5d4cdf0a6f293d22d66fbb"
+
+--kweb-5d5d4cdf0a6f293d22d66fbb
+Content-Type: application/pgp-encrypted
+Content-Description: PGP/MIME version identification
+
+Version: 1
+
+--kweb-5d5d4cdf0a6f293d22d66fbb
+Content-Type: application/octet-stream; name="encrypted.asc"
+Content-Description: OpenPGP encrypted message
+Content-Disposition: inline; filename="encrypted.asc"
+
+-----BEGIN PGP MESSAGE-----
+
+wcBMA73QfHMqYwASAQf9Eb8tw9kOoV/5xp7by5KFpqXNYWEvCuZJClPbMMecI/eu
+3qi2887tYdbD35uZD0pyZcYEBWPtPS2V1zGJa2nHGWRFnrI66QWEqukucTb8ISys
+WAn3IjK58kPRsEGPsKHeR6UvbwjC1IQVKuQkQm0PZ3rInV+H296LKAexN1aaMkb+
+IUe4NpQ0lNQo/w6J4Vnj5WMu+5i6dvHZHSZL3pkmV/0LDfeX9S3A+emgYHwfj5Mf
+/EqyP/cPrgBZlTHWh+JkhExVrcJj1aj98VXYSIcOvpGIMjfABIPTA8fxJwaSfw8d
+1FQD8Up2foPV7Jsb1HV3hRmAqsyAnvB14sqBcXjPONLCgAE3pEUXFoczSWybe6nl
+W0xHnw2josEXfIcJzO4qpeTWnulNkaNzhT/ynPtjLgCQnr8DHkW8ugtuH1RG5lzK
+xYkAx/lcV0RvpbyAcfSCXrE2OaGysEbjhsHzPix6jSGwRVtVEZxNc91QyMlSaG95
+bblNnyiWs2XFPr0KEpnBdqpgX7WMgkikCKyDdG6Mn3SmRZl4KhbKm398ghFIkh0I
+hOIU2fw+Xqp1K4X0zKA21oxAOpjg4pTZmae/r606N7ZWfpFitOSd5RYpNqxzd4BS
+dwJBOkS49lwirWqNGz56WrD+am+PwKD8wP5k5AOWORvkvJU9bhg+F2bchynAzj3I
+OPObYJr6EUI9uZW34dCaRNFtSPDjkW+aoqM+ARXhUCmML0TjDVBu3PWx/d4Svu8s
+8dUvX3E1zWitQidOIWmF2milQeRdu5PqwK/2j854veQn76ESpktpRx8g7iz/A3vB
+HHMILtpXDvA4BEvxCm7F5IZ7rZ8+YNZcqIwceh/KpISkVXDpk7swrZ31+ifaJ2fy
+ypDjTa/gAQ9qxtlEG/vAEQzaMOKeYfxwDXD9l8q++r7hNcyXl7+XnOmODz2s7fal
+U8RDS+c9T5G6YN+5GmFPBcGyAL7yOZl5eepZzoBjIxyaZ2+Yybl5RYhpdryfaZ6M
+FedIUTLgI1onFI9H/GxowReqPHF5CSH6doeNL689IRErLHAnhTgjKqdYqll0V7XZ
+lMtz0GbpzTPV0WSRW2TypEaiRxmnMcDf26zHI8a2PHmsaYJDOBlxoI30PeODP2G2
+6dA6vUhJHH0HX4XLbJ3rVTfcAH2i9PWPhntbK9H1usJv2MNs4A45kScdLDVghLbR
+nuiwlyWvBwsGRe7xgLpljVwJvao9CPYUidhpaZsNIdpZXes2+Ou5nMWVwyZaOcTj
+Q9QHNwP4EJelFWDawERlWEpX+xVvkzsj+34kef2ab1w6SD2qxWyLJPhTtPXlxyQp
+Iv9+6HUOdB3JyDIzSgmFFfqR6F/csRBC+X3DoYdq6ST0LWdLaZbiIlV4EO3CHbli
+BkqUoZWjeFCxgL1gs2PEXI5C60c3EazTup+4jr0GEhkprWfNUTQ7ZizgKKTptpE8
+UMo=
+=Rbj5
+-----END PGP MESSAGE-----
+--kweb-5d5d4cdf0a6f293d22d66fbb--
