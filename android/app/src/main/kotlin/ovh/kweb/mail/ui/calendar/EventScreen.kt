@@ -149,10 +149,7 @@ fun EventScreen(eventId: String, recurrenceId: String?, onBack: () -> Unit, onEd
 
 @Composable
 private fun guestsLine(notice: EventRules.DeleteGuestNotice): String {
-    val resources = LocalResources.current
-    val format = { guests: List<uniffi.kweb_core.UpdateGuest> ->
-        EventRules.guestNames(guests) { n -> resources.getString(R.string.cal_update_more, n) }
-    }
+    val format = EventRules::guestNames
     return when (notice) {
         EventRules.DeleteGuestNotice.None -> ""
         EventRules.DeleteGuestNotice.Past -> stringResource(R.string.cal_delete_guests_past)
@@ -208,7 +205,8 @@ internal fun DeleteDialog(
                 null
             } else {
                 {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // A long list of guests scrolls; the buttons stay in view.
+                    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         parts.forEach { Text(it) }
                     }
                 }

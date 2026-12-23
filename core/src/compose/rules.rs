@@ -270,6 +270,16 @@ pub fn pick_identity_for_reply<'a>(
     source_recipients: &[Address],
     delivered: &[String],
 ) -> Option<&'a Identity> {
+    matching_identity(identities, source_recipients, delivered).or_else(|| identities.first())
+}
+
+/// The identity the message was written to, chosen as [`pick_identity_for_reply`] does, or `None`
+/// when it came to an address that is none of them.
+pub fn matching_identity<'a>(
+    identities: &'a [Identity],
+    source_recipients: &[Address],
+    delivered: &[String],
+) -> Option<&'a Identity> {
     let to_cc = || source_recipients.iter().map(|r| r.email.as_str());
     exact_identity(identities, to_cc())
         .or_else(|| exact_identity(identities, delivered.iter().map(String::as_str)))
@@ -281,7 +291,6 @@ pub fn pick_identity_for_reply<'a>(
             let bases: Vec<String> = to_cc().filter_map(plus_base).collect();
             exact_identity(identities, bases.iter().map(String::as_str))
         })
-        .or_else(|| identities.first())
 }
 
 /// `Name <address>`, or the address alone when there is no name. Line breaks cannot get in.
@@ -754,8 +763,15 @@ fn tidy(text: &str) -> String {
 
 // ---- addresses ----
 
-/// Exactly one `@`, something before it and something after it, no spaces or control characters.
+/// The longest address SMTP knows: 64 characters, the `@`, 255 characters (RFC 5321, 4.5.3.1).
+const MAX_ADDRESS: usize = 320;
+
+/// Exactly one `@`, something before it and something after it, no spaces or control characters,
+/// and not longer than an address can be (a longer one would also break the header line limit).
 pub fn valid_address(email: &str) -> bool {
+    if email.len() > MAX_ADDRESS {
+        return false;
+    }
     if email.chars().any(|c| c.is_whitespace() || c.is_control()) || email.matches('@').count() != 1 {
         return false;
     }
@@ -1359,6 +1375,8 @@ mod tests {
         for bad in ["", "a", "@b", "a@", "a@@b", "a@b@c", "a b@c", "a@b c", " a@b", "a@b\n", "a@b\u{0}"] {
             assert!(!valid_address(bad), "{bad:?}");
         }
+        assert!(valid_address(&format!("{}@{}", "a".repeat(64), "b".repeat(255))));
+        assert!(!valid_address(&format!("{}@example.org", "a".repeat(1000))));
     }
 
     #[test]

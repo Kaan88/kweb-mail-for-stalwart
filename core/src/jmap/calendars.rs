@@ -50,6 +50,13 @@ const FALLBACK_SPAN_SECS: u64 = 366 * 86_400;
 /// The message of the refusal when the guests of a meeting are not the ones the user was asked about.
 pub const GUESTS_CHANGED: &str = "the guests of this meeting changed; check who is told and save again";
 pub(super) const NO_SUCH_EVENT: &str = "the event no longer exists on the server";
+
+/// Whether a read failed because the server does not have the event. A refused request is `Invalid` too, and says
+/// nothing about the event.
+pub(super) fn is_gone(e: &Error) -> bool {
+    matches!(e, Error::Invalid { msg } if msg == NO_SUCH_EVENT)
+}
+
 const TASK_CHANGED: &str = "the task changed since it was suggested";
 /// What the server sets on an entry itself and refuses or ignores on a create.
 const SERVER_SET: &[&str] = &[
@@ -318,7 +325,7 @@ impl Connection {
         let account = self.calendar_account_id();
         let event = match self.event_get_in(&account, id).await {
             Ok((event, _)) => event,
-            Err(Error::Invalid { .. }) => return Ok(alone()),
+            Err(e) if is_gone(&e) => return Ok(alone()),
             Err(e @ Error::SignInNeeded { .. }) => return Err(e),
             Err(_) => return Ok(unknown()),
         };
@@ -359,12 +366,12 @@ impl Connection {
         for _ in 0..2 {
             let (event, state) = match self.event_get_in(&account, id).await {
                 Ok(read) => read,
-                Err(Error::Invalid { .. }) => return Ok(DeleteOutcome::Deleted),
+                Err(e) if is_gone(&e) => return Ok(DeleteOutcome::Deleted),
                 Err(e) => return Err(e),
             };
             if let Some(rid) = recurrence_id {
                 let patch = jscal::exclude_patch(&event, rid)?;
-                if jscal::is_excluded_only(event["recurrenceOverrides"].get(rid)) {
+                if jscal::is_excluded(event["recurrenceOverrides"].get(rid)) {
                     return Ok(DeleteOutcome::Deleted);
                 }
                 let now_guests = self.delete_guests_strict(&event, &mut me, Some(rid), now_unix()).await?;

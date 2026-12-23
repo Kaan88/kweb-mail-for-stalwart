@@ -9,7 +9,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -35,7 +37,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -131,16 +132,14 @@ internal fun CalendarSelectionBar(
 internal fun DeleteSelectedDialog(request: DeleteRequest, onDelete: (CalendarSelectionRules.Scope) -> Unit, onDismiss: () -> Unit) {
     val s = request.summary
     val notice = CalendarSelectionRules.batchGuestNotice(request.summary, request.chosenSummary)
-    val resources = LocalResources.current
-    val format = { guests: List<uniffi.kweb_core.UpdateGuest> ->
-        EventRules.guestNames(guests) { n -> resources.getString(R.string.cal_update_more, n) }
-    }
+    val format = EventRules::guestNames
     val title = if (s.total == 1) stringResource(R.string.cal_sel_delete_title_one) else pluralStringResource(R.plurals.cal_sel_delete_title, s.total, s.total)
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            // A long list of guests scrolls; the buttons stay in view.
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (s.repeating > 0) Text(pluralStringResource(R.plurals.cal_sel_delete_repeating, s.repeating, s.repeating))
                 when (notice) {
                     is CalendarSelectionRules.BatchGuestNotice.None -> {

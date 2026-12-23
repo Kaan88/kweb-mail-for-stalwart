@@ -685,7 +685,7 @@ object ChatRules {
                     if (old.description != new.description) add(old.description.ifBlank { words.none() })
                 }
                 if (was.isNotEmpty()) add(DetailLine(DetailField.BEFORE, was.joinToString(" · ")))
-                if (change.guestsTold && change.guests.isNotEmpty()) add(DetailLine(DetailField.SENT_TO, guestLine(change.guests, words)))
+                if (change.guestsTold && change.guests.isNotEmpty()) add(DetailLine(DetailField.SENT_TO, guestLine(change.guests)))
             }
             is AiChange.AnswerInvitation -> {
                 add(DetailLine(DetailField.NAME, change.title))
@@ -712,7 +712,7 @@ object ChatRules {
                 add(DetailLine(DetailField.IN, change.calendarName))
                 // Only the organiser's cancellation goes to the guests; an invitation tells nobody.
                 if (change.role == uniffi.kweb_core.DeleteRole.ORGANISER && change.guests.isNotEmpty()) {
-                    add(DetailLine(DetailField.SENT_TO, guestLine(change.guests, words)))
+                    add(DetailLine(DetailField.SENT_TO, guestLine(change.guests)))
                 }
             }
             is AiChange.SaveDraft -> {
@@ -887,14 +887,8 @@ object ChatRules {
         }
     }
 
-    /** The guests on one line: each on one line itself, the first [GUESTS_SHOWN], then "and N more". */
-    fun guestLine(guests: List<String>, words: ChatWords): String {
-        val shown = guests.take(GUESTS_SHOWN).map { it.replace(Regex("\\s+"), " ").trim().take(120) }
-        val rest = guests.size - shown.size
-        return if (rest > 0) words.andMore(shown.joinToString(", "), rest) else shown.joinToString(", ")
-    }
-
-    private const val GUESTS_SHOWN = 10
+    /** The guests on one line, each on one line itself. All of them: the card names everyone who gets the mail. */
+    fun guestLine(guests: List<String>): String = guests.joinToString(", ") { it.replace(Regex("\\s+"), " ").trim() }
 
     /** After an Undo: a change of a meeting the guests heard about is told to them again. */
     fun undoneTellsGuests(change: AiChange): Boolean = change is AiChange.ChangeEvent && change.guestsTold

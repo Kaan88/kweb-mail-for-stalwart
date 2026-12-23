@@ -7,16 +7,9 @@ import uniffi.kweb_core.UpdateGuest
 
 /** Small decisions of the event screen. */
 object EventRules {
-    /** At most this many guests are named in the question before an update or cancellation is sent; the rest are counted. */
-    const val MAX_NAMED_GUESTS = 10
-
-    /** The guests as one line: up to [MAX_NAMED_GUESTS] names, then [more] of how many are left. */
-    fun guestNames(guests: List<UpdateGuest>, more: (Int) -> String): String {
-        val shown = guests.take(MAX_NAMED_GUESTS).joinToString(", ") {
-            if (it.name.isBlank()) it.address else "${it.name.trim()} (${it.address})"
-        }
-        val rest = guests.size - MAX_NAMED_GUESTS
-        return if (rest > 0) "$shown, ${more(rest)}" else shown
+    /** The guests as one line. All of them, however many: the question before a mail to them names everyone who gets it. */
+    fun guestNames(guests: List<UpdateGuest>): String = guests.joinToString(", ") {
+        if (it.name.isBlank()) it.address else "${it.name.trim()} (${it.address})"
     }
 
     /** The user was invited by someone else and can answer. */

@@ -2124,6 +2124,7 @@ fn a_sender_is_blocked_through_the_filter_editors_rules_and_taken_back() {
 fn a_list_is_left_by_mail_only_as_the_card_said() {
     let rig = ready();
     let id = rig.mail("Weekly news", "News.");
+    rig.server.set_delivery_headers(&id, &[("Delivered-To", USERNAME)]);
     rig.server.set_unsubscribe_headers(&id, Some("<mailto:leave@lists.example.test?subject=unsubscribe>"), None);
     let card = one_tool(&rig, "unsubscribe", json!({"message_id": id})).proposals[0].clone();
     assert!(

@@ -1529,6 +1529,41 @@ fn a_lookup_failure_reports_unknown_and_blocks_deleting_events_with_guests() {
 }
 
 #[test]
+fn a_refused_read_is_never_taken_for_a_deleted_event() {
+    let rig = Rig::new();
+    let event = rig.server.add_event(timed());
+    rig.server.fail_event_gets(true);
+    assert_eq!(rig.core.delete_role(event.clone(), None).unwrap().role, DeleteRole::Unknown);
+    let target = DeleteTarget { event_id: event.clone(), recurrence_id: None };
+    assert_eq!(rig.core.delete_roles(vec![target]).unwrap()[0].role, DeleteRole::Unknown);
+    assert!(rig.core.delete_event(event.clone(), None, vec![]).is_err());
+    let item = EventDeletion { event_id: event.clone(), recurrence_id: None, agreed_guests: vec![] };
+    let done = rig.core.delete_events(vec![item.clone()]).unwrap();
+    assert_eq!((done.deleted, done.not_done), (0, 1));
+    assert!(rig.server.event(&event).is_some());
+
+    // One the server really does not have any more is as good as deleted.
+    rig.server.fail_event_gets(false);
+    rig.server.remove_event(&event);
+    assert_eq!(rig.core.delete_event(event, None, vec![]).unwrap(), DeleteOutcome::Deleted);
+    assert_eq!(rig.core.delete_events(vec![item]).unwrap().deleted, 1);
+}
+
+#[test]
+fn undo_puts_back_an_occurrence_whose_exclusion_the_server_wrote_more_into() {
+    let rig = Rig::new();
+    let mut series_obj = daily();
+    let rid = "2026-11-18T08:00:00";
+    series_obj["recurrenceOverrides"] = json!({rid: {"title": "Mine"}});
+    let series = rig.server.add_event(series_obj);
+    let item = EventDeletion { event_id: series.clone(), recurrence_id: Some(rid.into()), agreed_guests: vec![] };
+    let done = rig.core.delete_events(vec![item]).unwrap();
+    rig.server.patch_event(&series, json!({"recurrenceOverrides": {rid: {"excluded": true, "sequence": 2}}}));
+    assert_eq!(rig.core.restore_events(done.undo).unwrap(), 0);
+    assert_eq!(rig.server.event(&series).unwrap()["recurrenceOverrides"][rid], json!({"title": "Mine"}));
+}
+
+#[test]
 fn past_occurrence_of_running_series_in_batch_roles_and_delete() {
     let rig = Rig::new();
     let mut live = organised_at("2020-05-10T10:00:00");

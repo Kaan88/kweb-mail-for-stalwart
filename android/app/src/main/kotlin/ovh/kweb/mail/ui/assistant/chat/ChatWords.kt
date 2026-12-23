@@ -98,9 +98,6 @@ interface ChatWords {
     /** "Wednesday …, 2 days". */
     fun lastingDays(start: String, days: Int): String
 
-    /** "Ann, Bo and 3 more". */
-    fun andMore(list: String, more: Int): String
-
     /** "Accept", "Maybe", "Decline" for "accepted", "tentative", "declined". */
     fun answer(status: String): String
 
@@ -428,8 +425,6 @@ class ResourceChatWords(private val resources: Resources) : ChatWords {
     override fun deleteForeverWarning(count: Int): String =
         resources.getQuantityString(R.plurals.chat_delete_forever_warning, count, count)
 
-    override fun andMore(list: String, more: Int): String =
-        resources.getQuantityString(R.plurals.chat_guests_more, more, list, more)
 
     override fun lastingDays(start: String, days: Int): String =
         resources.getQuantityString(R.plurals.chat_event_lasting_days, days, start, days)

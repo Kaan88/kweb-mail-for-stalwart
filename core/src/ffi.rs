@@ -2916,10 +2916,10 @@ impl Core {
         Ok(crate::unsubscribe::read(&urls, post.as_deref()))
     }
 
-    /// The request by mail: a plain message from the identity the mail came to (chosen as a reply
-    /// chooses it; else the default identity), with no delay. With one identity nothing is looked
-    /// up; with more than one, a failed read or failed delivery-header lookup sends nothing so the
-    /// list is never given another of the user's addresses.
+    /// The request by mail: a plain message from the identity the mail came to (matched as a reply
+    /// matches it), with no delay. When that cannot be found out, or the mail came to an address the
+    /// user cannot send from (a masked address, a catch-all), nothing is sent: the list is never
+    /// given another of the user's addresses.
     fn send_unsubscribe_mail(&self, message_id: &str, mail: crate::unsubscribe::MailRequest) -> Result<()> {
         let account_id = self.account_id()?;
         self.refresh_identities_for_draft(&account_id);
@@ -2927,13 +2927,9 @@ impl Core {
         if identities.is_empty() {
             return Err(Error::invalid("The account has no address to send from."));
         }
-        let identity = if identities.len() == 1 {
-            identities.first()
-        } else {
-            self.unsubscribe_identity(&account_id, message_id, &identities)?
-        };
+        let identity = self.unsubscribe_identity(&account_id, message_id, &identities)?;
         let (id, at) = (compose::new_id()?, now());
-        let mut draft = compose::plain_from(identity, id.clone(), at);
+        let mut draft = compose::plain_from(Some(identity), id.clone(), at);
         draft.to = vec![Address { name: String::new(), email: mail.to }];
         draft.subject = mail.subject;
         draft.body = mail.body;
@@ -2945,17 +2941,16 @@ impl Core {
         })
     }
 
-    /// Which identity of a multi-identity account sends an unsubscribe mail for `message_id`.
-    /// Checks cached recipients first; asks the server for delivery headers (or recipients +
-    /// delivery headers when the message is not in the cache). Refuses with `Error::Invalid` on
-    /// any read/lookup failure rather than silently leaking another identity; falls back to the
-    /// default identity only when the lookup succeeded and no identity matched.
+    /// Which identity sends an unsubscribe mail for `message_id`. Checks cached recipients first;
+    /// asks the server for delivery headers (or recipients + delivery headers when the message is
+    /// not in the cache). Refuses with `Error::Invalid` when the lookup failed or no identity
+    /// matched, rather than telling the list another address of the user.
     fn unsubscribe_identity<'a>(
         &self,
         account_id: &str,
         message_id: &str,
         identities: &'a [Identity],
-    ) -> Result<Option<&'a Identity>> {
+    ) -> Result<&'a Identity> {
         let unknown = || Error::invalid("Could not find out which address the list wrote to. Try again.");
         let cached = self.store.get_body(account_id, message_id).map_err(|_| unknown())?;
         let (recipients, delivered) = match cached {
@@ -2985,7 +2980,11 @@ impl Core {
                 Err(_) => return Err(unknown()),
             },
         };
-        Ok(compose::rules::pick_identity_for_reply(identities, &recipients, &delivered))
+        compose::rules::matching_identity(identities, &recipients, &delivered).ok_or_else(|| {
+            Error::invalid(
+                "This mail did not come to an address you can send from. Nothing was sent, so the list does not learn your other address.",
+            )
+        })
     }
 
     /// The labels the user made, as kept.

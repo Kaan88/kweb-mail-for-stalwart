@@ -837,7 +837,9 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
         commitAll()
         val draft = assemble() ?: return
         // Do not persist an untouched new message (e.g. one with only prefillTo) just because the app went to the background.
-        if (opened?.let { StartedFromShare.discards(draftId, it, draft, prefillTo, s.identities) } == true) return
+        // One that was saved with text and then emptied again is written: else the erased text would stay in Drafts.
+        val first = opened
+        if (first != null && saved === first && StartedFromShare.discards(draftId, first, draft, prefillTo, s.identities)) return
         viewModelScope.launch { write(draft) }
     }
 

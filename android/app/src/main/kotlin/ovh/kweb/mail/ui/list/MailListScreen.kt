@@ -528,6 +528,8 @@ fun MailListScreen(
             },
         ) { padding ->
             Column(Modifier.padding(padding).fillMaxSize()) {
+                // Without this the list looks as always while no new mail can come.
+                if (!selecting) SignInNeededBar()
                 // Notifications were refused: one quiet bar in the Inbox leads to the Delivery check, until it is closed.
                 if (current?.role == "inbox" && state.selectedLabelId == null && !selecting) NotificationsOffBar(onOpenDeliveryCheck)
                 // A message the server refused comes first, then a quiet count of what is only waiting.
@@ -728,6 +730,19 @@ private fun OutboxBar(failed: Boolean, count: Int, onClick: (() -> Unit)?) {
             )
         }
     }
+}
+
+/** Said on every folder while the server no longer accepts the shown account's sign-in, with the way to sign in again. */
+@Composable
+private fun SignInNeededBar() {
+    val ui = LocalAccountsUi.current
+    val ended = ui.rows.firstOrNull { it.active && it.needsSignIn } ?: return
+    val signIn = ui.onSignIn
+    ovh.kweb.mail.ui.calendar.NoticeBar(
+        stringResource(R.string.accounts_sign_in_bar),
+        error = true,
+        action = signIn?.let { go -> stringResource(R.string.accounts_sign_in) to { go(ended.id) } },
+    )
 }
 
 /**
@@ -1167,6 +1182,7 @@ private fun DrawerAccountHeader(username: String, onChosen: () -> Unit) {
                 onSwitch = { onChosen(); ui.onSwitch(it) },
                 onAdd = { onChosen(); ui.onAdd() },
                 onSettings = ui.onSettings?.let { s -> { onChosen(); s() } },
+                onSignIn = ui.onSignIn?.let { s -> { id -> onChosen(); s(id) } },
             ),
         )
     }

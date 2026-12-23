@@ -72,7 +72,15 @@ class AccountsUi(
     val onSettings: (() -> Unit)? = null,
     /** A swipe on the avatar switched to this account (id, name): the app says "Now: name". Defaults to the plain switch. */
     val onSwiped: ((accountId: String, label: String) -> Unit)? = null,
-)
+    /** Opens the sign-in of an account the server no longer accepts; null where only a choice is made (the share's "send from"). */
+    val onSignIn: ((accountId: String) -> Unit)? = null,
+) {
+    /** A tap on the row of [accountId]: one marked "Sign-in needed" leads to its sign-in, any other is switched to. */
+    fun pick(accountId: String) {
+        val signIn = onSignIn
+        if (signIn != null && rows.any { it.id == accountId && it.needsSignIn }) signIn(accountId) else onSwitch(accountId)
+    }
+}
 
 val LocalAccountsUi = compositionLocalOf { AccountsUi(emptyList(), {}, {}) }
 
@@ -195,7 +203,7 @@ fun AccountSheet(title: String, onDismiss: () -> Unit, ui: AccountsUi = LocalAcc
             AccountList(
                 all = ui.rows,
                 onPick = {
-                    ui.onSwitch(it)
+                    ui.pick(it)
                     onDismiss()
                 },
                 onAdd = {
