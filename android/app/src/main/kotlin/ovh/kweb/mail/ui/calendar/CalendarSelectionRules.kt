@@ -4,9 +4,13 @@ import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.util.TreeMap
 import uniffi.kweb_core.DeleteRole
+import uniffi.kweb_core.DeleteTarget
 import uniffi.kweb_core.EventDeletion
+import uniffi.kweb_core.EventRole
 import uniffi.kweb_core.Occurrence
+import uniffi.kweb_core.UpdateGuest
 
 /**
  * Choosing entries in the agenda and the Tasks view (a long press starts it, a tap goes on with it) and what the actions do to
@@ -90,6 +94,12 @@ object CalendarSelectionRules {
         UNKNOWN,
     }
 
+    /** Key for a role lookup: `(eventId, null)` for the whole event/series, `(eventId, recurrenceId)` for one occurrence. */
+    data class RoleKey(val eventId: String, val recurrenceId: String? = null)
+
+    /** Role and guests who would be told for one lookup target. */
+    data class RoleInfo(val role: Role, val guests: List<UpdateGuest> = emptyList())
+
     /** The core's answer as the dialog's role. */
     fun role(answer: DeleteRole): Role = when (answer) {
         DeleteRole.ALONE -> Role.ALONE
@@ -99,39 +109,164 @@ object CalendarSelectionRules {
         DeleteRole.UNKNOWN -> Role.UNKNOWN
     }
 
+    /** Converts the core's role lookup answers into a lookup map keyed by [RoleKey]. */
+    fun rolesMap(answers: List<EventRole>): Map<RoleKey, RoleInfo> =
+        answers.associate { RoleKey(it.eventId, it.recurrenceId) to RoleInfo(role(it.role), it.guests) }
+
     /** Whether the core must be asked who is on an entry: only an entry the user is a participant of can have guests. */
     fun needsRole(entry: Occurrence): Boolean = entry.myStatus != null
+
+    /** The targets to look up before deleting [chosen]: the whole event for each participant entry, plus each chosen occurrence. */
+    fun roleTargets(chosen: List<Occurrence>): List<DeleteTarget> {
+        val seen = LinkedHashSet<RoleKey>()
+        val out = ArrayList<DeleteTarget>()
+        for (entry in chosen) {
+            if (!needsRole(entry)) continue
+            if (seen.add(RoleKey(entry.eventId, null))) {
+                out += DeleteTarget(entry.eventId, null)
+            }
+            if (entry.isRecurring && entry.recurrenceId != null) {
+                if (seen.add(RoleKey(entry.eventId, entry.recurrenceId))) {
+                    out += DeleteTarget(entry.eventId, entry.recurrenceId)
+                }
+            }
+        }
+        return out
+    }
 
     /** Which part of a repeating entry goes. */
     enum class Scope { THIS_ONE, ALL }
 
-    /** What the delete dialog says, counted over the chosen entries (a series chosen several times counts once). */
+    private fun targetKey(entry: Occurrence, scope: Scope): RoleKey {
+        val one = scope == Scope.THIS_ONE && entry.isRecurring && entry.recurrenceId != null
+        return RoleKey(entry.eventId, if (one) entry.recurrenceId else null)
+    }
+
+    /** What the delete dialog says for one [Scope]. */
     data class Summary(
         val total: Int,
-        /** Series among them: the scope question. */
+        /** Series (or occurrences under `THIS_ONE`) among them: the scope question. */
         val repeating: Int,
-        /** Events whose guests are told. */
+        /** Entries whose guests are told. */
         val organiser: Int,
-        /** Events the user is only a guest of. */
+        /** Entries the user is only a guest of. */
         val guest: Int,
         val tasks: Int,
-        /** Events whose guests the server could not be asked about: they are left alone. */
+        /** Entries whose guests the server could not be asked about: they are left alone. */
         val unknown: Int = 0,
-        /** Past events the user organises: over, so guests are not told and Undo is offered. */
+        /** Past meetings the user organises: over, so guests are not told and Undo is offered. */
         val organiserPast: Int = 0,
+        /** Guests who would be told under this scope (deduplicated by lower-case address, sorted by address). */
+        val guests: List<UpdateGuest> = emptyList(),
     )
 
-    fun summary(chosen: List<Occurrence>, roles: Map<String, Role>): Summary {
-        val events = distinctEvents(chosen)
+    fun summary(chosen: List<Occurrence>, roles: Map<RoleKey, RoleInfo>, scope: Scope = Scope.ALL): Summary {
+        val targets = LinkedHashMap<RoleKey, Occurrence>()
+        for (entry in chosen) {
+            targets.putIfAbsent(targetKey(entry, scope), entry)
+        }
+        var repeating = 0
+        var organiser = 0
+        var guest = 0
+        var tasks = 0
+        var unknown = 0
+        var organiserPast = 0
+        val mergedGuests = TreeMap<String, String>()
+        for ((key, entry) in targets) {
+            if (entry.isRecurring) repeating++
+            if (entry.isTask) tasks++
+            val info = roles[key] ?: RoleInfo(Role.ALONE)
+            when (info.role) {
+                Role.ORGANISER -> {
+                    organiser++
+                    for (g in info.guests) {
+                        val addr = g.address.trim().lowercase()
+                        if (addr.isEmpty()) continue
+                        val existing = mergedGuests[addr]
+                        if (existing.isNullOrBlank()) mergedGuests[addr] = g.name.trim()
+                    }
+                }
+                Role.ORGANISER_PAST -> organiserPast++
+                Role.GUEST -> guest++
+                Role.UNKNOWN -> unknown++
+                Role.ALONE -> {}
+            }
+        }
         return Summary(
-            total = events.size,
-            repeating = events.count { it.isRecurring },
-            organiser = events.count { roles[it.eventId] == Role.ORGANISER },
-            guest = events.count { roles[it.eventId] == Role.GUEST },
-            tasks = events.count { it.isTask },
-            unknown = events.count { roles[it.eventId] == Role.UNKNOWN },
-            organiserPast = events.count { roles[it.eventId] == Role.ORGANISER_PAST },
+            total = targets.size,
+            repeating = repeating,
+            organiser = organiser,
+            guest = guest,
+            tasks = tasks,
+            unknown = unknown,
+            organiserPast = organiserPast,
+            guests = mergedGuests.map { (address, name) -> UpdateGuest(name, address) },
         )
+    }
+
+    /** What the batch delete dialog says about guests, accounting for both choices when repeating entries are selected. */
+    sealed interface BatchGuestNotice {
+        /** Nobody is told under either choice. */
+        data class None(val pastCount: Int) : BatchGuestNotice
+
+        /** Guests are told regardless of choice (either no repeating entries, or both choices tell the same guests). */
+        data class Told(
+            val organiserCount: Int,
+            val guests: List<UpdateGuest>,
+            val pastCount: Int,
+            val pastOnlyInChosen: Boolean = false,
+        ) : BatchGuestNotice
+
+        /** Only deleting the whole series tells guests; deleting only the chosen occurrences tells nobody. */
+        data class SeriesOnly(
+            val seriesOrganiserCount: Int,
+            val seriesGuests: List<UpdateGuest>,
+            val chosenPastCount: Int,
+        ) : BatchGuestNotice
+
+        /** Both choices differ in who is told (e.g. a past occurrence of one live series plus another live meeting). */
+        data class ByScope(
+            val chosenOrganiserCount: Int,
+            val chosenGuests: List<UpdateGuest>,
+            val chosenPastCount: Int,
+            val seriesOrganiserCount: Int,
+            val seriesGuests: List<UpdateGuest>,
+            val seriesPastCount: Int,
+        ) : BatchGuestNotice
+    }
+
+    fun batchGuestNotice(series: Summary, chosen: Summary): BatchGuestNotice {
+        if (series.repeating == 0) {
+            return if (series.organiser > 0) {
+                BatchGuestNotice.Told(series.organiser, series.guests, series.organiserPast)
+            } else {
+                BatchGuestNotice.None(series.organiserPast)
+            }
+        }
+        return when {
+            series.organiser == 0 && chosen.organiser == 0 ->
+                BatchGuestNotice.None(maxOf(series.organiserPast, chosen.organiserPast))
+            series.organiser > 0 && chosen.organiser == 0 ->
+                BatchGuestNotice.SeriesOnly(series.organiser, series.guests, chosen.organiserPast)
+            series.organiser > 0 && chosen.organiser > 0 &&
+                series.guests.map { it.address } == chosen.guests.map { it.address } &&
+                series.organiser == chosen.organiser ->
+                BatchGuestNotice.Told(
+                    organiserCount = series.organiser,
+                    guests = series.guests,
+                    pastCount = chosen.organiserPast,
+                    pastOnlyInChosen = chosen.organiserPast > series.organiserPast,
+                )
+            else ->
+                BatchGuestNotice.ByScope(
+                    chosenOrganiserCount = chosen.organiser,
+                    chosenGuests = chosen.guests,
+                    chosenPastCount = chosen.organiserPast,
+                    seriesOrganiserCount = series.organiser,
+                    seriesGuests = series.guests,
+                    seriesPastCount = series.organiserPast,
+                )
+        }
     }
 
     /** Asks at all: a repeating entry needs its scope, guests are told, or the user asked to be asked. */
@@ -140,17 +275,17 @@ object CalendarSelectionRules {
 
     /**
      * The deletions of the chosen entries. A repeating one goes entirely (the series, once, however many of its repeats are
-     * chosen) or only the chosen repeats, as [scope] says; the guests of what the user organises are told.
+     * chosen) or only the chosen repeats, as [scope] says; each carries only the guest addresses agreed for that target.
      */
-    fun deletions(chosen: List<Occurrence>, roles: Map<String, Role>, scope: Scope): List<EventDeletion> {
-        val out = LinkedHashMap<String, EventDeletion>()
+    fun deletions(chosen: List<Occurrence>, roles: Map<RoleKey, RoleInfo>, scope: Scope): List<EventDeletion> {
+        val out = LinkedHashMap<RoleKey, EventDeletion>()
         for (entry in chosen) {
+            val key = targetKey(entry, scope)
+            val info = roles[key] ?: RoleInfo(Role.ALONE)
             // An entry whose guests could not be looked up is not touched: it might tell people.
-            if (roles[entry.eventId] == Role.UNKNOWN) continue
-            val notify = roles[entry.eventId] == Role.ORGANISER
-            val one = entry.isRecurring && scope == Scope.THIS_ONE && entry.recurrenceId != null
-            val id = if (one) "${entry.eventId}/${entry.recurrenceId}" else entry.eventId
-            out.getOrPut(id) { EventDeletion(entry.eventId, if (one) entry.recurrenceId else null, notify) }
+            if (info.role == Role.UNKNOWN) continue
+            val agreed = if (info.role == Role.ORGANISER) info.guests.map { it.address } else emptyList()
+            out.getOrPut(key) { EventDeletion(entry.eventId, key.recurrenceId, agreed) }
         }
         return out.values.toList()
     }

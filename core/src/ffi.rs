@@ -65,13 +65,13 @@ use crate::{
     model::{
         Account, AccountFeatures, AccountSecurity, Action, Address, AddressBook, Agenda, AiModelList, AiPreview,
         AiSettings, AiTask, Attachment, AwayMessage, Calendar, ConnectionStatus, Contact, ContactDetail, ContactList,
-        ContactRow, DeletedEvents, Draft, DraftKind, EventDeletion, EventDetail, EventInput, EventRole, FileEntry,
-        FileListing, FileSpace, FilterRule, Filters, Identity, IdentityDetail, Label, ListFilter, Mailbox,
-        MaskedAddress, MaskedAddresses, MessageBody, MessageHeader, MessageLabels, NewSecret, Notice, OutgoingKind,
-        OutgoingMark, PendingSend, Person, PublicLink, PublicLinkLimits, Quota, RefusedRecipient, Reminder,
-        ScheduledSend, SearchFilter, SearchResult, Share, ShareKind, ShareLevel, SharedAccount, SharedAction,
-        SharedMailbox, SharedMessage, SharedMessages, Snippet, ThreadRow, TwoStepSetup, UndoReport, Unsubscribe,
-        UpdateGuest,
+        ContactRow, DeleteInfo, DeleteOutcome, DeleteTarget, DeletedEvents, Draft, DraftKind, EventDeletion,
+        EventDetail, EventInput, EventRole, FileEntry, FileListing, FileSpace, FilterRule, Filters, Identity,
+        IdentityDetail, Label, ListFilter, Mailbox, MaskedAddress, MaskedAddresses, MessageBody, MessageHeader,
+        MessageLabels, NewSecret, Notice, OutgoingKind, OutgoingMark, PendingSend, Person, PublicLink,
+        PublicLinkLimits, Quota, RefusedRecipient, Reminder, ScheduledSend, SearchFilter, SearchResult, Share,
+        ShareKind, ShareLevel, SharedAccount, SharedAction, SharedMailbox, SharedMessage, SharedMessages, Snippet,
+        ThreadRow, TwoStepSetup, UndoReport, Unsubscribe, UpdateGuest,
     },
     notify::{self, OnScreen, Plan},
     push::{self, Deps, Listener, Timing},
@@ -1634,18 +1634,27 @@ impl Core {
     }
 
     /// Deletes an event or task: the whole series, or with `recurrence_id` (the `recurrence_id`
-    /// of the [`Occurrence`]) that one occurrence only (network). When the user organises the event and has guests,
-    /// the server sends them a cancellation; otherwise nobody is told (an invitation declined with
-    /// [`Core::respond_to_event`] is).
-    pub fn delete_event(&self, event_id: String, recurrence_id: Option<String>) -> Result<()> {
+    /// of the [`Occurrence`]) that one occurrence only (network). `agreed_guests` are the addresses
+    /// the user agreed would be told. If anyone else would be told on a fresh read, nothing is
+    /// deleted, nobody is told, and [`DeleteOutcome::GuestsChanged`] returns the current guests.
+    pub fn delete_event(
+        &self,
+        event_id: String,
+        recurrence_id: Option<String>,
+        agreed_guests: Vec<String>,
+    ) -> Result<DeleteOutcome> {
         let account_id = self.account_id()?;
-        let (id, recurrence) = (&event_id, recurrence_id.as_deref());
-        self.with_connection(|conn| async move { conn.delete_event(id, recurrence).await })?;
-        self.store.agenda_forget_event(&account_id, &event_id)
+        let (id, recurrence, agreed) = (&event_id, recurrence_id.as_deref(), &agreed_guests);
+        let outcome = self.with_connection(|conn| async move { conn.delete_event(id, recurrence, agreed).await })?;
+        if outcome == DeleteOutcome::Deleted {
+            self.store.agenda_forget_event(&account_id, &event_id)?;
+        }
+        Ok(outcome)
     }
 
-    /// Deletes several entries at once, each on its own; one that fails does not stop the rest
-    /// (network). Entries without `notify_guests` come back as `undo` snapshots for [`Core::restore_events`].
+    /// Deletes several entries at once (network). Entries whose guests include someone not in
+    /// `agreed_guests` are left alone and counted in `not_done`. Entries deleted without telling
+    /// guests come back as `undo` snapshots for [`Core::restore_events`].
     pub fn delete_events(&self, items: Vec<EventDeletion>) -> Result<DeletedEvents> {
         let account_id = self.account_id()?;
         let items = &items;
@@ -1656,15 +1665,16 @@ impl Core {
         Ok(done)
     }
 
-    /// Who is on each of these events, for the question before they are deleted (network). One the server could not
-    /// be asked about is `Unknown`; one already gone is `Alone`. The answer is the one `delete_events` acts on.
-    pub fn delete_roles(&self, event_ids: Vec<String>) -> Result<Vec<EventRole>> {
-        let ids = &event_ids;
-        self.with_connection(|conn| async move { conn.delete_roles(ids).await })
+    /// Who is on each target (whole event or one occurrence), with the guests who would be told
+    /// (network). One the server could not be asked about is `Unknown`; one already gone is `Alone`.
+    pub fn delete_roles(&self, targets: Vec<DeleteTarget>) -> Result<Vec<EventRole>> {
+        let targets = &targets;
+        self.with_connection(|conn| async move { conn.delete_roles(targets).await })
     }
 
-    /// How the user stands to one event (or one occurrence of a repeating event) when deleting it (network).
-    pub fn delete_role(&self, event_id: String, recurrence_id: Option<String>) -> Result<crate::model::DeleteRole> {
+    /// How the user stands to one event (and optionally one occurrence of a repeating event) when
+    /// deleting it, with the guests who would be told (network).
+    pub fn delete_role(&self, event_id: String, recurrence_id: Option<String>) -> Result<DeleteInfo> {
         let (id, rid) = (&event_id, recurrence_id.as_deref());
         self.with_connection(|conn| async move { conn.delete_role(id, rid).await })
     }

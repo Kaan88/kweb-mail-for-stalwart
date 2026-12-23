@@ -501,16 +501,27 @@ pub struct UpdateGuest {
 }
 
 /// One entry to delete in a batch: the whole event, or with `recurrence_id` one occurrence of it.
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct EventDeletion {
     pub event_id: String,
     pub recurrence_id: Option<String>,
-    /// The user organises it and has guests: the server tells them (a cancellation). Nothing is kept to undo it.
-    pub notify_guests: bool,
+    /// The guest addresses the user agreed would be told (lower case). If someone else would be told
+    /// when the event is read just before deleting, it is left alone and counted as not done.
+    pub agreed_guests: Vec<String>,
 }
 
-/// What a batch delete did. It stops at the first entry it could not delete: what was done stays done and has its
-/// snapshot, the rest was not tried.
+/// What deleting one event came to.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum DeleteOutcome {
+    /// The event (or occurrence) was deleted, or was already gone.
+    Deleted,
+    /// Someone would be told who was not among the agreed addresses: nothing was deleted and
+    /// nobody was told. Ask again with these current guests.
+    GuestsChanged { guests: Vec<UpdateGuest> },
+}
+
+/// What a batch delete did. It stops at the first entry that fails; an entry whose guests changed
+/// since the question is left alone and counted in `not_done`.
 #[derive(Debug, Clone, PartialEq, uniffi::Record)]
 pub struct DeletedEvents {
     /// What puts back each entry that was deleted without telling guests (opaque; for `restore_events`).
@@ -519,7 +530,8 @@ pub struct DeletedEvents {
     pub deleted: u32,
     /// The event ids of the entries that are deleted.
     pub deleted_ids: Vec<String>,
-    /// How many entries are not deleted: the one that failed and those after it.
+    /// How many entries are not deleted: any skipped because their guests changed, plus the one
+    /// that failed and those after it.
     pub not_done: u32,
 }
 
@@ -538,11 +550,35 @@ pub enum DeleteRole {
     Unknown,
 }
 
-/// The role of one event, for the delete questions.
-#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+/// How the user stands to one event (and optionally one occurrence) before deleting it, together
+/// with the guests who would be told.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DeleteInfo {
+    /// Role for the whole event (or whole series for a repeating one).
+    pub role: DeleteRole,
+    /// Guests who would be told when deleting the whole event/series (sorted by address; empty unless `role == Organiser`).
+    pub guests: Vec<UpdateGuest>,
+    /// When a single occurrence was asked about, role for deleting only that occurrence; `None` otherwise.
+    pub occurrence_role: Option<DeleteRole>,
+    /// Guests who would be told when deleting only that occurrence (empty unless `occurrence_role == Some(Organiser)`).
+    pub occurrence_guests: Vec<UpdateGuest>,
+}
+
+/// One entry to look up before deleting: the whole event (`recurrence_id: None`) or one occurrence.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DeleteTarget {
+    pub event_id: String,
+    pub recurrence_id: Option<String>,
+}
+
+/// The role and guests of one target (`event_id`, optional `recurrence_id`), for the delete questions.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct EventRole {
     pub event_id: String,
+    pub recurrence_id: Option<String>,
     pub role: DeleteRole,
+    /// Guests who would be told when deleting this target (sorted by address; empty unless `role == Organiser`).
+    pub guests: Vec<UpdateGuest>,
 }
 
 /// An event or task in full, for its own screen and for editing; for one occurrence of a

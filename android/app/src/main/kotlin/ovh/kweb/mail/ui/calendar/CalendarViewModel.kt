@@ -60,11 +60,12 @@ data class TasksState(
 /** Something to say after a batch action, with an Undo when there is one. */
 class UndoNotice(val text: String, val undo: (() -> Unit)?)
 
-/** The delete dialog: what was chosen, who is on it, and what the dialog must say about it. */
+/** The delete dialog: what was chosen, who is on each series and chosen occurrence, and summaries for both choices. */
 class DeleteRequest(
     val chosen: List<Occurrence>,
-    val roles: Map<String, CalendarSelectionRules.Role>,
+    val roles: Map<CalendarSelectionRules.RoleKey, CalendarSelectionRules.RoleInfo>,
     val summary: CalendarSelectionRules.Summary,
+    val chosenSummary: CalendarSelectionRules.Summary,
 )
 
 /**
@@ -480,20 +481,21 @@ class CalendarViewModel(app: Application, private val session: AccountSession) :
                 say(getApplication<Application>().getString(R.string.cal_sel_roles_failed))
                 return@exclusive
             }
-            val summary = CalendarSelectionRules.summary(chosen, roles)
+            val summary = CalendarSelectionRules.summary(chosen, roles, CalendarSelectionRules.Scope.ALL)
+            val chosenSummary = CalendarSelectionRules.summary(chosen, roles, CalendarSelectionRules.Scope.THIS_ONE)
             if (CalendarSelectionRules.mustAsk(summary, UiPrefs(getApplication()).confirmDelete)) {
-                deleteFlow.value = DeleteRequest(chosen, roles, summary)
+                deleteFlow.value = DeleteRequest(chosen, roles, summary, chosenSummary)
             } else {
                 runDelete(chosen, roles, CalendarSelectionRules.Scope.ALL)
             }
         }
     }
 
-    /** The core's answer for each event the user is a participant of (one that could not be asked about is left alone). */
-    private fun rolesOf(chosen: List<Occurrence>): Map<String, CalendarSelectionRules.Role> {
-        val ids = CalendarSelectionRules.distinctEvents(chosen.filter(CalendarSelectionRules::needsRole)).map { it.eventId }
-        if (ids.isEmpty()) return emptyMap()
-        return session.core.deleteRoles(ids).associate { it.eventId to CalendarSelectionRules.role(it.role) }
+    /** The core's answer for each event (and chosen occurrence) the user is a participant of. */
+    private fun rolesOf(chosen: List<Occurrence>): Map<CalendarSelectionRules.RoleKey, CalendarSelectionRules.RoleInfo> {
+        val targets = CalendarSelectionRules.roleTargets(chosen)
+        if (targets.isEmpty()) return emptyMap()
+        return CalendarSelectionRules.rolesMap(session.core.deleteRoles(targets))
     }
 
     fun dismissDelete() {
@@ -508,9 +510,13 @@ class CalendarViewModel(app: Application, private val session: AccountSession) :
         exclusive { runDelete(request.chosen, request.roles, scope) }
     }
 
-    private suspend fun runDelete(chosen: List<Occurrence>, roles: Map<String, CalendarSelectionRules.Role>, scope: CalendarSelectionRules.Scope) {
+    private suspend fun runDelete(
+        chosen: List<Occurrence>,
+        roles: Map<CalendarSelectionRules.RoleKey, CalendarSelectionRules.RoleInfo>,
+        scope: CalendarSelectionRules.Scope,
+    ) {
         val items = CalendarSelectionRules.deletions(chosen, roles, scope)
-        val skipped = CalendarSelectionRules.summary(chosen, roles).unknown
+        val skipped = CalendarSelectionRules.summary(chosen, roles, scope).unknown
         clearSelection()
         try {
             val done = if (items.isEmpty()) null else withContext(Dispatchers.IO) { session.core.deleteEvents(items) }

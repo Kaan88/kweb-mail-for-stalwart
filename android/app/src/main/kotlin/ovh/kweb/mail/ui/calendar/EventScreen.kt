@@ -38,9 +38,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -82,10 +80,7 @@ fun EventScreen(eventId: String, recurrenceId: String?, onBack: () -> Unit, onEd
     )
     val state by vm.state.collectAsStateWithLifecycle()
     val detail = state.detail
-    var asking by remember { mutableStateOf(false) }
-    val role by vm.deleteRole.collectAsStateWithLifecycle()
-    val occurrenceRole by vm.occurrenceDeleteRole.collectAsStateWithLifecycle()
-    LaunchedEffect(asking) { if (asking) vm.loadDeleteRole() }
+    val deletePrompt by vm.deletePrompt.collectAsStateWithLifecycle()
 
     LaunchedEffect(vm) { vm.load() }
     LaunchedEffect(vm) { vm.left.collect { onBack() } }
@@ -104,7 +99,7 @@ fun EventScreen(eventId: String, recurrenceId: String?, onBack: () -> Unit, onEd
                         IconButton(onClick = { onEdit(detail.eventId) }, enabled = !state.busy) {
                             Icon(Icons.Filled.Edit, contentDescription = stringResource(R.string.cal_edit))
                         }
-                        IconButton(onClick = { asking = true }, enabled = !state.busy) {
+                        IconButton(onClick = vm::askDelete, enabled = !state.busy) {
                             Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.cal_delete))
                         }
                     }
@@ -138,51 +133,98 @@ fun EventScreen(eventId: String, recurrenceId: String?, onBack: () -> Unit, onEd
         }
     }
 
-    if (asking && detail != null) {
+    if (deletePrompt != null && detail != null) {
         val ask = EventRules.deleteAsk(detail.input.repeat != null || detail.hasComplexRepeat, recurrenceId)
-        val guestNotice = when {
-            role == uniffi.kweb_core.DeleteRole.ORGANISER_PAST -> DeleteGuestNotice.PAST
-            ask == EventRules.DeleteAsk.ONE_OR_ALL &&
-                role == uniffi.kweb_core.DeleteRole.ORGANISER &&
-                occurrenceRole == uniffi.kweb_core.DeleteRole.ORGANISER_PAST -> DeleteGuestNotice.SERIES_ONLY
-            role == uniffi.kweb_core.DeleteRole.ORGANISER -> DeleteGuestNotice.TOLD
-            else -> DeleteGuestNotice.NONE
-        }
+        val plan = EventRules.deleteDialogPlan(ask, deletePrompt!!.lookup, deletePrompt!!.guestsChanged)
         DeleteDialog(
             ask = ask,
             isTask = detail.input.isTask,
-            guestNotice = guestNotice,
-            onDelete = { scope ->
-                asking = false
-                vm.delete(scope)
-            },
-            onDismiss = { asking = false },
+            plan = plan,
+            onDelete = vm::delete,
+            onRetry = vm::retryDeleteRole,
+            onDismiss = vm::dismissDelete,
         )
     }
 }
 
-internal enum class DeleteGuestNotice { NONE, TOLD, PAST, SERIES_ONLY }
-
 @Composable
-private fun guestsLine(notice: DeleteGuestNotice): String = when (notice) {
-    DeleteGuestNotice.NONE -> ""
-    DeleteGuestNotice.TOLD -> " " + stringResource(R.string.cal_delete_guests_told)
-    DeleteGuestNotice.PAST -> " " + stringResource(R.string.cal_delete_guests_past)
-    DeleteGuestNotice.SERIES_ONLY -> " " + stringResource(R.string.cal_delete_guests_series_only)
+private fun guestsLine(notice: EventRules.DeleteGuestNotice): String {
+    val resources = LocalResources.current
+    val format = { guests: List<uniffi.kweb_core.UpdateGuest> ->
+        EventRules.guestNames(guests) { n -> resources.getString(R.string.cal_update_more, n) }
+    }
+    return when (notice) {
+        EventRules.DeleteGuestNotice.None -> ""
+        EventRules.DeleteGuestNotice.Past -> stringResource(R.string.cal_delete_guests_past)
+        is EventRules.DeleteGuestNotice.Told -> stringResource(R.string.cal_delete_guests_told, format(notice.guests))
+        is EventRules.DeleteGuestNotice.SeriesOnly ->
+            stringResource(R.string.cal_delete_guests_series_only_names, format(notice.seriesGuests))
+        is EventRules.DeleteGuestNotice.ToldByScope ->
+            stringResource(R.string.cal_delete_guests_by_scope, format(notice.occurrenceGuests), format(notice.seriesGuests))
+    }
 }
 
 @Composable
-internal fun DeleteDialog(ask: EventRules.DeleteAsk, isTask: Boolean, guestNotice: DeleteGuestNotice = DeleteGuestNotice.NONE, onDelete: (DeleteScope) -> Unit, onDismiss: () -> Unit) {
+internal fun DeleteDialog(
+    ask: EventRules.DeleteAsk,
+    isTask: Boolean,
+    plan: EventRules.DeleteDialogPlan = EventRules.DeleteDialogPlan.Ready(EventRules.DeleteGuestNotice.None),
+    onDelete: (DeleteScope) -> Unit,
+    onRetry: () -> Unit = {},
+    onDismiss: () -> Unit,
+) {
     val title = stringResource(if (isTask) R.string.cal_delete_task_title else R.string.cal_delete_title)
+    if (plan is EventRules.DeleteDialogPlan.CouldNotCheck) {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text(title) },
+            text = { Text(stringResource(R.string.cal_delete_check_failed)) },
+            confirmButton = { TextButton(onClick = onRetry) { Text(stringResource(R.string.retry)) } },
+            dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
+        )
+        return
+    }
+    val canDelete = plan is EventRules.DeleteDialogPlan.Ready
+    val bodyText: (@Composable () -> Unit)? = when (plan) {
+        EventRules.DeleteDialogPlan.Checking -> {
+            {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    Text(stringResource(R.string.cal_delete_checking))
+                }
+            }
+        }
+        is EventRules.DeleteDialogPlan.Ready -> {
+            val parts = listOfNotNull(
+                stringResource(R.string.cal_delete_guests_changed).takeIf { plan.guestsChanged },
+                when (ask) {
+                    EventRules.DeleteAsk.ONE_OR_ALL -> stringResource(R.string.cal_delete_repeating_text)
+                    EventRules.DeleteAsk.WHOLE_SERIES -> stringResource(R.string.cal_delete_series_text)
+                    EventRules.DeleteAsk.PLAIN -> null
+                },
+                guestsLine(plan.notice).ifEmpty { null },
+            )
+            if (parts.isEmpty()) {
+                null
+            } else {
+                {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        parts.forEach { Text(it) }
+                    }
+                }
+            }
+        }
+        EventRules.DeleteDialogPlan.CouldNotCheck -> null
+    }
     when (ask) {
         EventRules.DeleteAsk.ONE_OR_ALL -> AlertDialog(
             onDismissRequest = onDismiss,
             title = { Text(title) },
-            text = { Text(stringResource(R.string.cal_delete_repeating_text) + guestsLine(guestNotice)) },
+            text = bodyText,
             confirmButton = {
                 Column(horizontalAlignment = Alignment.End) {
-                    TextButton(onClick = { onDelete(DeleteScope.THIS_ONE) }) { Text(stringResource(R.string.cal_delete_this_one)) }
-                    TextButton(onClick = { onDelete(DeleteScope.ALL) }) { Text(stringResource(R.string.cal_delete_all)) }
+                    TextButton(onClick = { onDelete(DeleteScope.THIS_ONE) }, enabled = canDelete) { Text(stringResource(R.string.cal_delete_this_one)) }
+                    TextButton(onClick = { onDelete(DeleteScope.ALL) }, enabled = canDelete) { Text(stringResource(R.string.cal_delete_all)) }
                     TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
                 }
             },
@@ -190,15 +232,8 @@ internal fun DeleteDialog(ask: EventRules.DeleteAsk, isTask: Boolean, guestNotic
         else -> AlertDialog(
             onDismissRequest = onDismiss,
             title = { Text(title) },
-            text = if (ask == EventRules.DeleteAsk.WHOLE_SERIES || guestNotice != DeleteGuestNotice.NONE) {
-                {
-                    val series = if (ask == EventRules.DeleteAsk.WHOLE_SERIES) stringResource(R.string.cal_delete_series_text) else ""
-                    Text((series + guestsLine(guestNotice)).trim())
-                }
-            } else {
-                null
-            },
-            confirmButton = { TextButton(onClick = { onDelete(DeleteScope.ALL) }) { Text(stringResource(R.string.action_delete)) } },
+            text = bodyText,
+            confirmButton = { TextButton(onClick = { onDelete(DeleteScope.ALL) }, enabled = canDelete) { Text(stringResource(R.string.action_delete)) } },
             dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
         )
     }

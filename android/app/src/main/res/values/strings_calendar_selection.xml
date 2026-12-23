@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- Choosing entries in the agenda and the Tasks view -->
-    <string name="cal_delete_guests_told">You organise this and have guests: they are sent a cancellation.</string>
+    <string name="cal_delete_guests_told">You organise this meeting: a cancellation is sent to %1$s.</string>
     <string name="cal_sel_move_date">Move date</string>
     <string name="cal_sel_move_title">Move to</string>
     <string name="cal_sel_move_pick">Pick a date</string>
@@ -15,8 +15,24 @@
         <item quantity="other">%d of them repeat. Delete only the chosen repeats, or the whole series? This goes for all of them.</item>
     </plurals>
     <plurals name="cal_sel_delete_guests">
-        <item quantity="one">You organise %d of them and have guests: they are sent a cancellation, and Undo is not offered for it.</item>
-        <item quantity="other">You organise %d of them and have guests: they are sent a cancellation, and Undo is not offered for those.</item>
+        <item quantity="one">You organise %1$d of them: a cancellation is sent to %2$s, and Undo is not offered for it.</item>
+        <item quantity="other">You organise %1$d of them: a cancellation is sent to %2$s, and Undo is not offered for those.</item>
+    </plurals>
+    <plurals name="cal_sel_delete_guests_series_only">
+        <item quantity="one">Deleting the whole series sends a cancellation to %2$s (for %1$d meeting, no Undo). Deleting only the chosen tells nobody and offers Undo.</item>
+        <item quantity="other">Deleting the whole series sends a cancellation to %2$s (for %1$d meetings, no Undo). Deleting only the chosen tells nobody and offers Undo.</item>
+    </plurals>
+    <plurals name="cal_sel_delete_guests_chosen">
+        <item quantity="one">Only the chosen: sends a cancellation to %2$s (for %1$d meeting, no Undo).</item>
+        <item quantity="other">Only the chosen: sends a cancellation to %2$s (for %1$d meetings, no Undo).</item>
+    </plurals>
+    <plurals name="cal_sel_delete_guests_series">
+        <item quantity="one">Whole series: sends a cancellation to %2$s (for %1$d meeting, no Undo).</item>
+        <item quantity="other">Whole series: sends a cancellation to %2$s (for %1$d meetings, no Undo).</item>
+    </plurals>
+    <plurals name="cal_sel_delete_guests_chosen_past">
+        <item quantity="one">For only the chosen, %d is already over: guests are not told and Undo is offered.</item>
+        <item quantity="other">For only the chosen, %d are already over: guests are not told and Undo is offered.</item>
     </plurals>
     <plurals name="cal_sel_delete_invited">
         <item quantity="one">You were invited to %d of them: it is only taken off your own calendar, and the organiser is not told.</item>

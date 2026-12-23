@@ -35,6 +35,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -129,6 +130,11 @@ internal fun CalendarSelectionBar(
 @Composable
 internal fun DeleteSelectedDialog(request: DeleteRequest, onDelete: (CalendarSelectionRules.Scope) -> Unit, onDismiss: () -> Unit) {
     val s = request.summary
+    val notice = CalendarSelectionRules.batchGuestNotice(request.summary, request.chosenSummary)
+    val resources = LocalResources.current
+    val format = { guests: List<uniffi.kweb_core.UpdateGuest> ->
+        EventRules.guestNames(guests) { n -> resources.getString(R.string.cal_update_more, n) }
+    }
     val title = if (s.total == 1) stringResource(R.string.cal_sel_delete_title_one) else pluralStringResource(R.plurals.cal_sel_delete_title, s.total, s.total)
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -136,10 +142,61 @@ internal fun DeleteSelectedDialog(request: DeleteRequest, onDelete: (CalendarSel
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (s.repeating > 0) Text(pluralStringResource(R.plurals.cal_sel_delete_repeating, s.repeating, s.repeating))
-                if (s.organiser > 0) Text(pluralStringResource(R.plurals.cal_sel_delete_guests, s.organiser, s.organiser))
-                if (s.organiserPast > 0) Text(pluralStringResource(R.plurals.cal_sel_delete_guests_past, s.organiserPast, s.organiserPast))
+                when (notice) {
+                    is CalendarSelectionRules.BatchGuestNotice.None -> {
+                        if (notice.pastCount > 0) {
+                            Text(pluralStringResource(R.plurals.cal_sel_delete_guests_past, notice.pastCount, notice.pastCount))
+                        }
+                    }
+                    is CalendarSelectionRules.BatchGuestNotice.Told -> {
+                        Text(pluralStringResource(R.plurals.cal_sel_delete_guests, notice.organiserCount, notice.organiserCount, format(notice.guests)))
+                        if (notice.pastCount > 0) {
+                            val res = if (notice.pastOnlyInChosen) R.plurals.cal_sel_delete_guests_chosen_past else R.plurals.cal_sel_delete_guests_past
+                            Text(pluralStringResource(res, notice.pastCount, notice.pastCount))
+                        }
+                    }
+                    is CalendarSelectionRules.BatchGuestNotice.SeriesOnly -> {
+                        Text(
+                            pluralStringResource(
+                                R.plurals.cal_sel_delete_guests_series_only,
+                                notice.seriesOrganiserCount,
+                                notice.seriesOrganiserCount,
+                                format(notice.seriesGuests),
+                            ),
+                        )
+                    }
+                    is CalendarSelectionRules.BatchGuestNotice.ByScope -> {
+                        if (notice.chosenOrganiserCount > 0) {
+                            Text(
+                                pluralStringResource(
+                                    R.plurals.cal_sel_delete_guests_chosen,
+                                    notice.chosenOrganiserCount,
+                                    notice.chosenOrganiserCount,
+                                    format(notice.chosenGuests),
+                                ),
+                            )
+                        }
+                        if (notice.chosenPastCount > 0) {
+                            Text(pluralStringResource(R.plurals.cal_sel_delete_guests_chosen_past, notice.chosenPastCount, notice.chosenPastCount))
+                        }
+                        if (notice.seriesOrganiserCount > 0) {
+                            Text(
+                                pluralStringResource(
+                                    R.plurals.cal_sel_delete_guests_series,
+                                    notice.seriesOrganiserCount,
+                                    notice.seriesOrganiserCount,
+                                    format(notice.seriesGuests),
+                                ),
+                            )
+                        }
+                        if (notice.seriesPastCount > 0) {
+                            Text(pluralStringResource(R.plurals.cal_sel_delete_guests_past, notice.seriesPastCount, notice.seriesPastCount))
+                        }
+                    }
+                }
                 if (s.guest > 0) Text(pluralStringResource(R.plurals.cal_sel_delete_invited, s.guest, s.guest))
-                if (s.repeating == 0 && s.organiser == 0 && s.organiserPast == 0 && s.guest == 0) Text(stringResource(R.string.cal_sel_delete_plain))
+                val plain = s.repeating == 0 && notice is CalendarSelectionRules.BatchGuestNotice.None && notice.pastCount == 0 && s.guest == 0
+                if (plain) Text(stringResource(R.string.cal_sel_delete_plain))
             }
         },
         confirmButton = {
