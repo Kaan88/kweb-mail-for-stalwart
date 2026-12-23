@@ -41,6 +41,8 @@ data class EditState(
     val error: CalendarMessage? = null,
     /** The guests an update goes to, while the user is asked whether to send it; null when not asking. */
     val confirmGuests: List<UpdateGuest>? = null,
+    /** Only one occurrence of a repeating event is changed: what the form shows of the series, locked. Null otherwise. */
+    val locked: LockedValues? = null,
 ) {
     val dirty: Boolean get() = form != initial
 }
@@ -60,10 +62,14 @@ class EditEventViewModel(
     private val place: String? = null,
     /** The screen's saved state: a changed form is kept in it when Android ends the process (see [EventFormState]). */
     saved: SavedStateHandle? = null,
+    /** The occurrence that alone is changed (the user's own calendars only); null: the entry itself. */
+    recurrenceId: String? = null,
 ) : AndroidViewModel(app) {
-    private val backend = eventFormBackend({ session.core }, account)
-    private val saver = EventSaver(backend)
     private val stateFlow = MutableStateFlow(EditState(creating = eventId == null))
+    private val onlyOccurrence = recurrenceId.takeIf { account == null && eventId != null }
+    private val backend = onlyOccurrence?.let { OccurrenceFormBackend({ session.core }, it) { EventForms.toInput(stateFlow.value.initial!!) } }
+        ?: eventFormBackend({ session.core }, account)
+    private val saver = EventSaver(backend)
     private val doneChannel = Channel<Unit>(Channel.BUFFERED)
     private var loadJob: Job? = null
 
@@ -95,7 +101,11 @@ class EditEventViewModel(
                     backend.calendars() to eventId?.let { backend.event(it) }
                 }
                 val menu = FormChoices.calendars(all, detail?.input?.calendarId)
-                val loadedForm = if (detail != null) EventForms.fromInput(detail.input, detail.hasComplexRepeat) else null
+                val loadedForm = when {
+                    detail == null -> null
+                    onlyOccurrence != null -> OccurrenceRules.form(detail)
+                    else -> EventForms.fromInput(detail.input, detail.hasComplexRepeat)
+                }
                 val form = if (detail != null && loadedForm != null) {
                     EventPrefills.moveTo(loadedForm, startAt).let { f -> if (place.isNullOrBlank()) f else f.copy(location = place.trim()) }
                 } else {
@@ -120,6 +130,7 @@ class EditEventViewModel(
                         // What the form was opened with is the way it was loaded, except a start the caller asked for: that is a change.
                         initial = if (back != null) back.second ?: back.first else loadedForm ?: form,
                         calendars = menu,
+                        locked = detail?.takeIf { onlyOccurrence != null }?.let { d -> OccurrenceRules.lockedValues(d, menu) },
                     )
                 }
             } catch (e: CancellationException) {
@@ -139,7 +150,10 @@ class EditEventViewModel(
      * save sends the form as it was when Save was tapped, and the screen closes after it, so a change then would be lost.
      */
     fun edit(change: (EventForm) -> EventForm) = stateFlow.update { state ->
-        val changed = ovh.kweb.mail.ui.FormEdits.changed(state.saving, state.form, change)
+        val changed = ovh.kweb.mail.ui.FormEdits.changed(state.saving, state.form) { form ->
+            val next = change(form)
+            if (state.locked != null && state.initial != null) OccurrenceRules.keepLocked(state.initial, next) else next
+        }
         if (changed === state.form) state else state.copy(form = changed, error = null)
     }
 

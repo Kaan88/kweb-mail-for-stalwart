@@ -48,6 +48,8 @@ sealed interface Route {
         val startAt: String? = null,
         /** A place or meeting link the assistant found for the entry that is being changed: the form opens with it, the user saves it himself. */
         val place: String? = null,
+        /** The occurrence of a repeating event that alone is changed; null: the entry itself, all its repeats with it. */
+        val recurrenceId: String? = null,
     ) : Route
 
     /** The contacts: the third root beside the mail list and the agenda. */

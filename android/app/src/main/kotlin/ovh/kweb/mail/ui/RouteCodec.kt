@@ -33,6 +33,7 @@ object RouteCodec {
                 if (route.account != null) return null
                 mapOf(
                     "r" to "EditEvent", "event" to route.eventId, "startHint" to route.startHint, "startAt" to route.startAt, "place" to route.place,
+                    "occurrence" to route.recurrenceId,
                     "prefill" to route.prefill?.let { mapOf("title" to it.title, "start" to it.start, "allDay" to it.allDay, "isTask" to it.isTask, "minutes" to it.durationMinutes.toLong()) },
                 )
             }
@@ -74,6 +75,7 @@ object RouteCodec {
                 },
                 startAt = o("startAt"),
                 place = o("place"),
+                recurrenceId = o("occurrence"),
             )
             "Contact" -> Route.Contact(s("contact"))
             "EditContact" -> Route.EditContact(o("contact"), prefill = o("email")?.let { Address(o("name").orEmpty(), it) })
