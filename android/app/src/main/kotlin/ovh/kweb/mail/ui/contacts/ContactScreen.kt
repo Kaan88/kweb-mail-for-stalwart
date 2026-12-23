@@ -70,6 +70,7 @@ import ovh.kweb.mail.ui.calendar.rememberLocale
 import ovh.kweb.mail.ui.list.Groups
 import ovh.kweb.mail.ui.list.MailRow
 import ovh.kweb.mail.ui.list.Preview
+import ovh.kweb.mail.ui.list.ReplyMarkRules
 import ovh.kweb.mail.ui.list.RowContent
 import ovh.kweb.mail.ui.list.Sender
 import uniffi.kweb_core.Address
@@ -307,4 +308,5 @@ private fun rowContent(m: MessageHeader, unknown: String): RowContent = RowConte
     unread = m.isUnread,
     flagged = m.isFlagged,
     hasAttachment = m.hasAttachment,
+    replyMark = ReplyMarkRules.forMessage(m),
 )

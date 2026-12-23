@@ -214,7 +214,7 @@
     <string name="chat_unsubscribe_q">Leave this mailing list?</string>
     <string name="chat_unsubscribed">Asked to leave the list</string>
     <string name="chat_unsubscribe_request">A one-click request to %1$s</string>
-    <string name="chat_unsubscribe_mail">A mail to %1$s, from your default address (if the request is refused or not offered)</string>
+    <string name="chat_unsubscribe_mail">A mail to %1$s, from the address the mail came to (if the request is refused or not offered)</string>
     <string name="chat_unsubscribe_warning">This sends a request to the list and cannot be undone. It is sent only when you tap Approve.</string>
     <plurals name="chat_block_filters_on">
         <item quantity="one">Your filters are switched on too: %d other rule starts running</item>

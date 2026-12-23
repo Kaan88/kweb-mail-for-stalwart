@@ -210,7 +210,9 @@ mod tests {
 
     #[test]
     fn system_keywords_are_not_labels() {
-        for k in ["$seen", "$label1", "\\seen", "seen", "answered", "draft", "junk", "nonjunk"] {
+        for k in
+            ["$seen", "$answered", "$forwarded", "$label1", "\\seen", "seen", "answered", "draft", "junk", "nonjunk"]
+        {
             assert!(is_system(k), "{k}");
         }
         assert!(!is_system("work") && !is_system("kweb-576f726b"));

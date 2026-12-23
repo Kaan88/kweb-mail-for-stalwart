@@ -1075,6 +1075,15 @@ impl Core {
         compose::suggest(&self.store, &self.account_id()?, &text, limit)
     }
 
+    /// Display names from this account's cached contacts for the given addresses (trimmed,
+    /// case-insensitive). Returned entries carry the lower-case trimmed address in `email` and
+    /// the contact's display name in `name`; addresses with no named contact are omitted.
+    /// Display only, from the local cache, never touches the network or another account.
+    pub fn contact_names(&self, emails: Vec<String>) -> Result<Vec<Address>> {
+        let found = self.store.contact_names_for(&self.account_id()?, &emails)?;
+        Ok(found.into_iter().map(|(email, name)| Address { name, email }).collect())
+    }
+
     /// How much of the account's storage is used (network).
     pub fn quota(&self) -> Result<Vec<Quota>> {
         self.with_connection(|conn| async move { conn.quotas().await })
@@ -2634,8 +2643,9 @@ impl Core {
 
     /// Leaves the list: the one-click request when the list takes one (an https POST from the
     /// core, no redirects followed, nothing of the user's sent along), else the request by
-    /// mail, sent from the user's default address like any message. Neither possible is
-    /// `Error::Invalid`; a list that refuses or cannot be reached is `Error::Temporary`.
+    /// mail, sent from the identity the message came to (or the user's default identity when
+    /// none matches) like any message. Neither possible is `Error::Invalid`; a list that refuses
+    /// or cannot be reached is `Error::Temporary`.
     pub fn unsubscribe(&self, message_id: String) -> Result<()> {
         let options = self.unsubscribe_options(&message_id)?;
         // The request goes out of the core and no lock is held while it does.
@@ -2653,7 +2663,7 @@ impl Core {
                 (false, false) => "This message has no way to leave the list.",
             }));
         };
-        self.send_unsubscribe_mail(mail)
+        self.send_unsubscribe_mail(&message_id, mail)
     }
 
     /// The user's labels, by name. Kept in the account's own settings on this device and
@@ -2817,16 +2827,29 @@ impl Core {
         Ok(crate::unsubscribe::read(&urls, post.as_deref()))
     }
 
-    /// The request by mail: a plain message from the default address, with no delay.
-    fn send_unsubscribe_mail(&self, mail: crate::unsubscribe::MailRequest) -> Result<()> {
-        if self.store.identities_list(&self.account_id()?)?.is_empty() {
+    /// The request by mail: a plain message from the identity the mail came to (chosen as a reply
+    /// chooses it; else the default identity), with no delay.
+    fn send_unsubscribe_mail(&self, message_id: &str, mail: crate::unsubscribe::MailRequest) -> Result<()> {
+        let account_id = self.account_id()?;
+        self.refresh_identities_for_draft(&account_id);
+        let identities = self.ordered_identities(&account_id)?;
+        if identities.is_empty() {
             return Err(Error::invalid("The account has no address to send from."));
         }
-        let mut draft = self.new_draft(DraftKind::New, "UTC".into())?;
+        let identity = match self.source(&account_id, message_id) {
+            Ok((header, body)) => {
+                let delivered = self.delivered_to(&identities, &header, &body);
+                compose::reply_identity(&body, &identities, Some(&delivered))
+            }
+            Err(_) => identities.first(),
+        };
+        let (id, at) = (compose::new_id()?, now());
+        let mut draft = compose::plain_from(identity, id.clone(), at);
         draft.to = vec![Address { name: String::new(), email: mail.to }];
         draft.subject = mail.subject;
         draft.body = mail.body;
-        let id = draft.id.clone();
+        draft.protection = self.starting_protection(&account_id, &draft.identity_id, false);
+        self.store.draft_insert_quoted(&account_id, &draft, None, None, false)?;
         self.send(draft, 0).map(drop).inspect_err(|_| {
             // Nothing was sent: the blank draft must not stay behind in Drafts.
             let _ = self.discard_draft(id);

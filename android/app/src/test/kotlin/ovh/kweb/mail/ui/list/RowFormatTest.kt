@@ -8,6 +8,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import uniffi.kweb_core.Address
+import uniffi.kweb_core.MessageHeader
+import uniffi.kweb_core.ThreadRow
 
 class RowFormatTest {
     private val zone = ZoneId.of("UTC")
@@ -99,5 +101,68 @@ class RowFormatTest {
         assertEquals("Monday is fine.", Preview.snippet("Monday is fine. On Mon, 3 Nov 2026, Ann wrote: > Shall we ship?"))
         assertEquals("Thanks", Preview.snippet("> old\nThanks"))
         assertEquals("It went on and on", Preview.snippet("It went on and on"))
+    }
+
+    @Test
+    fun replyMarkPicksAnsweredForwardedBothOrNone() {
+        assertNull(ReplyMarkRules.pick(answered = false, forwarded = false))
+        assertEquals(ReplyMark.ANSWERED, ReplyMarkRules.pick(answered = true, forwarded = false))
+        assertEquals(ReplyMark.FORWARDED, ReplyMarkRules.pick(answered = false, forwarded = true))
+        assertEquals(ReplyMark.BOTH, ReplyMarkRules.pick(answered = true, forwarded = true))
+    }
+
+    @Test
+    fun replyMarkReadsMessageHeaderAndThreadRow() {
+        val plain = MessageHeader("m1", "t1", listOf("in"), "Ann", "ann@x.org", emptyList(), "Hi", "", 0, false, false, false, 1u)
+        val answered = plain.copy(isAnswered = true)
+        val forwarded = plain.copy(isForwarded = true)
+        val both = plain.copy(isAnswered = true, isForwarded = true)
+        assertNull(ReplyMarkRules.forMessage(plain))
+        assertEquals(ReplyMark.ANSWERED, ReplyMarkRules.forMessage(answered))
+        assertEquals(ReplyMark.FORWARDED, ReplyMarkRules.forMessage(forwarded))
+        assertEquals(ReplyMark.BOTH, ReplyMarkRules.forMessage(both))
+
+        // Conversation row uses thread-level flags (like star and unread), even when the newest message itself has neither.
+        val thread = ThreadRow(
+            newest = plain,
+            messageIds = listOf("m0", "m1"),
+            unreadCount = 0u,
+            isFlagged = false,
+            hasAttachment = false,
+            senders = listOf("Ann"),
+            isAnswered = true,
+            isForwarded = true,
+        )
+        assertEquals(ReplyMark.BOTH, ReplyMarkRules.forThread(thread))
+    }
+
+    @Test
+    fun senderDisplayUsesContactNameOnlyWhenHeaderHasNoName() {
+        val contacts = Sender.contactNamesMap(
+            listOf(
+                Address("Ann Smith", "ann@example.org"),
+                Address("Second Ann", "ANN@example.org"),
+                Address("  Bo Trim  ", "  BO@Example.ORG  "),
+                Address("   ", "blank@example.org"),
+            ),
+        )
+        // Exact match and trimmed case-insensitive match.
+        assertEquals("Ann Smith", Sender.displayLabel("", "ann@example.org", contacts))
+        assertEquals("Ann Smith", Sender.displayLabel("   ", "  ANN@EXAMPLE.ORG ", contacts))
+        assertEquals("Bo Trim", Sender.displayLabel("", "bo@example.org", contacts))
+        assertEquals("A", Sender.displayInitial("", "ann@example.org", contacts))
+        // Given name from the mail always wins over the contact's name.
+        assertEquals("Header Name", Sender.displayLabel("Header Name", "ann@example.org", contacts))
+        assertEquals("H", Sender.displayInitial("Header Name", "ann@example.org", contacts))
+        // No match or blank contact name falls back to the bare address.
+        assertEquals("other@example.org", Sender.displayLabel("", "other@example.org", contacts))
+        assertEquals("blank@example.org", Sender.displayLabel("", "blank@example.org", contacts))
+        assertNull(Sender.displayLabel("", "   ", contacts))
+
+        // Only messages without a given name are collected for the batch lookup, distinct by key.
+        val m1 = MessageHeader("1", "t1", listOf("in"), "", "ann@example.org", emptyList(), "s", "", 0, false, false, false, 1u)
+        val m2 = MessageHeader("2", "t2", listOf("in"), "", " ANN@EXAMPLE.ORG ", emptyList(), "s", "", 0, false, false, false, 1u)
+        val m3 = MessageHeader("3", "t3", listOf("in"), "Given", "given@example.org", emptyList(), "s", "", 0, false, false, false, 1u)
+        assertEquals(listOf("ann@example.org"), Sender.namelessEmails(listOf(m1, m2, m3)))
     }
 }

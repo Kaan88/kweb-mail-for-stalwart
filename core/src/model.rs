@@ -56,6 +56,12 @@ pub struct MessageHeader {
     pub is_flagged: bool,
     pub has_attachment: bool,
     pub size: u64,
+    /// `$answered` keyword.
+    #[uniffi(default = false)]
+    pub is_answered: bool,
+    /// `$forwarded` keyword.
+    #[uniffi(default = false)]
+    pub is_forwarded: bool,
 }
 
 /// Something the user did that the server has to hear about. Queued when offline.
@@ -120,6 +126,12 @@ pub struct ThreadRow {
     pub has_attachment: bool,
     /// The distinct senders, oldest first: display name, or the address when there is none.
     pub senders: Vec<String>,
+    /// Any of them has `$answered`.
+    #[uniffi(default = false)]
+    pub is_answered: bool,
+    /// Any of them has `$forwarded`.
+    #[uniffi(default = false)]
+    pub is_forwarded: bool,
 }
 
 /// A file carried by a message.
@@ -1210,7 +1222,8 @@ pub enum AiChange {
     },
     /// Leaving the list that sent `messages` (one message): a one-click request to the host
     /// `one_click_host` when the list takes one, else (or when that is refused) a mail to
-    /// `mail_to` from the user's default address. Sends a request; cannot be undone.
+    /// `mail_to` from the address the message came to (or the default identity). Sends a request;
+    /// cannot be undone.
     Unsubscribe {
         messages: Vec<AiMessageRef>,
         one_click_host: Option<String>,

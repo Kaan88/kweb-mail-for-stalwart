@@ -15,12 +15,17 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ovh.kweb.mail.background.Background
 import ovh.kweb.mail.ui.SessionState
+import ovh.kweb.mail.ui.list.Sender
 import uniffi.kweb_core.MessageHeader
 
 sealed interface LabelResults {
     data object Loading : LabelResults
 
-    data class Found(val messages: List<MessageHeader>, val fromCache: Boolean) : LabelResults
+    data class Found(
+        val messages: List<MessageHeader>,
+        val fromCache: Boolean,
+        val contactNames: Map<String, String> = emptyMap(),
+    ) : LabelResults
 
     data object Failed : LabelResults
 }
@@ -62,8 +67,11 @@ class LabelViewModel(app: Application, private val session: AccountSession) : An
         val mine = ticket.incrementAndGet()
         job?.cancel()
         job = viewModelScope.launch {
-            val result = try {
-                withContext(Dispatchers.IO) { extras.labelMessages(id, LIMIT) }
+            val (result, contactNames) = try {
+                withContext(Dispatchers.IO) {
+                    val found = extras.labelMessages(id, LIMIT)
+                    found to lookupContactNames(session.core, found.messages)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -74,9 +82,15 @@ class LabelViewModel(app: Application, private val session: AccountSession) : An
             }
             // A newer question was started while the core was answering this one.
             if (mine != ticket.get()) return@launch
-            stateFlow.value = LabelResults.Found(result.messages, result.fromCache)
+            stateFlow.value = LabelResults.Found(result.messages, result.fromCache, contactNames)
             labels.load(result.messages.map { it.id })
         }
+    }
+
+    private fun lookupContactNames(core: uniffi.kweb_core.Core, messages: List<MessageHeader>): Map<String, String> {
+        val missing = Sender.namelessEmails(messages)
+        if (missing.isEmpty()) return emptyMap()
+        return runCatching { Sender.contactNamesMap(core.contactNames(missing)) }.getOrDefault(emptyMap())
     }
 
     /** Re-reads the rows on screen from the cache; mail that no longer carries the label drops out. Never asks the server. */
@@ -85,16 +99,22 @@ class LabelViewModel(app: Application, private val session: AccountSession) : An
         val shown = stateFlow.value as? LabelResults.Found ?: return
         val mine = ticket.get()
         try {
-            val (fresh, index) = withContext(Dispatchers.IO) {
+            val (fresh, index, contactNames) = withContext(Dispatchers.IO) {
                 val core = session.core
                 val rows = shown.messages.mapNotNull { core.message(it.id) }
-                rows to LabelRules.index(rows.map { it.id }, extras.messageLabels(rows.map { it.id }))
+                Triple(
+                    rows,
+                    LabelRules.index(rows.map { it.id }, extras.messageLabels(rows.map { it.id })),
+                    lookupContactNames(core, rows),
+                )
             }
             val keep = LabelRules.stillCarrying(fresh.map { it.id }, index, id).toSet()
             val rows = fresh.filter { it.id in keep }
             // A server answer or another screen state may have replaced these rows meanwhile.
             if (mine != ticket.get() || stateFlow.value !== shown) return
-            if (rows != shown.messages) stateFlow.value = shown.copy(messages = rows)
+            if (rows != shown.messages || contactNames != shown.contactNames) {
+                stateFlow.value = shown.copy(messages = rows, contactNames = contactNames)
+            }
             labels.load(rows.map { it.id })
         } catch (e: CancellationException) {
             throw e

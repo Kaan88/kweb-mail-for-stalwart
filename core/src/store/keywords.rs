@@ -159,6 +159,8 @@ mod tests {
             is_flagged: false,
             has_attachment: false,
             size: 1,
+            is_answered: false,
+            is_forwarded: false,
         }
     }
 
@@ -251,5 +253,72 @@ mod tests {
         assert!(st.message_keywords(A, &strs(&["m1"])).unwrap().is_empty());
         assert_eq!(st.get_state(A, "Email").unwrap(), Some("s1".into()));
         assert_eq!(st.get_state(A, "Mailbox").unwrap(), Some("s2".into()));
+    }
+
+    #[test]
+    fn answered_and_forwarded_round_trip_through_the_cache_and_threads() {
+        let st = store();
+        let mut a = msg("a", 10);
+        a.thread_id = "t1".into();
+        a.is_answered = true;
+        let mut b = msg("b", 20);
+        b.thread_id = "t1".into();
+        b.is_forwarded = true;
+        let mut c = msg("c", 30);
+        c.thread_id = "t2".into();
+        c.is_answered = true;
+        c.is_forwarded = true;
+
+        // Round trip through upsert_messages_with_keywords (the sync path).
+        st.upsert_messages_with_keywords(
+            A,
+            &[a.clone(), b.clone(), c.clone()],
+            &kw(&[("a", &["$answered", "work"]), ("b", &["$forwarded", "work"]), ("c", &["$answered", "$forwarded"])]),
+        )
+        .unwrap();
+
+        let got_a = st.get_message(A, "a").unwrap().unwrap();
+        assert!(got_a.is_answered && !got_a.is_forwarded);
+        let got_b = st.get_message(A, "b").unwrap().unwrap();
+        assert!(!got_b.is_answered && got_b.is_forwarded);
+        let got_c = st.get_message(A, "c").unwrap().unwrap();
+        assert!(got_c.is_answered && got_c.is_forwarded);
+
+        // Lists, conversations, search and label lists all carry the marks.
+        let listed = st.list_messages(A, "inbox", 10, 0).unwrap();
+        assert_eq!(
+            listed.iter().map(|m| (m.id.as_str(), m.is_answered, m.is_forwarded)).collect::<Vec<_>>(),
+            [("c", true, true), ("b", false, true), ("a", true, false)]
+        );
+        let thread = st.thread_messages(A, "t1").unwrap();
+        assert_eq!(
+            thread.iter().map(|m| (m.id.as_str(), m.is_answered, m.is_forwarded)).collect::<Vec<_>>(),
+            [("a", true, false), ("b", false, true)]
+        );
+        let threads = st.list_threads(A, "inbox", crate::model::ListFilter::All, 10, 0).unwrap();
+        assert_eq!(threads.len(), 2);
+        // Conversation t1 has one answered and one forwarded message: the row carries both, like star and unread.
+        let t1 = threads.iter().find(|r| r.newest.thread_id == "t1").unwrap();
+        assert!(t1.is_answered && t1.is_forwarded);
+        assert!(!t1.newest.is_answered && t1.newest.is_forwarded);
+
+        let searched = st.search_messages(A, "subject", None, 10).unwrap();
+        assert!(searched.iter().find(|m| m.id == "a").unwrap().is_answered);
+        let labeled = st.messages_with_keyword(A, "work", 10).unwrap();
+        assert!(labeled.iter().find(|m| m.id == "b").unwrap().is_forwarded);
+
+        // Plain upsert_messages also preserves the flags and leaves user labels alone.
+        let mut a2 = msg("a", 10);
+        a2.is_answered = false;
+        a2.is_forwarded = true;
+        st.upsert_messages(A, &[a2]).unwrap();
+        let got_a2 = st.get_message(A, "a").unwrap().unwrap();
+        assert!(!got_a2.is_answered && got_a2.is_forwarded);
+        assert!(st.message_keywords(A, &strs(&["a"])).unwrap()["a"].contains(&"work".to_string()));
+
+        // Neither keyword ever shows up as a label.
+        let found = st.known_keywords(A).unwrap();
+        let labels = crate::labels::merge(Vec::new(), &std::collections::HashSet::new(), &found);
+        assert_eq!(labels.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(), ["work"]);
     }
 }

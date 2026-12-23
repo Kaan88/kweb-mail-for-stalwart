@@ -51,6 +51,8 @@ fn mail(id: &str, from: &str, subject: &str, preview: &str, received: i64) -> Me
         is_flagged: false,
         has_attachment: false,
         size: 1200,
+        is_answered: false,
+        is_forwarded: false,
     }
 }
 

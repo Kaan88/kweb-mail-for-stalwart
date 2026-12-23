@@ -90,6 +90,15 @@ pub fn android_id(message_id: &str) -> i32 {
     (FIRST_MAIL_ID + hash % span) as i32
 }
 
+/// Display sender for a notification: the mail's own name when given, else a cached contact's
+/// name for that address, else the bare address.
+fn sender_for_notification(m: &MessageHeader, contact_names: &HashMap<String, String>) -> String {
+    if !m.from_name.trim().is_empty() {
+        return m.from_name.clone();
+    }
+    contact_names.get(&m.from_email.trim().to_lowercase()).cloned().unwrap_or_else(|| m.from_email.clone())
+}
+
 /// The notification of one message, on the default route.
 fn notification_for(m: &MessageHeader, silent: bool) -> MailNotification {
     MailNotification {
@@ -178,8 +187,18 @@ pub fn run(store: &Store, account: &Account, on_screen: OnScreen, now: i64) -> R
     );
     let shown_routes = store.shown_routes(&account.id)?;
     let shown: Vec<String> = store.shown_list(&account.id)?.into_iter().map(|(id, _)| id).collect();
+    let nameless: Vec<String> = desired
+        .iter()
+        .filter(|m| m.from_name.trim().is_empty() && !m.from_email.trim().is_empty())
+        .map(|m| m.from_email.clone())
+        .collect();
+    let contact_names = store.contact_names_for(&account.id, &nameless)?;
+    let by_id: HashMap<&str, &MessageHeader> = desired.iter().map(|m| (m.id.as_str(), m)).collect();
     let mut plan = plan(&desired, &shown, on_screen);
     for n in &mut plan.post {
+        if let Some(m) = by_id.get(n.message_id.as_str()) {
+            n.from = sender_for_notification(m, &contact_names);
+        }
         let route = routes.get(&n.message_id).cloned().unwrap_or_default();
         n.quiet = route.quiet;
         n.address = route.address;
@@ -198,6 +217,7 @@ pub fn run(store: &Store, account: &Account, on_screen: OnScreen, now: i64) -> R
             continue;
         }
         let mut n = notification_for(m, true);
+        n.from = sender_for_notification(m, &contact_names);
         (n.quiet, n.address) = (route.quiet, route.address);
         plan.post.push(n);
     }
@@ -264,6 +284,8 @@ mod store_tests {
             is_flagged: false,
             has_attachment: false,
             size: 1,
+            is_answered: false,
+            is_forwarded: false,
         }
     }
 
@@ -760,6 +782,8 @@ mod tests {
             is_flagged: false,
             has_attachment: false,
             size: 1024,
+            is_answered: false,
+            is_forwarded: false,
         }
     }
 
@@ -842,5 +866,73 @@ mod tests {
         for id in ["", "a", "M0123456789abcdef", "ÿ", "zzzzzzzzzzzzzzzzzzzzzzzz"] {
             assert!(android_id(id) >= FIRST_MAIL_ID as i32, "{id}");
         }
+    }
+
+    #[test]
+    fn notification_uses_cached_contact_name_for_nameless_sender_only() {
+        let store = Store::open_in_memory().unwrap();
+        let account = Account {
+            id: "acc".into(),
+            server_url: "https://mail.example.org".into(),
+            username: "kaan".into(),
+            signed_in_at: 1_800_000_000,
+        };
+        store.save_account(&account).unwrap();
+        let other = Account { id: "other".into(), ..account.clone() };
+        store.save_account(&other).unwrap();
+        store
+            .upsert_mailboxes(
+                &account.id,
+                &[crate::model::Mailbox {
+                    id: "inbox".into(),
+                    name: "Inbox".into(),
+                    role: Some("inbox".into()),
+                    parent_id: None,
+                    sort_order: 0,
+                    total_emails: 0,
+                    unread_emails: 0,
+                    notify: false,
+                }],
+            )
+            .unwrap();
+        let card = |id: &str, name: &str, email: &str| {
+            crate::contacts::Entry::new(
+                id.into(),
+                crate::model::Contact {
+                    address_book_id: "ab".into(),
+                    name: name.into(),
+                    given_name: String::new(),
+                    family_name: String::new(),
+                    organization: String::new(),
+                    emails: vec![crate::model::Labeled { label: String::new(), value: email.into() }],
+                    phones: Vec::new(),
+                    addresses: Vec::new(),
+                    notes: String::new(),
+                },
+            )
+        };
+        store.contact_cards_replace(&account.id, &[card("c1", "Merve Contact", "merve@example.org")], 0).unwrap();
+        store.contact_cards_replace(&other.id, &[card("c2", "Other Contact", "stranger@example.org")], 0).unwrap();
+
+        let mut nameless = mail("m1");
+        nameless.from_name.clear();
+        nameless.from_email = " MERVE@EXAMPLE.ORG ".into();
+        nameless.received_at = 1_800_000_010;
+        let mut named = mail("m2");
+        named.from_name = "Header Name".into();
+        named.from_email = "merve@example.org".into();
+        named.received_at = 1_800_000_020;
+        let mut other_acc = mail("m3");
+        other_acc.from_name.clear();
+        other_acc.from_email = "stranger@example.org".into();
+        other_acc.received_at = 1_800_000_030;
+        store.upsert_messages(&account.id, &[nameless, named, other_acc]).unwrap();
+
+        let p = run(&store, &account, OnScreen::Unknown, 1_800_000_100).unwrap();
+        let by_id: HashMap<&str, &str> = p.post.iter().map(|n| (n.message_id.as_str(), n.from.as_str())).collect();
+        assert_eq!(by_id.get("m1"), Some(&"Merve Contact"));
+        assert_eq!(by_id.get("m2"), Some(&"Header Name"), "mail's given name wins");
+        assert_eq!(by_id.get("m3"), Some(&"stranger@example.org"), "other account's contact is not used");
+        assert_eq!(store.get_message(&account.id, "m1").unwrap().unwrap().from_name, "");
     }
 }

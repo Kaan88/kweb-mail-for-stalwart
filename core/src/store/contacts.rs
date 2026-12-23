@@ -2,9 +2,10 @@
 //! offline. The cards also feed the recipient suggestions (the `contacts` table), so a contact
 //! the user just added or removed is seen there at once.
 
+use std::collections::{HashMap, HashSet};
 use std::sync::MutexGuard;
 
-use rusqlite::{params, Transaction};
+use rusqlite::{params, Connection, Transaction};
 
 use super::Store;
 use crate::{
@@ -30,24 +31,69 @@ fn json_error(e: serde_json::Error) -> Error {
 
 /// Makes the suggestions the mail addresses of the cards, in the order of the cards. A card
 /// with no name of its own (the contact's name is then one of its addresses) suggests the
-/// address alone.
+/// address alone. When two contacts hold the same address, the first named contact in server
+/// order (broken by card id) wins; an earlier unnamed card does not hide a later named one.
 fn rebuild_suggestions(tx: &Transaction, account_id: &str) -> Result<()> {
     tx.execute("DELETE FROM contacts WHERE account_id = ?1", [account_id])?;
     let mut cards = tx.prepare("SELECT contact_json FROM contact_cards WHERE account_id = ?1 ORDER BY position, id")?;
-    let mut insert =
-        tx.prepare("INSERT OR IGNORE INTO contacts (account_id, email, name, position) VALUES (?1, ?2, ?3, ?4)")?;
+    let mut insert = tx.prepare(
+        "INSERT INTO contacts (account_id, email, name, position) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(account_id, email) DO UPDATE SET name = excluded.name
+         WHERE contacts.name = '' AND excluded.name != ''",
+    )?;
     let mut position = 0_i64;
     for json in cards.query_map([account_id], |r| r.get::<_, String>(0))? {
         // An unreadable row (written by another version of the app) is skipped.
         let Ok(contact) = serde_json::from_str::<Contact>(&json?) else { continue };
-        let named = !contact.emails.iter().any(|e| e.value == contact.name);
+        let named = !contact.emails.iter().any(|e| e.value.trim().eq_ignore_ascii_case(contact.name.trim()));
         for email in &contact.emails {
-            let name = if named { contact.name.as_str() } else { "" };
-            insert.execute(params![account_id, email.value, name, position])?;
+            let addr = email.value.trim();
+            if addr.is_empty() {
+                continue;
+            }
+            let name = if named { contact.name.trim() } else { "" };
+            insert.execute(params![account_id, addr, name, position])?;
             position += 1;
         }
     }
     Ok(())
+}
+
+/// Display names from `account_id`'s cached contacts for `emails` (trimmed, case-insensitive).
+/// Keyed by trimmed lower-case address; addresses without a named contact are omitted.
+///
+/// One query for the whole batch using `contacts`'s `(account_id, email COLLATE NOCASE)` primary
+/// key. When two contacts share an address, the first named contact in server order (broken by
+/// card id, as [`rebuild_suggestions`] builds the table) wins.
+pub(super) fn contact_names_in(c: &Connection, account_id: &str, emails: &[String]) -> Result<HashMap<String, String>> {
+    let mut wanted: Vec<String> = Vec::new();
+    let mut seen = HashSet::new();
+    for email in emails {
+        let key = email.trim().to_lowercase();
+        if !key.is_empty() && seen.insert(key.clone()) {
+            wanted.push(key);
+        }
+    }
+    if wanted.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let json = serde_json::to_string(&wanted).map_err(json_error)?;
+    let mut stmt = c.prepare_cached(
+        "SELECT email, name FROM contacts
+         WHERE account_id = ?1 AND name != ''
+           AND email IN (SELECT value FROM json_each(?2))",
+    )?;
+    let rows = stmt.query_map(params![account_id, json], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    let mut out = HashMap::new();
+    for row in rows {
+        let (email, name) = row?;
+        let key = email.trim().to_lowercase();
+        let name = name.trim();
+        if !key.is_empty() && !name.is_empty() {
+            out.entry(key).or_insert_with(|| name.to_string());
+        }
+    }
+    Ok(out)
 }
 
 fn insert_card(tx: &Transaction, account_id: &str, position: i64, e: &Entry) -> Result<()> {
@@ -162,6 +208,16 @@ impl Store {
             let json = stmt.query_map([account_id, id], |r| r.get::<_, String>(0))?.next().transpose()?;
             Ok(json.and_then(|j| serde_json::from_str(&j).ok()))
         })
+    }
+
+    /// Display names from this account's cached contacts for `emails` (trimmed, case-insensitive).
+    /// Keyed by trimmed lower-case address; addresses without a named contact are omitted.
+    ///
+    /// When two contacts share an address, the first named contact in server order (broken by
+    /// card id) wins. One query for the whole batch, from the cache only; never touches another
+    /// account.
+    pub fn contact_names_for(&self, account_id: &str, emails: &[String]) -> Result<HashMap<String, String>> {
+        self.read(|c| contact_names_in(c, account_id, emails))
     }
 
     /// Every cached card as the list needs it, in the order of the list: by name, then by id.

@@ -101,7 +101,11 @@ fun LabelScreen(route: Route.Label, onBack: () -> Unit, onOpen: (threadId: Strin
                             ) {
                                 itemsIndexed(results.messages, key = { _, message -> message.id }) { index, message ->
                                     MailRow(
-                                        messageRowContent(message, LabelRules.namesOf(labels.byMessage[message.id], labels.labels)),
+                                        messageRowContent(
+                                            message,
+                                            LabelRules.namesOf(labels.byMessage[message.id], labels.labels),
+                                            contactNames = results.contactNames,
+                                        ),
                                         onClick = { onOpen(message.threadId, message.id) },
                                         shape = Groups.shape(index, results.messages.size),
                                     )

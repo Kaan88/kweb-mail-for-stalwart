@@ -2360,6 +2360,8 @@ pub(crate) mod fake {
             is_flagged: false,
             has_attachment: false,
             size: 100,
+            is_answered: false,
+            is_forwarded: false,
         }
     }
 

@@ -7,6 +7,8 @@ import java.time.format.FormatStyle
 import java.time.temporal.ChronoUnit
 import java.util.Locale
 import uniffi.kweb_core.Address
+import uniffi.kweb_core.MessageHeader
+import uniffi.kweb_core.ThreadRow
 
 /** The time at the right of a message row. */
 object RowTime {
@@ -48,8 +50,40 @@ object Preview {
 
 /** The sender as a row shows it. */
 object Sender {
+    /** Key for matching an address against cached contact display names (trimmed, lower case). */
+    fun emailKey(email: String): String = email.trim().lowercase(Locale.ROOT)
+
+    /** Turns the core's batch `contactNames` answer into a lower-case address to display name map. */
+    fun contactNamesMap(entries: List<Address>): Map<String, String> = buildMap {
+        for (entry in entries) {
+            val key = emailKey(entry.email)
+            val name = entry.name.trim()
+            if (key.isNotEmpty() && name.isNotEmpty()) putIfAbsent(key, name)
+        }
+    }
+
+    /** Distinct sender addresses in [messages] whose mail header gave no name, for one batch lookup per page. */
+    fun namelessEmails(messages: List<MessageHeader>): List<String> =
+        messages.asSequence()
+            .filter { it.fromName.isBlank() && it.fromEmail.isNotBlank() }
+            .map { it.fromEmail.trim() }
+            .distinctBy { emailKey(it) }
+            .toList()
+
     /** The display name, or the address when the server gave no name, or null when neither exists. */
     fun label(name: String, email: String): String? = name.trim().ifEmpty { email.trim() }.ifEmpty { null }
+
+    /**
+     * Display-only sender label: the name the mail gave wins; when the mail gave none, the user's
+     * own contact's name for that exact address (trimmed, case-insensitive) stands in; else the address.
+     */
+    fun displayLabel(name: String, email: String, contactNames: Map<String, String>): String? {
+        val given = name.trim()
+        if (given.isNotEmpty()) return given
+        val contact = contactNames[emailKey(email)]?.trim().orEmpty()
+        if (contact.isNotEmpty()) return contact
+        return email.trim().ifEmpty { null }
+    }
 
     /** First letter or digit of the sender, upper case, for the round avatar; "?" when there is none. */
     fun initial(name: String, email: String): String {
@@ -62,6 +96,10 @@ object Sender {
         }
         return "?"
     }
+
+    /** Avatar initial using [displayLabel] (given name, else contact name, else address). */
+    fun displayInitial(name: String, email: String, contactNames: Map<String, String>): String =
+        initial(displayLabel(name, email, contactNames).orEmpty(), "")
 }
 
 /** The line above a conversation's subject. The words around the names ("To: ") are the screen's. */
@@ -85,4 +123,23 @@ object SenderLine {
 
     /** " · n" after the names when the conversation has more than one message. */
     fun withCount(text: String, messageCount: Int): String = if (messageCount > 1) "$text · $messageCount" else text
+}
+
+/** What a mail list row shows when the user answered, forwarded, or did both. */
+enum class ReplyMark { ANSWERED, FORWARDED, BOTH }
+
+/** Picks the answered/forwarded mark for a row. */
+object ReplyMarkRules {
+    fun pick(answered: Boolean, forwarded: Boolean): ReplyMark? = when {
+        answered && forwarded -> ReplyMark.BOTH
+        answered -> ReplyMark.ANSWERED
+        forwarded -> ReplyMark.FORWARDED
+        else -> null
+    }
+
+    /** For a conversation row: computed across the conversation's messages in this folder, like star and unread. */
+    fun forThread(row: ThreadRow): ReplyMark? = pick(row.isAnswered, row.isForwarded)
+
+    /** For a single-message row (search, labels, shared folder, contact mail). */
+    fun forMessage(header: MessageHeader): ReplyMark? = pick(header.isAnswered, header.isForwarded)
 }

@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="list_answered">Answered</string>
+    <string name="list_forwarded">Forwarded</string>
+    <string name="list_answered_and_forwarded">Answered and forwarded</string>
+</resources>

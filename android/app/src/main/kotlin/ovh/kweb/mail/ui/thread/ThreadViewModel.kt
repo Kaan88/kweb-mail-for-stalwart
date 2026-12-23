@@ -29,6 +29,7 @@ import ovh.kweb.mail.ui.SessionState
 import ovh.kweb.mail.ui.compose.DraftLauncher
 import ovh.kweb.mail.ui.UiMessage
 import ovh.kweb.mail.ui.folders.SpamRules
+import ovh.kweb.mail.ui.list.Sender
 import ovh.kweb.mail.ui.mailextras.CoreMailExtrasBackend
 import ovh.kweb.mail.ui.mailextras.LabelStore
 import ovh.kweb.mail.ui.mailextras.UnsubscribeController
@@ -77,6 +78,8 @@ data class ThreadState(
     val outgoing: Map<String, OutgoingKind> = emptyMap(),
     /** The times the server holds messages of the thread until, by message id (asked once per visit, when it may). */
     val scheduled: Map<String, Long> = emptyMap(),
+    /** Display names from this account's cached contacts for nameless senders in the thread, by lower-case address. */
+    val contactNames: Map<String, String> = emptyMap(),
 ) {
     /** What the card of [messageId] says of it on its way out; null for any other message. */
     fun outgoingOf(messageId: String, nowSecs: Long = System.currentTimeMillis() / 1000): Outgoing? =
@@ -451,10 +454,16 @@ class ThreadViewModel(app: Application, private val acct: AccountSession, privat
                 val shown = one.filter { it.id !in thrown }
                 // What the server refused for mail the user sent: from the cache, and only a message of the user's has any.
                 val refused = shown.associate { it.id to core.refusedRecipients(it.id) }.filterValues { it.isNotEmpty() }
-                Triple(shown, core.mailboxes(), core.account()?.username) to (refused to OutgoingRules.kept(marks))
+                val nameless = Sender.namelessEmails(shown)
+                val contactNames = if (nameless.isEmpty()) {
+                    emptyMap()
+                } else {
+                    runCatching { Sender.contactNamesMap(core.contactNames(nameless)) }.getOrDefault(emptyMap())
+                }
+                Triple(shown, core.mailboxes(), core.account()?.username) to Triple(refused, OutgoingRules.kept(marks), contactNames)
             }
             val (triple, extra) = read
-            val (refusedNow, marksNow) = extra
+            val (refusedNow, marksNow, contactNamesNow) = extra
             val own = withContext(Dispatchers.IO) {
                 runCatching { acct.core.identities().map { it.email.trim().lowercase() } }.getOrDefault(emptyList()).toSet()
             }
@@ -479,6 +488,7 @@ class ThreadViewModel(app: Application, private val acct: AccountSession, privat
                     loaded = true,
                     refused = refusedNow,
                     outgoing = marksNow,
+                    contactNames = contactNamesNow,
                 )
             }
             askScheduled()

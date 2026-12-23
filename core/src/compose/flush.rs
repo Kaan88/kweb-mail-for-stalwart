@@ -644,7 +644,10 @@ pub(super) async fn accepted(
     *changed = true;
     if let Some(source) = &row.draft.source_message_id {
         // Best effort: the message is sent whether or not the source can be marked.
-        let _ = conn.mark_source(source, row.draft.is_forward).await;
+        if conn.mark_source(source, row.draft.is_forward).await.is_ok() {
+            let keyword = if row.draft.is_forward { "$forwarded" } else { "$answered" };
+            let _ = store.set_keyword(account_id, source, keyword, true);
+        }
     }
     // The server counts every record against a limit, and the row that needed them is gone: the
     // records that are finished (a pending one is left, it is still to be released) go too.

@@ -312,6 +312,9 @@ fn a_forward_carries_the_header_block_and_the_files() {
     let sent = rig.server.view(rig.server.ids_in("sent").last().unwrap());
     assert_eq!(sent.files, vec![("report.pdf".to_string(), "application/pdf".to_string(), b"%PDF-1.4 data".to_vec())]);
     assert!(rig.server.keywords_of(E1).contains(&"$forwarded".to_string()));
+    let cached = rig.core.message(E1.into()).unwrap().unwrap();
+    assert!(cached.is_forwarded && !cached.is_answered);
+    assert!(rig.core.labels().unwrap().iter().all(|l| l.id != "$forwarded"));
 }
 
 #[test]
@@ -875,6 +878,19 @@ fn a_reply_is_sent_once_filed_in_sent_and_marks_the_original_answered() {
     assert_eq!(sent.in_reply_to, ["e1@mock.example.test"]);
     assert_eq!(sent.references, ["e1@mock.example.test"]);
     assert!(rig.server.keywords_of(E1).contains(&"$answered".to_string()));
+    let cached = rig.core.message(E1.into()).unwrap().unwrap();
+    assert!(cached.is_answered && !cached.is_forwarded);
+    let inbox = rig.core.mailboxes().unwrap().into_iter().find(|m| m.role.as_deref() == Some("inbox")).unwrap();
+    let row = rig
+        .core
+        .threads(inbox.id, kweb_core::model::ListFilter::All, 10, 0)
+        .unwrap()
+        .into_iter()
+        .find(|r| r.message_ids.contains(&E1.to_string()))
+        .unwrap();
+    assert!(row.is_answered && !row.is_forwarded);
+    assert!(rig.core.labels().unwrap().iter().all(|l| l.id != "$answered"));
+    assert!(rig.core.message_labels(vec![E1.into()]).unwrap()[0].label_ids.is_empty());
     assert!(rig.server.ids_in("drafts").is_empty());
 
     // Nothing is left here, and more passes send nothing more.

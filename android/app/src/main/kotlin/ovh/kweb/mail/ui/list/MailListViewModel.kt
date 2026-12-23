@@ -781,7 +781,7 @@ class MailListViewModel(app: Application, private val session: AccountSession) :
      */
     private fun messageRows(core: uniffi.kweb_core.Core, scope: List<String>, asked: MailListState): List<ThreadRow> {
         val fetch = if (asked.filter == ListFilter.ALL) asked.limit else MESSAGE_FILTER_WINDOW
-        return scope.flatMap { core.messages(it, fetch.toUInt(), 0u) }
+        val page = scope.flatMap { core.messages(it, fetch.toUInt(), 0u) }
             .distinctBy { it.id }
             .filter {
                 when (asked.filter) {
@@ -793,16 +793,25 @@ class MailListViewModel(app: Application, private val session: AccountSession) :
             }
             .sortedByDescending { it.receivedAt }
             .take(asked.limit)
-            .map(::singleRow)
+        val contactNames = contactNamesFor(core, page)
+        return page.map { singleRow(it, contactNames) }
     }
 
-    private fun singleRow(m: uniffi.kweb_core.MessageHeader) = ThreadRow(
+    private fun contactNamesFor(core: uniffi.kweb_core.Core, page: List<uniffi.kweb_core.MessageHeader>): Map<String, String> {
+        val missing = Sender.namelessEmails(page)
+        if (missing.isEmpty()) return emptyMap()
+        return runCatching { Sender.contactNamesMap(core.contactNames(missing)) }.getOrDefault(emptyMap())
+    }
+
+    private fun singleRow(m: uniffi.kweb_core.MessageHeader, contactNames: Map<String, String> = emptyMap()) = ThreadRow(
         newest = m,
         messageIds = listOf(m.id),
         unreadCount = if (m.isUnread) 1u else 0u,
         isFlagged = m.isFlagged,
         hasAttachment = m.hasAttachment,
-        senders = listOf(m.fromName.ifBlank { m.fromEmail }),
+        senders = listOf(Sender.displayLabel(m.fromName, m.fromEmail, contactNames).orEmpty()),
+        isAnswered = m.isAnswered,
+        isForwarded = m.isForwarded,
     )
 
     /** The next read of a label asks the server (a pull to refresh, or the label was just chosen); the others read the cache. */
@@ -829,7 +838,9 @@ class MailListViewModel(app: Application, private val session: AccountSession) :
             ovh.kweb.mail.ui.mailextras.LabelRules.index(messages.map { it.id }, extras.messageLabels(messages.map { it.id })),
             labelId,
         ).toSet()
-        return LabelListRules.rows(messages.filter { it.id in carrying }, mailboxes, asked.filter).take(asked.limit).map(::singleRow)
+        val page = LabelListRules.rows(messages.filter { it.id in carrying }, mailboxes, asked.filter).take(asked.limit)
+        val contactNames = contactNamesFor(core, page)
+        return page.map { singleRow(it, contactNames) }
     }
 
     private fun MailListState.fresh(selectedId: String?, filter: ListFilter) = copy(

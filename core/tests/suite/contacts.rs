@@ -716,3 +716,36 @@ fn a_server_without_an_away_message_says_so() {
     assert!(matches!(rig.core.set_away_message(away(false, None, None, "")), Err(Error::Invalid { .. })));
     assert_eq!(rig.server.request_count("VacationResponse/get"), 0);
 }
+
+#[test]
+fn contact_names_for_nameless_senders_stay_display_only_and_never_enter_drafts() {
+    let rig = Rig::new();
+    rig.server.add_contact(json!({
+        "name": { "full": "Ann Contact" },
+        "emails": { "e1": { "address": "ann@example.test" } },
+    }));
+    let nameless_id = rig.server.deliver("", "ANN@example.test", "Hello", "Hi there");
+    rig.server.set_bodies(&nameless_id, Some("Hi there"), None);
+    rig.core.check_once(kweb_core::ffi::Shade::Unknown).unwrap();
+
+    let calls_before = rig.server.request_count("ContactCard/get");
+    let found = rig.core.contact_names(vec![" ANN@example.test ".into(), "none@example.test".into()]).unwrap();
+    assert_eq!(rig.server.request_count("ContactCard/get"), calls_before, "lookup is cache-only");
+    assert_eq!(found.len(), 1);
+    assert_eq!((found[0].email.as_str(), found[0].name.as_str()), ("ann@example.test", "Ann Contact"));
+
+    // Conversation row uses contact name for display, while the cached header stays nameless.
+    let inbox = rig.core.mailboxes().unwrap().into_iter().find(|m| m.role.as_deref() == Some("inbox")).unwrap();
+    let rows = rig.core.threads(inbox.id, kweb_core::model::ListFilter::All, 20, 0).unwrap();
+    let row = rows.iter().find(|r| r.newest.id == nameless_id).unwrap();
+    assert_eq!(row.senders, ["Ann Contact"]);
+    assert_eq!(row.newest.from_name, "", "cached header is never modified");
+    assert_eq!(rig.core.message(nameless_id.clone()).unwrap().unwrap().from_name, "");
+
+    // Replying never writes the contact's name into the draft.
+    let draft =
+        rig.core.new_draft(kweb_core::model::DraftKind::Reply { message_id: nameless_id }, "UTC".into()).unwrap();
+    assert_eq!(draft.to[0].name, "");
+    assert_eq!(draft.to[0].email, "ANN@example.test");
+    assert!(!draft.body.contains("Ann Contact"));
+}
