@@ -35,6 +35,9 @@ getrandom = "0.3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "net", "io-util"] }
 futures-util = "0.3"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "stream"] }
+# Not used directly: turns on the post-quantum key exchange (X25519MLKEM768) as the first choice for
+# the HTTP stack above, which leaves rustls' default features off.
+rustls = { version = "0.23", default-features = false, features = ["prefer-post-quantum"] }
 jmap-client = "0.4"
 rusqlite = { version = "0.44", features = ["bundled"] }
 chrono = { version = "0.4", default-features = false, features = ["std"] }
