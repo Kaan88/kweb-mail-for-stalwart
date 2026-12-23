@@ -181,11 +181,12 @@ class SendingViewModel(app: Application, private val session: AccountSession) : 
 /** The account's sending host, for the screens that show its bars in their own place (above a bottom bar). */
 val LocalSending = staticCompositionLocalOf<SendingViewModel?> { null }
 
-/** The bars of the messages being sent, one under the other; nothing when none is held. */
+/** The bars of the messages being sent, one under the other; nothing when none is held. [only]: just that message's. */
 @Composable
-fun SendingBars(modifier: Modifier = Modifier) {
+fun SendingBars(modifier: Modifier = Modifier, only: String? = null) {
     val vm = LocalSending.current ?: return
-    val held by vm.held.collectAsStateWithLifecycle()
+    val all by vm.held.collectAsStateWithLifecycle()
+    val held = if (only == null) all else all.filter { it.draftId == only }
     if (held.isEmpty()) return
     // One clock for all bars, a tick a second while any is shown.
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }

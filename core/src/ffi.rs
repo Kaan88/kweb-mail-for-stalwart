@@ -1306,6 +1306,10 @@ impl Core {
         if !drafts.is_some_and(|drafts| header.mailbox_ids.contains(&drafts)) {
             return Err(Error::invalid(format!("'{message_id}' is no longer a draft")));
         }
+        // Saving it would put the part that was fetched in the place of the whole.
+        if body.is_truncated {
+            return Err(Error::invalid("this draft is too long to be changed here"));
+        }
         let draft = compose::opened((header, body), identities, id, at);
         let threading = header_ids.map(|h| Threading { in_reply_to: h.in_reply_to, references: h.references });
         self.store.draft_insert(account_id, &draft, Some(&threading.unwrap_or_default()), false)?;

@@ -29,7 +29,7 @@
     <string name="compose_draft_saved">Draft saved · %1$s</string>
     <string name="compose_save_failed">The draft could not be saved</string>
     <string name="compose_load_failed">The draft could not be read.</string>
-    <string name="compose_missing">This draft is no longer there.</string>
+    <string name="compose_missing">This draft was sent or deleted.</string>
     <string name="compose_on_its_way">This message is on its way. To change it, tap Undo while it is offered.</string>
     <string name="compose_dismiss">Dismiss</string>
     <string name="compose_leave_anyway">Leave anyway</string>

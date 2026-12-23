@@ -625,7 +625,9 @@ class MailListViewModel(app: Application, private val session: AccountSession) :
                 throw e
             } catch (e: Exception) {
                 Log.w(Background.TAG, "starting a draft failed", e)
-                eventChannel.send(ListEvent.Message(R.string.compose_start_failed))
+                // The core refused this draft, now and at the next try; anything else may pass.
+                val refused = e is CoreException.Invalid && kind is DraftKind.Existing
+                eventChannel.send(ListEvent.Message(if (refused) R.string.thread_draft_unavailable else R.string.compose_start_failed))
             } finally {
                 startingDraft = false
             }

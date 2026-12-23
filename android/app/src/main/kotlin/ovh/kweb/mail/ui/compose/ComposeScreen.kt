@@ -548,11 +548,16 @@ fun ComposeScreen(draftId: String, prefillTo: Address?, onLeave: () -> Unit, onS
                 Text(stringResource(R.string.compose_load_failed), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 TextButton(onClick = vm::retry) { Text(stringResource(R.string.retry)) }
             }
-            Phase.Missing, Phase.OnItsWay -> Box(Modifier.padding(padding).fillMaxSize().padding(32.dp), contentAlignment = Alignment.Center) {
+            Phase.Missing, Phase.OnItsWay -> Box(Modifier.padding(padding).fillMaxSize()) {
                 Text(
                     stringResource(if (s.phase == Phase.OnItsWay) R.string.compose_on_its_way else R.string.compose_missing),
+                    Modifier.align(Alignment.Center).padding(32.dp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                // The app shows no sending bars over Compose; here Undo is what the text speaks of.
+                if (s.phase == Phase.OnItsWay) {
+                    ovh.kweb.mail.ui.sending.SendingBars(Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp), only = draftId)
+                }
             }
             Phase.Ready -> Column(Modifier.padding(padding).fillMaxSize()) {
                 Notices(s, vm)

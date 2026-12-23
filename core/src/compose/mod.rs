@@ -54,13 +54,25 @@ fn sender(header: &MessageHeader) -> Address {
     Address { name: header.from_name.clone(), email: header.from_email.clone() }
 }
 
+/// The signature of a signed message is a part of its own; it is not a file to pass on.
+fn is_signature(a: &Attachment) -> bool {
+    matches!(a.mime_type.to_ascii_lowercase().as_str(), "application/pgp-signature" | "application/pkcs7-signature")
+}
+
 /// The files of a message that are files, not pictures its HTML shows.
 pub(crate) fn files(body: &MessageBody) -> Vec<Attachment> {
-    // The signature of a signed message is a part of its own; it is not a file to pass on.
-    let signature = |a: &Attachment| {
-        matches!(a.mime_type.to_ascii_lowercase().as_str(), "application/pgp-signature" | "application/pkcs7-signature")
+    body.attachments.iter().filter(|a| !a.is_inline && !is_signature(a)).cloned().collect()
+}
+
+/// The files of a draft that is opened for writing, with the pictures its HTML shows among them:
+/// it is written on as text, where they have no place, and its next save replaces the copy that
+/// holds them. As files they are kept, seen, and can be taken off.
+fn draft_files(body: &MessageBody) -> Vec<Attachment> {
+    let as_file = |a: &Attachment| match a.is_inline {
+        true => Attachment { is_inline: false, content_id: None, ..a.clone() },
+        false => a.clone(),
     };
-    body.attachments.iter().filter(|a| !a.is_inline && !signature(a)).cloned().collect()
+    body.attachments.iter().filter(|a| !is_signature(a)).map(as_file).collect()
 }
 
 /// What to keep of `body` for the HTML version of a quote whose plain text is `plain`: its HTML
@@ -458,7 +470,7 @@ pub fn opened(source: (&MessageHeader, &MessageBody), identities: &[Identity], i
         // One kind of line ending, as the core draws and the app counts: a body written elsewhere
         // may carry Windows ones, and the formatting is measured over what the app shows.
         body: source_text(body).replace("\r\n", "\n"),
-        attachments: files(body),
+        attachments: draft_files(body),
         server_id: Some(header.id.clone()),
         ..empty_draft(id, identity, now)
     }
@@ -1009,7 +1021,7 @@ Shop
             ("Draft", "Hello\nthere", Some("m1"))
         );
         assert_eq!((d.to.len(), d.cc.len(), d.bcc.len()), (2, 1, 1));
-        assert_eq!(d.attachments, vec![file("f1", false)]);
+        assert_eq!(d.attachments, vec![file("f1", false), file("pic", false)], "its pictures are kept, as files");
         assert_eq!((d.source_message_id, d.is_forward), (None, false));
     }
 

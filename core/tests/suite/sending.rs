@@ -684,6 +684,39 @@ fn a_draft_on_the_server_opens_as_a_local_draft_once() {
 }
 
 #[test]
+fn a_picture_in_a_server_draft_survives_an_edit_here() {
+    let rig = Rig::new();
+    let id = rig.server.deliver("Alice Test", USERNAME, "From the laptop", "See this");
+    rig.server.set_bodies(&id, Some("See this"), Some("<p>See this</p><img src=\"cid:shot\">"));
+    rig.server.add_attachment(&id, "shot.png", "image/png", b"png bytes", Some("shot"), true);
+    rig.server.move_to(&id, "drafts");
+    rig.sync();
+
+    let draft = rig.core.new_draft(DraftKind::Existing { message_id: id.clone() }, "UTC".into()).unwrap();
+    assert_eq!(draft.attachments.len(), 1, "the user sees it among the files");
+    rig.core.save_draft(Draft { subject: "A new subject".into(), ..draft }).unwrap();
+    rig.sync();
+    let copies = rig.server.ids_in("drafts");
+    assert_eq!(copies.len(), 1);
+    assert_ne!(copies[0], id, "the copy was replaced");
+    let copy = rig.server.view(&copies[0]);
+    assert_eq!(copy.files, vec![("shot.png".to_string(), "image/png".to_string(), b"png bytes".to_vec())]);
+}
+
+#[test]
+fn a_server_draft_too_long_to_fetch_whole_is_not_opened() {
+    let rig = Rig::new();
+    let id = rig.server.deliver("Alice Test", USERNAME, "Very long", "x");
+    rig.server.set_bodies(&id, Some(&"x".repeat(1_200_000)), None);
+    rig.server.move_to(&id, "drafts");
+    rig.sync();
+    let opened = rig.core.new_draft(DraftKind::Existing { message_id: id.clone() }, "UTC".into());
+    assert!(matches!(opened, Err(Error::Invalid { .. })), "saving it would cut it short");
+    assert!(rig.core.drafts().unwrap().is_empty());
+    assert_eq!(rig.server.ids_in("drafts"), vec![id]);
+}
+
+#[test]
 fn a_conversation_tells_drafts_and_sends_apart_and_opens_only_a_draft() {
     let rig = Rig::new();
     // A draft written on another device: in Drafts, no draft of it here.

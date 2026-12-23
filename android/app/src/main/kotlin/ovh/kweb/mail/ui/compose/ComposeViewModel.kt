@@ -332,18 +332,27 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
      */
     private fun editable(): Draft? = acct.core.drafts().firstOrNull { it.id == draftId }
 
-    /** Waits, while the screen says that the message is on its way, for an Undo or a refusal that makes it a draft again. */
+    /**
+     * Waits, while the screen says that the message is on its way, for an Undo or a refusal that makes it a draft again, or
+     * until it has gone.
+     */
     private suspend fun openWhenBack(mine: Int) {
         while (mine == epoch) {
             delay(ON_ITS_WAY_MILLIS)
-            val back = withContext(Dispatchers.IO) {
+            val (back, gone) = withContext(Dispatchers.IO) {
                 try {
-                    editable() != null
+                    val there = acct.core.draft(draftId) != null
+                    (there && editable() != null) to !there
                 } catch (e: CoreException) {
-                    false
+                    false to false
                 }
             }
-            if (back && mine == epoch && started) {
+            if (mine != epoch || !started) return
+            if (gone) {
+                update { it.copy(phase = Phase.Missing) }
+                return
+            }
+            if (back) {
                 started = false
                 start()
                 return
