@@ -333,6 +333,29 @@ impl Core {
         }
     }
 
+    /// Whether `source_id` (whose cached/fetched body is `body`) is an encrypted message whose
+    /// attachments must never be carried into a reply. Checks both MIME parts/armored text and,
+    /// when encryption is on, `crypto_probe` (treating a failed probe as encrypted to fail closed).
+    pub(super) fn source_is_encrypted(&self, source_id: &str, body: &MessageBody) -> bool {
+        let encrypted_part = body.attachments.iter().any(|a| {
+            matches!(
+                a.mime_type.to_ascii_lowercase().as_str(),
+                "application/pgp-encrypted" | "application/pkcs7-mime" | "application/x-pkcs7-mime"
+            )
+        });
+        if encrypted_part || body.text.as_deref().is_some_and(|t| t.contains("-----BEGIN PGP MESSAGE-----")) {
+            return true;
+        }
+        if !self.crypto_enabled().unwrap_or(false) {
+            return false;
+        }
+        use crate::crypto::types::CryptoKind;
+        !matches!(
+            self.crypto_probe(source_id.to_string()),
+            Ok(CryptoKind::None | CryptoKind::PgpSigned | CryptoKind::SmimeSigned)
+        )
+    }
+
     /// The body of a message to answer, when it was encrypted: its decrypted text, so the quote is the text and not
     /// the ciphertext. `(body, was_encrypted, text_was_decrypted)`. Needs no passphrase beyond a kept one; without
     /// it nothing is quoted.

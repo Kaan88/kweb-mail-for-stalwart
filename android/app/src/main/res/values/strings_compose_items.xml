@@ -8,4 +8,9 @@
         <item quantity="other">%d of them are past meetings you organise: they are over, so the guests are not told, and Undo is offered.</item>
     </plurals>
     <string name="chat_delete_event_organiser_past">This meeting is over: the guests are not told. It is done only when you tap Approve.</string>
+    <plurals name="compose_attach_original">
+        <item quantity="one">Attach original file</item>
+        <item quantity="other">Attach %d original files</item>
+    </plurals>
+    <string name="compose_attach_original_failed">Could not attach the original files.</string>
 </resources>
