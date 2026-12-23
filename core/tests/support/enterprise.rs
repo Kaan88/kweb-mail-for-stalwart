@@ -133,6 +133,12 @@ fn state_of(base: &str) -> Arc<Mutex<State_>> {
     registry().lock().unwrap().entry(base.to_string()).or_default().clone()
 }
 
+/// A mock server starts at `base`: what an earlier one at the same address left (the system gives a port out again
+/// within one test run) is not its own.
+pub fn forget(base: &str) {
+    registry().lock().unwrap().remove(base);
+}
+
 /// The handle a test changes the licensed side through.
 pub struct Enterprise(Arc<Mutex<State_>>);
 
