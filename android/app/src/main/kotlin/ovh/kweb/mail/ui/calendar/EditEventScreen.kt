@@ -181,7 +181,7 @@ fun EditEventScreen(eventId: String?, startHint: String?, onBack: () -> Unit, on
                         stringResource(
                             when (state.phase) {
                                 EditPhase.MISSING -> R.string.cal_event_missing
-                                EditPhase.READ_ONLY -> R.string.cal_read_only
+                                EditPhase.READ_ONLY -> SubscribedCalendars.editorLine(state.fromSubscription)
                                 EditPhase.NO_CALENDAR -> R.string.cal_no_calendar
                                 else -> R.string.cal_event_failed
                             },

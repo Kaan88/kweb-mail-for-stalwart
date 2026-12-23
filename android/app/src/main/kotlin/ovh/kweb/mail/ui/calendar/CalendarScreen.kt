@@ -383,7 +383,7 @@ fun CalendarScreen(
                                     onOpen = {
                                         if (selecting) vm.toggleSelect(row.occurrence) else onOpenEvent(row.occurrence.eventId, row.occurrence.recurrenceId)
                                     },
-                                    onToggleDone = if (selecting) null else { done -> vm.setTaskDone(row.occurrence, done) },
+                                    onToggleDone = if (!SubscribedCalendars.tickable(row.occurrence, selecting, state.readOnlyIds)) null else { done -> vm.setTaskDone(row.occurrence, done) },
                                     onLongClick = if (CalendarSelectionRules.selectable(row.occurrence, state.readOnlyIds)) ({ vm.toggleSelect(row.occurrence) }) else null,
                                     selected = CalendarSelectionRules.key(row.occurrence) in selection,
                                 )

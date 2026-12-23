@@ -118,7 +118,7 @@ fun EventScreen(eventId: String, recurrenceId: String?, onBack: () -> Unit, onEd
                 NoticeBar(it.resolve(LocalResources.current), error = true, action = stringResource(R.string.cal_dismiss) to vm::dismissMessage)
             }
             when {
-                detail != null -> EventDetails(detail, recurrenceId, state, onAnswer = vm::respond, onSetDone = if (detail.mayWrite) vm::setDone else null)
+                detail != null -> EventDetails(detail, recurrenceId, state, onAnswer = vm::respond, readOnly = detail.fromSubscription, onSetDone = if (detail.mayWrite) vm::setDone else null)
                 state.phase == EventPhase.LOADING -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                 else -> Column(
                     Modifier.fillMaxSize().padding(32.dp),
@@ -190,7 +190,7 @@ internal fun DeleteDialog(ask: EventRules.DeleteAsk, isTask: Boolean, guestsTold
 
 private data class InfoRow(val icon: Int, val primary: String, val secondary: String? = null)
 
-/** The content of an event screen. [readOnly] (an event of a shared calendar) leaves out the buttons that answer an invitation. */
+/** The content of an event screen. [readOnly] (an event of a shared calendar or one filled from a subscription) leaves out the buttons that answer an invitation. */
 @Composable
 internal fun EventDetails(
     detail: EventDetail,
@@ -233,6 +233,7 @@ internal fun EventDetails(
             style = MaterialTheme.typography.headlineMedium,
             textDecoration = if (input.isTask && detail.isDone) TextDecoration.LineThrough else null,
         )
+        SubscribedLine(detail)
         if (!readOnly && EventRules.isInvitation(detail.participants, detail.myStatus)) {
             AnswerButtons(current = detail.myStatus, busy = state.busy, onAnswer = onAnswer)
         }

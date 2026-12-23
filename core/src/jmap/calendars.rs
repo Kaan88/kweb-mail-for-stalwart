@@ -37,6 +37,7 @@ use super::{
     errors::{is_state_mismatch, unauthorized},
     is_unauthorized, jscal,
     send::{created_id, destroyed, response, updated, CREATE_ID},
+    subscribed::Ask,
     Connection,
 };
 use crate::{
@@ -71,18 +72,27 @@ impl Connection {
     }
 
     pub(super) async fn calendar_call(&self, calls: &[(&str, Value)]) -> Result<Vec<(String, Value)>> {
+        self.refuse_subscribed(calls).await?;
         self.call(&[CALENDARS_CAPABILITY], calls).await
     }
 
     /// The user's calendars, in the server's order (by `sortOrder`).
     pub async fn calendars(&self) -> Result<Vec<Calendar>> {
-        self.calendars_in(&self.calendar_account_id()).await
+        self.calendars_refreshed(&self.calendar_account_id(), Ask::Refresh).await
     }
 
     /// The calendars of the account `account`: the user's own or another user's. Of another
     /// user's, every calendar the server gives is the user's to see: `isSubscribed` is a choice
     /// of the viewer's that starts out false, and nothing here sets it, so it is not read.
     pub(super) async fn calendars_in(&self, account: &str) -> Result<Vec<Calendar>> {
+        let mut calendars = self.calendars_unmarked(account).await?;
+        self.mark_subscribed(account, &mut calendars);
+        Ok(calendars)
+    }
+
+    /// [`Connection::calendars_in`] with the rights as the server has them, a subscribed calendar not yet taken as
+    /// read-only.
+    pub(super) async fn calendars_unmarked(&self, account: &str) -> Result<Vec<Calendar>> {
         let args = json!({
             "accountId": account,
             "properties": ["name", "color", "sortOrder", "isDefault", "isSubscribed", "isVisible", "myRights"],
@@ -125,7 +135,7 @@ impl Connection {
         let account = self.calendar_account_id();
         let (event, _) = self.event_get_in(&account, id).await?;
         let (calendars, me) = (self.calendars_in(&account).await?, self.my_addresses_strict().await?);
-        jscal::detail_at(&event, &calendars, &me, recurrence_id)
+        Ok(self.mark_entry(&account, &event, jscal::detail_at(&event, &calendars, &me, recurrence_id)?))
     }
 
     /// The agenda of `[from, to)`: the calendars as the server has them now, and the entries of
@@ -147,7 +157,7 @@ impl Connection {
         if to - from > span as i64 {
             return Err(Error::invalid(format!("the server shows at most {} days at a time", span / 86_400)));
         }
-        let calendars = self.calendars_in(account).await?;
+        let calendars = self.calendars_refreshed(account, Ask::IfOld).await?;
         let visible: BTreeSet<String> = calendars.iter().filter(|c| c.is_visible).map(|c| c.id.clone()).collect();
         let me = self.my_addresses().await?;
         let events = self.events_in(account, &visible).await?;
@@ -214,7 +224,7 @@ impl Connection {
     ) -> Result<EventDetail> {
         let (event, _) = self.event_get_in(account, id).await?;
         let (calendars, me) = (self.calendars_in(account).await?, self.my_addresses().await?);
-        jscal::detail_at(&event, &calendars, &me, recurrence_id)
+        Ok(self.mark_entry(account, &event, jscal::detail_at(&event, &calendars, &me, recurrence_id)?))
     }
 
     /// Creates an event or task (`id` is `None`) or changes one. Returns its id. Only what the
@@ -565,6 +575,7 @@ fn calendars_from(get: &Value) -> Vec<Calendar> {
                 is_default: c["isDefault"] == true,
                 is_visible: c["isSubscribed"] != false && c["isVisible"] != false,
                 may_write: rights["mayWriteAll"] == true || rights["mayWriteOwn"] == true,
+                from_subscription: false,
             },
         ));
     }

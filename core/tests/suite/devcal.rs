@@ -13,6 +13,9 @@ use kweb_core::{
 use serde_json::{json, Value};
 use tokio::runtime::Runtime;
 
+#[path = "subscribed/devcal.rs"]
+mod subscribed;
+
 const ZONE: &str = "Europe/Istanbul";
 const OWNER: &str = "app1";
 

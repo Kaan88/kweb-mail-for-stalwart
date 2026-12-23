@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- An entry of a calendar that is filled from an iCal subscription -->
+    <string name="cal_subscribed">This calendar is filled from a subscription, so it can only be read here.</string>
+</resources>

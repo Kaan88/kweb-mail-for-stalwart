@@ -185,6 +185,11 @@ impl Core {
         let ai = assistant::load(&self.store, &*self.secrets, &account_id)?;
         let ready = assistant_ready(&ai);
         let mut list = attention::evaluate(&input);
+        let subscribed: HashSet<String> =
+            self.store.calendars_list(&account_id)?.into_iter().filter(|c| c.from_subscription).map(|c| c.id).collect();
+        let fixed =
+            entries.iter().filter(|e| subscribed.contains(&e.calendar_id)).map(|e| e.event_id.as_str()).collect();
+        attention::read_only::without_changes(&mut list, &fixed);
         list.retain(|f| !dismissed.contains(&f.id));
         for f in &mut list {
             if f.service.is_some_and(|a| !ready || !allowed(&ai, a)) {

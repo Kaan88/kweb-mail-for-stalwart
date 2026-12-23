@@ -457,6 +457,7 @@ pub fn detail(event: &Value, calendars: &[Calendar], me: &[String]) -> Option<Ev
         my_status: my_status(event, me),
         has_complex_repeat,
         may_write: calendars.iter().any(|c| c.id == calendar_id && c.may_write),
+        from_subscription: calendars.iter().any(|c| c.id == calendar_id && c.from_subscription),
     })
 }
 
@@ -676,6 +677,7 @@ pub fn validate(input: &EventInput, calendars: &[Calendar], current: Option<&Eve
     }
     match calendars.iter().find(|c| c.id == input.calendar_id) {
         None => bad("Choose a calendar."),
+        Some(c) if c.from_subscription => bad(super::subscribed::SUBSCRIBED),
         Some(c) if !c.may_write => Err(Error::invalid(format!("You cannot change the calendar '{}'.", c.name))),
         Some(_) => Ok(()),
     }
@@ -1075,6 +1077,7 @@ mod tests {
             is_default: true,
             is_visible: true,
             may_write,
+            from_subscription: false,
         }
     }
 

@@ -13,6 +13,7 @@ mod calendar;
 mod enterprise;
 mod files;
 mod manage;
+mod metadata;
 mod oauth;
 mod public_links;
 mod pushsub;
@@ -59,6 +60,7 @@ pub use enterprise::{iso, Enterprise, LiveEnd, ADMIN_KEY};
 pub use files::{EMPTY_SHARE_ACCOUNT, MAIL_ONLY_ACCOUNT, SHARED_ACCOUNT};
 #[allow(unused_imports)]
 pub use manage::{Edition, OTP_CODE, PASSWORD as ACCOUNT_PASSWORD};
+pub use metadata::{MetadataAnswer, FEED_MIRRORS};
 #[allow(unused_imports)]
 pub use pushsub::{Delivery, SubView};
 #[allow(unused_imports)]
@@ -94,6 +96,7 @@ struct Shared {
     base: String,
     mail: Mutex<Mail>,
     calendar: Mutex<Calendar>,
+    metadata: Mutex<metadata::Metadata>,
     /// How long `CalendarEvent/get` takes to answer, in milliseconds.
     calendar_delay_ms: AtomicU64,
     bodies_delay_ms: AtomicU64,
@@ -178,6 +181,7 @@ impl MockServer {
             base,
             mail: Mutex::new(Mail::new(tx.clone())),
             calendar: Mutex::new(Calendar::default()),
+            metadata: Mutex::default(),
             calendar_delay_ms: AtomicU64::new(0),
             bodies_delay_ms: AtomicU64::new(0),
             calendar_refused: AtomicBool::new(false),
@@ -1670,6 +1674,10 @@ async fn session(State(s): State<Arc<Shared>>, headers: HeaderMap) -> Response {
             primary[urn] = json!(ACCOUNT_ID);
         }
     }
+    if s.metadata.lock().unwrap().on {
+        capabilities[metadata::CAPABILITY] = json!({});
+        account_capabilities[metadata::CAPABILITY] = json!({ "dataTypes": { "Mailbox": { "supportsPrivate": true } } });
+    }
     if let Some(key) = s.webpush.lock().unwrap().key.clone() {
         capabilities[pushsub::CAPABILITY] = json!({ "applicationServerKey": key });
         capabilities["urn:ietf:params:jmap:emailpush"] = json!({});
@@ -1834,6 +1842,9 @@ async fn jmap(State(s): State<Arc<Shared>>, headers: HeaderMap, body: Bytes) -> 
         return problem(StatusCode::BAD_REQUEST, "notRequest", "using and methodCalls are required");
     };
 
+    if let Some(r) = metadata::jmap(&s, calls).await {
+        return r;
+    }
     if calls.iter().any(|c| c[0] == "EmailSubmission/query")
         && s.fail_submission_queries.try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1)).is_ok()
     {

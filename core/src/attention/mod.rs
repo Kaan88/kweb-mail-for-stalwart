@@ -11,6 +11,7 @@
 mod calendar;
 mod mail;
 pub mod patterns;
+pub mod read_only;
 mod settings;
 pub(crate) mod slots;
 mod tasks;

@@ -274,6 +274,12 @@ impl Run<'_> {
         self.cals.iter().any(|c| Some(c.id.as_str()) == id && (c.write_all || c.write_own))
     }
 
+    /// Whether the server has the event in a calendar that is filled from a subscription, wherever the phone put it.
+    fn subscribed(&self, event: &Value) -> bool {
+        let ids = jscal::calendar_ids(event);
+        self.cals.iter().any(|c| c.subscribed && ids.contains(&c.id.as_str()))
+    }
+
     fn in_wanted(&self, group: &Group) -> bool {
         group.rows().next().and_then(|r| self.cal_id(&r.calendar_sync_id)).is_some_and(|id| self.wanted.contains(id))
     }
@@ -422,7 +428,7 @@ impl Run<'_> {
     fn write_event(&mut self, event: &Value, cal_sync: &str, group: Option<&Group>, force: bool) -> Result<()> {
         let Some(mapped) = map::map_event(event, self.owner, cal_sync, self.device) else { return Ok(()) };
         let shadow = event.to_string();
-        let read_only = mapped.read_only || !self.writable(cal_sync);
+        let read_only = mapped.read_only || !self.writable(cal_sync) || self.subscribed(event);
         let mut master = mapped.rows[0].clone();
         let (mut kept, mut base, mut moved) = (Vec::new(), None, false);
         let existing = group.and_then(|g| g.master.clone());
@@ -541,6 +547,7 @@ impl Run<'_> {
             };
             let sheet: Option<Value> = master.shadow.as_deref().and_then(|s| serde_json::from_str(s).ok());
             let read_only = !self.writable(&master.calendar_sync_id)
+                || sheet.as_ref().is_some_and(|s| self.subscribed(s))
                 || master.rrule.is_some()
                 || !group.exceptions.is_empty()
                 || sheet

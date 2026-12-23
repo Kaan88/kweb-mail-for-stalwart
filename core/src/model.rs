@@ -394,6 +394,10 @@ pub struct Calendar {
     pub is_visible: bool,
     /// The user may add and change events in it.
     pub may_write: bool,
+    /// It is filled from an iCal subscription, whose next refresh would write over any change: never `may_write`.
+    #[serde(default)]
+    #[uniffi(default = false)]
+    pub from_subscription: bool,
 }
 
 /// How often an event comes back.
@@ -547,6 +551,10 @@ pub struct EventDetail {
     pub has_complex_repeat: bool,
     /// The user may change or delete it.
     pub may_write: bool,
+    /// It is in a calendar that is filled from a subscription, which is why it can only be read.
+    #[serde(default)]
+    #[uniffi(default = false)]
+    pub from_subscription: bool,
 }
 
 /// The agenda of a span of time. The occurrences of a repeating event are worked out in the
