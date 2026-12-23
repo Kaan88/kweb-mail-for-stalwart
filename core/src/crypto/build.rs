@@ -412,9 +412,9 @@ fn param(name: &str, value: &str) -> String {
 /// A MIME header line `{prefix}{param}\r\n`, folding into RFC 2231 continuations when the
 /// single-line form would exceed [`MAX_HEADER_LINE`]. `prefix` ends with `"; "`.
 fn param_header(prefix: &str, name: &str, value: &str) -> String {
-    let single = param_single(name, value);
-    if prefix.len() + single.len() <= MAX_HEADER_LINE {
-        format!("{prefix}{single}\r\n")
+    let formatted = param(name, value);
+    if !formatted.contains("\r\n") && prefix.len() + formatted.len() <= MAX_HEADER_LINE {
+        format!("{prefix}{formatted}\r\n")
     } else {
         format!("{}\r\n {}\r\n", prefix.trim_end(), rfc2231_continuations(name, value))
     }
