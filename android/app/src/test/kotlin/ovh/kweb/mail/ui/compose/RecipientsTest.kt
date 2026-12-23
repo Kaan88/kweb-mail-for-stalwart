@@ -210,4 +210,15 @@ class RecipientsTest {
         val list = listOf(Address("Johnny", "john@acme.com.au"), Address("John", "John@Acme.com"))
         assertEquals(list[1], Recipients.picked(list, 0, "john@acme.com"))
     }
+
+    @Test fun typoCheckSkipsOwnDomainsAndDismissedAddresses() {
+        val own = setOf("gmial.com", "kweb.ovh")
+        val dismissed = setOf(Recipients.dismissKey("Bob@Outlok.com"))
+        assertTrue(Recipients.shouldCheckTypo("alice@hotmial.com", own, dismissed))
+        assertFalse(Recipients.shouldCheckTypo("someone@gmial.com", own, dismissed))
+        assertFalse(Recipients.shouldCheckTypo("bob@outlok.com", own, dismissed))
+        assertFalse(Recipients.shouldCheckTypo("BOB@OUTLOK.COM", own, dismissed))
+        assertTrue(Recipients.shouldCheckTypo("other@outlok.com", own, dismissed))
+        assertFalse(Recipients.shouldCheckTypo("notanaddress", own, dismissed))
+    }
 }

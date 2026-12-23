@@ -1666,3 +1666,28 @@ fn reply_original_attachments_respect_size_limit_and_refuse_encrypted_sources() 
     assert!(enc_rig.core.reply_source_attachments(enc_reply.id.clone()).unwrap().is_empty());
     assert!(matches!(enc_rig.core.attach_original_files(enc_reply.id), Err(Error::Invalid { .. })));
 }
+
+#[test]
+fn suggest_recipient_typo_skips_own_domains_contacts_and_known_senders() {
+    let rig = Rig::new();
+    rig.server.set_identities(&[("i1", "Alice", USERNAME, ""), ("i2", "Alt", "me@gmial.com", "")]);
+    rig.server.add_contact(
+        json!({ "name": { "full": "Known Contact" }, "emails": { "a": { "address": "known@outlok.com" } } }),
+    );
+    rig.server.deliver("Carol", "carol@iclod.com", "Hi", "hello");
+    rig.sync();
+
+    // Unknown misspelt address gets a suggestion.
+    assert_eq!(rig.core.suggest_recipient_typo("bob@hotmial.com".into()).unwrap(), Some("bob@hotmail.com".to_string()));
+    // Own identity's domain is never flagged, even for another local part.
+    assert_eq!(rig.core.suggest_recipient_typo("someone@gmial.com".into()).unwrap(), None);
+    // An address already in contacts is never flagged.
+    assert_eq!(rig.core.suggest_recipient_typo("known@outlok.com".into()).unwrap(), None);
+    // Another address at that same misspelt domain still gets suggested.
+    assert_eq!(
+        rig.core.suggest_recipient_typo("other@outlok.com".into()).unwrap(),
+        Some("other@outlook.com".to_string())
+    );
+    // An address already known from cached mail is never flagged.
+    assert_eq!(rig.core.suggest_recipient_typo("carol@iclod.com".into()).unwrap(), None);
+}

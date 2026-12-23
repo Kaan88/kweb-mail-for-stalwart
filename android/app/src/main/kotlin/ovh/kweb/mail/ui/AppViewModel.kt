@@ -502,6 +502,49 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
     }
 
     private var startingWrite = false
+    private var openingShortcut = false
+
+    /**
+     * Opened from a launcher shortcut (Compose or Search). Uses only the account currently open,
+     * ignores the shortcut when signed out (leaving the normal sign-in screen), never crosses
+     * account boundaries, and keeps any message already being written on the back stack.
+     */
+    fun openShortcut(action: LauncherAction) {
+        if (openingShortcut) return
+        openingShortcut = true
+        viewModelScope.launch {
+            try {
+                val signedIn = SessionState.signedIn.first { it != null }
+                if (signedIn != true) return@launch
+                val current = withTimeoutOrNull(SWITCH_WAIT_MILLIS) { sessionFlow.first { it != null } } ?: return@launch
+                val route = when (action) {
+                    LauncherAction.SEARCH -> LauncherShortcuts.routeFor(action)
+                    LauncherAction.COMPOSE -> {
+                        val draftId = try {
+                            withContext(kotlinx.coroutines.NonCancellable) {
+                                DraftLauncher.create(current.core, DraftKind.New)
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: kotlin.Exception) {
+                            Log.w(Background.TAG, "starting a message from a shortcut failed: ${e.javaClass.simpleName}")
+                            messageChannel.send(R.string.compose_start_failed)
+                            return@launch
+                        }
+                        if (sessionFlow.value?.record?.id != current.record.id) {
+                            DraftLauncher.discard(current.core, draftId)
+                            return@launch
+                        }
+                        LauncherShortcuts.routeFor(action, draftId)
+                    }
+                } ?: return@launch
+                if (sessionFlow.value?.record?.id != current.record.id) return@launch
+                stackFlow.update { LauncherShortcuts.applyRoute(it, route, HomeSetting.enabled.value) }
+            } finally {
+                openingShortcut = false
+            }
+        }
+    }
 
     /** "Write to" on an address: a new message to [to] over the screen that is up. One at a time: a double tap makes one draft. */
     fun writeTo(to: uniffi.kweb_core.Address) {

@@ -113,6 +113,26 @@ object Recipients {
         return suggestions.firstOrNull { it.email.equals(own.email, ignoreCase = true) }
     }
 
+    /** A quiet domain-typo suggestion for one recipient already turned into a chip. */
+    data class TypoHint(val original: Address, val suggestedEmail: String)
+
+    /** Lower-case key for remembering a dismissed typo suggestion in the current draft. */
+    fun dismissKey(email: String): String = email.trim().lowercase()
+
+    /** The lower-case domain part of an address, or null when it has none. */
+    fun domainOf(email: String): String? = email.trim().substringAfterLast('@', "").lowercase().takeIf { it.isNotEmpty() }
+
+    /**
+     * Whether [email] should be checked for a domain typo: never when already dismissed in this draft, and never
+     * when its domain belongs to one of the user's own addresses.
+     */
+    fun shouldCheckTypo(email: String, ownDomains: Set<String>, dismissed: Set<String>): Boolean {
+        val key = dismissKey(email)
+        if (key.isEmpty() || key in dismissed) return false
+        val domain = domainOf(email) ?: return false
+        return domain !in ownDomains
+    }
+
     /** The text left in a field is not an address (and not nothing): it must be fixed or cleared before sending. */
     fun blocksSend(rest: String): Boolean = rest.isNotBlank() && parse(rest) == null
 

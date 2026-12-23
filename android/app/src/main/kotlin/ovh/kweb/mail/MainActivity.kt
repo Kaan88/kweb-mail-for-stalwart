@@ -15,6 +15,7 @@ import ovh.kweb.mail.background.Background
 import ovh.kweb.mail.background.Notifier
 import ovh.kweb.mail.ui.AppContent
 import ovh.kweb.mail.ui.AppViewModel
+import ovh.kweb.mail.ui.LauncherShortcuts
 import ovh.kweb.mail.ui.sending.IntentShare
 import ovh.kweb.mail.ui.theme.KwebTheme
 import ovh.kweb.mail.ui.theme.LocalDarkTheme
@@ -124,6 +125,17 @@ class MainActivity : ComponentActivity() {
     }
 
     /**
+     * A launcher shortcut (Compose or Search). Only the action is read (never recipients, text, files or extras)
+     * and the action is taken off the intent so that a rotation or process restore does not fire it again.
+     */
+    private fun handleShortcutIntent(intent: Intent): Boolean {
+        val action = LauncherShortcuts.actionOf(intent.action) ?: return false
+        intent.action = null
+        app.openShortcut(action)
+        return true
+    }
+
+    /**
      * Another app shared text or files into this one (ACTION_SEND, ACTION_SEND_MULTIPLE). The action is taken off
      * the intent so that a recreation does not start the message a second time.
      */
@@ -136,6 +148,7 @@ class MainActivity : ComponentActivity() {
 
     /** A tap on a mail notification names its message: it opens over the Inbox. */
     private fun handleNotificationIntent(intent: Intent) {
+        if (handleShortcutIntent(intent)) return
         if (handleShareIntent(intent)) return
         if (handleReplyIntent(intent) || handleReminderIntent(intent)) return
         val open = intent.getStringExtra(Notifier.EXTRA_OPEN)

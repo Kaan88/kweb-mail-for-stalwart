@@ -66,6 +66,9 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="*/*" />
             </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
 
         <!-- Hands a downloaded update to the system installer, after the user's tap (no UI of its own beyond one question). -->

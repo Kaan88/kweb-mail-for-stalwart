@@ -113,6 +113,10 @@ fun RecipientField(
     onOpen: (Address) -> Unit = {},
     /** Escape: the suggestions close. */
     onDismissSuggestions: () -> Unit = {},
+    /** One quiet suggested address when a typed domain looks misspelt; null when none. */
+    typoHint: String? = null,
+    onAcceptTypo: () -> Unit = {},
+    onDismissTypo: () -> Unit = {},
     focusRequester: FocusRequester? = null,
     trailing: @Composable (() -> Unit)? = null,
 ) {
@@ -230,6 +234,36 @@ fun RecipientField(
                     color = colors.error,
                     style = MaterialTheme.typography.labelMedium,
                 )
+            }
+            if (typoHint != null) {
+                Row(
+                    Modifier.fillMaxWidth().padding(start = FieldLabelWidth, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        stringResource(R.string.compose_did_you_mean, typoHint),
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onAcceptTypo)
+                            .padding(vertical = 4.dp, horizontal = 2.dp),
+                        color = colors.primary,
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    androidx.compose.material3.IconButton(
+                        onClick = onDismissTypo,
+                        modifier = Modifier.size(32.dp),
+                    ) {
+                        Icon(
+                            Icons.Filled.Close,
+                            contentDescription = stringResource(R.string.compose_did_you_mean_dismiss),
+                            modifier = Modifier.size(16.dp),
+                            tint = colors.onSurfaceVariant,
+                        )
+                    }
+                }
             }
         }
         if (menuShown) {

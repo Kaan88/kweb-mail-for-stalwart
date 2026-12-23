@@ -82,6 +82,8 @@ data class ComposeState(
     val saveFailed: Boolean = false,
     val suggestionsFor: Field? = null,
     val suggestions: List<Address> = emptyList(),
+    /** One quiet "Did you mean ...?" suggestion per recipient field, when a newly typed domain looks misspelt. */
+    val typoHints: Map<Field, Recipients.TypoHint> = emptyMap(),
     /** Sign and Encrypt as the user set them for this message (M9). */
     val protection: Protection = Protection(sign = false, encrypt = false, quotesDecrypted = false),
     /** The encryption feature is on and the sending address has a private key: the two switches are offered. */
@@ -202,6 +204,8 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
     private var senderJob: Job? = null
     private var suggestJob: Job? = null
     private var suggestSeq = 0
+    /** Original addresses (lower case) whose domain-typo suggestion the user dismissed in this draft. */
+    private val dismissedTypos = HashSet<String>()
 
     /**
      * Snapshot state and not a flow: a text field fed through a flow's extra hop to the UI thread
@@ -518,14 +522,47 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
     }
 
     fun remove(field: Field, address: Address) {
-        edit { it.withAddresses(field, it.addresses(field) - address) }
+        edit {
+            val next = it.addresses(field) - address
+            it.withAddresses(field, next).copy(typoHints = pruneTypoHint(it.typoHints, field, next))
+        }
         refreshCheck()
     }
 
     /** The address sheet switched a recipient to another address of the same contact: it takes the old one's place. */
     fun replace(field: Field, old: Address, replacement: Address) {
-        edit { it.withAddresses(field, Recipients.replace(it.addresses(field), old, replacement)) }
+        edit {
+            val next = Recipients.replace(it.addresses(field), old, replacement)
+            it.withAddresses(field, next).copy(typoHints = pruneTypoHint(it.typoHints, field, next))
+        }
         refreshCheck()
+    }
+
+    /** Replaces the misspelt recipient in [field] with the suggested address on the user's tap. */
+    fun acceptTypo(field: Field) {
+        val hint = state.typoHints[field] ?: return
+        val replacement = hint.original.copy(email = hint.suggestedEmail)
+        edit {
+            val next = Recipients.replace(it.addresses(field), hint.original, replacement)
+            it.withAddresses(field, next).copy(typoHints = it.typoHints - field)
+        }
+        refreshCheck()
+    }
+
+    /** Hides the domain-typo hint for [field] and does not repeat it for that address in this draft. */
+    fun dismissTypo(field: Field) {
+        val hint = state.typoHints[field] ?: return
+        dismissedTypos.add(Recipients.dismissKey(hint.original.email))
+        update { it.copy(typoHints = it.typoHints - field) }
+    }
+
+    private fun pruneTypoHint(
+        hints: Map<Field, Recipients.TypoHint>,
+        field: Field,
+        addresses: List<Address>,
+    ): Map<Field, Recipients.TypoHint> {
+        val hint = hints[field] ?: return hints
+        return if (hint.original in addresses) hints else hints - field
     }
 
     /** A suggestion was picked: it becomes a chip and the typed text goes. */
@@ -558,6 +595,36 @@ class ComposeViewModel(app: Application, private val acct: AccountSession, priva
         if (changed) {
             scheduleSave()
             refreshCheck()
+            checkTypos(field, consumed.accepted)
+        }
+    }
+
+    private fun checkTypos(field: Field, accepted: List<Address>) {
+        val mine = epoch
+        val ownDomains = state.identities.mapNotNullTo(HashSet()) { Recipients.domainOf(it.email) }
+        val candidates = accepted.filter { Recipients.shouldCheckTypo(it.email, ownDomains, dismissedTypos) }
+        if (candidates.isEmpty()) return
+        viewModelScope.launch {
+            val found = withContext(Dispatchers.IO) {
+                var hit: Recipients.TypoHint? = null
+                for (address in candidates) {
+                    val suggested = try {
+                        acct.core.suggestRecipientTypo(address.email)
+                    } catch (e: CoreException) {
+                        null
+                    }
+                    if (suggested != null) {
+                        hit = Recipients.TypoHint(address, suggested)
+                        break
+                    }
+                }
+                hit
+            } ?: return@launch
+            if (mine != epoch || done) return@launch
+            if (Recipients.dismissKey(found.original.email) in dismissedTypos) return@launch
+            update { s ->
+                if (found.original !in s.addresses(field)) s else s.copy(typoHints = s.typoHints + (field to found))
+            }
         }
     }
 
