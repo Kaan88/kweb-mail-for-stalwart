@@ -603,7 +603,7 @@ private fun AccountHeader(ui: AccountsUi) {
         Icon(Icons.Filled.KeyboardArrowDown, contentDescription = null, tint = colors.onSurfaceVariant)
     }
     // Without the sheet's own Settings row: this already is Settings.
-    if (open) AccountSheet(title = stringResource(R.string.accounts_title), onDismiss = { open = false }, ui = AccountsUi(ui.rows, ui.onSwitch, ui.onAdd))
+    if (open) AccountSheet(title = stringResource(R.string.accounts_title), onDismiss = { open = false }, ui = AccountsUi(ui.rows, ui.onSwitch, ui.onAdd, onSignIn = ui.onSignIn))
 }
 
 /** "This account" or "App": a larger heading over the sections that belong to one or the other. */

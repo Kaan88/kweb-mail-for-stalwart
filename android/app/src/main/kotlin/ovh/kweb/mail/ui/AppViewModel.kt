@@ -315,6 +315,11 @@ class AppViewModel(app: Application, private val saved: SavedStateHandle) : Andr
         viewModelScope.launch { switchAccount(accountId) }
     }
 
+    /** The user wants to sign [accountId] in again (the server no longer accepts its sign-in): shown first, then its sign-in opens. */
+    fun signInAgain(accountId: String) {
+        viewModelScope.launch { if (switchAccount(accountId)) open(Route.SignInAgain) }
+    }
+
     /** A swipe on the avatar chose [accountId]: the switch is made and a short line says which account it is now. */
     fun selectAccountBySwipe(accountId: String, label: String) {
         viewModelScope.launch {

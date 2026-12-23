@@ -128,7 +128,7 @@ fun AppContent(app: AppViewModel = viewModel()) {
             } else {
                 key(current.record.id) {
                     val owner = remember(current.record.id) { AccountStoreOwner(application, current, app.accountStore) }
-                    val ui = remember(rows) { AccountsUi(rows, app::selectAccount, { app.open(Route.AddAccount) }, { app.open(Route.Settings) }, app::selectAccountBySwipe) }
+                    val ui = remember(rows) { AccountsUi(rows, app::selectAccount, { app.open(Route.AddAccount) }, { app.open(Route.Settings) }, app::selectAccountBySwipe, app::signInAgain) }
                     CompositionLocalProvider(
                         LocalAccountSession provides current,
                         LocalViewModelStoreOwner provides owner,

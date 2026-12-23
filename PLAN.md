@@ -1276,6 +1276,8 @@ Left, with the reason (each is narrow or pre-existing; none breaks a rule of CLA
 - Seeded (decided without asking): Stalwart 1.3.1 (checked 2026-12-20), Bulwark 1.24.0 (1.23.0 and 1.24.0 were being checked the same day), Bulwark Mobile 0.1.97 (checked 2026-12-09), so the first run opens one issue, Bulwark Mobile 0.1.98, if it is a published release. Raise `checked_up_to` only to skip releases without an issue.
 - Checked: the unit tests; a dry run against this repository's own releases over the real API (0.3.6 and 0.3.7 above a 0.3.5 baseline, the `-fdroid` pre-releases skipped); a dry run on the three projects' real tags as files, because this session's proxy refuses their API. Not checked: a run in Actions (a scheduled or manual run needs the file on `main`) and a real issue being opened.
 
+*Found in the emulator walk, 2026-12-23.* A sign-in the server refuses was said only in the account list, on Home, in the connection entry and in the Delivery check, which alone led to the sign-in. Now a bar stands over the mail list (`SignInNeededBar`) and a tap on such a row of the account list opens the sign-in (`AccountsUi.pick`, `AppViewModel.signInAgain`); the share's "Send from" sheet still only chooses. Checked on a real Stalwart 1.3.2: a deleted occurrence comes back from the server as exactly `{"excluded": true}`, and its undo puts the old override back.
+
 ## Owner's open list
 
 Moved here from CLAUDE.md on 2026-12-20. Take an item out when it is done (and say in its section above how).

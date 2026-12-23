@@ -27,6 +27,18 @@ class AccountRowsTest {
     }
 
     @Test
+    fun aRowThatNeedsASignInLeadsThereAndAnyOtherIsSwitchedTo() {
+        val rows = AccountRows.build(listOf(record("a", "kaan"), record("b", "bob")), "a", emptyMap(), setOf("a"))
+        val done = mutableListOf<String>()
+        val ui = AccountsUi(rows, onSwitch = { done += "switch $it" }, onAdd = {}, onSignIn = { done += "sign in $it" })
+        ui.pick("a")
+        ui.pick("b")
+        // Where only a choice is made (the share's "send from") there is no way to the sign-in.
+        AccountsUi(rows, onSwitch = { done += "choose $it" }, onAdd = {}).pick("a")
+        assertEquals(listOf("sign in a", "switch b", "choose a"), done)
+    }
+
+    @Test
     fun anUnknownCountStaysUnknown() {
         val rows = AccountRows.build(listOf(record("a", "kaan")), "a", emptyMap(), emptySet())
         assertNull(rows[0].unread)
