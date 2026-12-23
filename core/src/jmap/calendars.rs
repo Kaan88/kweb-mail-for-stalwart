@@ -40,7 +40,7 @@ use super::{
     Connection,
 };
 use crate::{
-    model::{Calendar, DeleteRole, EventDetail, EventInput, Occurrence, UpdateGuest},
+    model::{Calendar, DeleteInfo, DeleteOutcome, DeleteRole, EventDetail, EventInput, Occurrence, UpdateGuest},
     Error, Result,
 };
 
@@ -49,7 +49,7 @@ pub(super) const CALENDARS_CAPABILITY: &str = "urn:ietf:params:jmap:calendars";
 const FALLBACK_SPAN_SECS: u64 = 366 * 86_400;
 /// The message of the refusal when the guests of a meeting are not the ones the user was asked about.
 pub const GUESTS_CHANGED: &str = "the guests of this meeting changed; check who is told and save again";
-const NO_SUCH_EVENT: &str = "the event no longer exists on the server";
+pub(super) const NO_SUCH_EVENT: &str = "the event no longer exists on the server";
 const TASK_CHANGED: &str = "the task changed since it was suggested";
 /// What the server sets on an entry itself and refuses or ignores on a create.
 const SERVER_SET: &[&str] = &[
@@ -299,31 +299,136 @@ impl Connection {
         Ok(id.to_string())
     }
 
-    /// How the user stands to one event (or one occurrence of a repeating event) when deleting it.
-    pub async fn delete_role(&self, id: &str, recurrence_id: Option<&str>) -> Result<DeleteRole> {
+    /// How the user stands to one event (and optionally one occurrence of a repeating event) when
+    /// deleting it, together with the guests who would be told. Reads the user's addresses strictly
+    /// when others are on the event; a non-auth lookup failure returns `Unknown`.
+    pub async fn delete_role(&self, id: &str, recurrence_id: Option<&str>) -> Result<DeleteInfo> {
+        let unknown = || DeleteInfo {
+            role: DeleteRole::Unknown,
+            guests: Vec::new(),
+            occurrence_role: recurrence_id.map(|_| DeleteRole::Unknown),
+            occurrence_guests: Vec::new(),
+        };
+        let alone = || DeleteInfo {
+            role: DeleteRole::Alone,
+            guests: Vec::new(),
+            occurrence_role: recurrence_id.map(|_| DeleteRole::Alone),
+            occurrence_guests: Vec::new(),
+        };
         let account = self.calendar_account_id();
-        let me = self.my_addresses().await?;
-        match self.event_get_in(&account, id).await {
-            Ok((event, _)) => Ok(jscal::delete_role_at(&event, &me, recurrence_id, now_unix())),
-            Err(Error::Invalid { .. }) => Ok(DeleteRole::Alone),
-            Err(e @ Error::SignInNeeded { .. }) => Err(e),
-            Err(_) => Ok(DeleteRole::Unknown),
+        let event = match self.event_get_in(&account, id).await {
+            Ok((event, _)) => event,
+            Err(Error::Invalid { .. }) => return Ok(alone()),
+            Err(e @ Error::SignInNeeded { .. }) => return Err(e),
+            Err(_) => return Ok(unknown()),
+        };
+        if !has_multiple_participants(&event) {
+            return Ok(alone());
         }
+        let me = match self.my_addresses_strict().await {
+            Ok(me) => me,
+            Err(e @ Error::SignInNeeded { .. }) => return Err(e),
+            Err(_) => return Ok(unknown()),
+        };
+        let now = now_unix();
+        let (role, guests) = role_and_guests(&event, &me, None, now);
+        let (occurrence_role, occurrence_guests) = match recurrence_id {
+            Some(rid) => {
+                let (r, g) = role_and_guests(&event, &me, Some(rid), now);
+                (Some(r), g)
+            }
+            None => (None, Vec::new()),
+        };
+        Ok(DeleteInfo { role, guests, occurrence_role, occurrence_guests })
     }
 
-    /// Deletes an event or task, or one occurrence of a repeating event. The guests are told (a cancellation) when
-    /// the user organises it, has guests, and it is not already over; the server sends nothing otherwise.
-    pub async fn delete_event(&self, id: &str, recurrence_id: Option<&str>) -> Result<()> {
+    /// Deletes an event or task, or one occurrence of a repeating event. Re-reads the event (and
+    /// retries once on `ifInState` mismatch): if anyone would be told who is not in `agreed_guests`,
+    /// nothing is deleted, nobody is told, and [`DeleteOutcome::GuestsChanged`] returns the current
+    /// guests. A guest removed meanwhile does not block the delete; an event nobody is told about
+    /// deletes without `sendSchedulingMessages`.
+    pub async fn delete_event(
+        &self,
+        id: &str,
+        recurrence_id: Option<&str>,
+        agreed_guests: &[String],
+    ) -> Result<DeleteOutcome> {
         let account = self.calendar_account_id();
-        // One that is already gone is as good as deleted: nothing to tell.
-        let notify = match self.event_get_in(&account, id).await {
-            Ok((event, _)) => {
-                jscal::organises_with_guests(&event, &self.my_addresses().await?, recurrence_id, now_unix())
+        let agreed = normalize_agreed(agreed_guests);
+        let mut me: Option<Vec<String>> = None;
+        for _ in 0..2 {
+            let (event, state) = match self.event_get_in(&account, id).await {
+                Ok(read) => read,
+                Err(Error::Invalid { .. }) => return Ok(DeleteOutcome::Deleted),
+                Err(e) => return Err(e),
+            };
+            if let Some(rid) = recurrence_id {
+                let patch = jscal::exclude_patch(&event, rid)?;
+                if jscal::is_excluded_only(event["recurrenceOverrides"].get(rid)) {
+                    return Ok(DeleteOutcome::Deleted);
+                }
+                let now_guests = self.delete_guests_strict(&event, &mut me, Some(rid), now_unix()).await?;
+                if now_guests.iter().any(|(_, addr)| !agreed.contains(addr)) {
+                    return Ok(DeleteOutcome::GuestsChanged { guests: to_update_guests(now_guests) });
+                }
+                let notify = !now_guests.is_empty();
+                let mut args = json!({ "accountId": account, "update": { id: patch } });
+                if let Some(state) = state {
+                    args["ifInState"] = json!(state);
+                }
+                if notify {
+                    args["sendSchedulingMessages"] = json!(true);
+                }
+                match self.calendar_call(&[("CalendarEvent/set", args)]).await {
+                    Err(e) if is_state_mismatch(&e) => continue,
+                    Err(e) => return Err(e),
+                    Ok(responses) => {
+                        updated(response(&responses, "CalendarEvent/set")?, id, NO_SUCH_EVENT)?;
+                        return Ok(DeleteOutcome::Deleted);
+                    }
+                }
             }
-            Err(Error::Invalid { .. }) => false,
-            Err(e) => return Err(e),
-        };
-        self.delete_event_notifying(&account, id, recurrence_id, notify).await
+            let now_guests = self.delete_guests_strict(&event, &mut me, None, now_unix()).await?;
+            if now_guests.iter().any(|(_, addr)| !agreed.contains(addr)) {
+                return Ok(DeleteOutcome::GuestsChanged { guests: to_update_guests(now_guests) });
+            }
+            let notify = !now_guests.is_empty();
+            let mut args = json!({ "accountId": account, "destroy": [id] });
+            if let Some(state) = state {
+                args["ifInState"] = json!(state);
+            }
+            if notify {
+                args["sendSchedulingMessages"] = json!(true);
+            }
+            match self.calendar_call(&[("CalendarEvent/set", args)]).await {
+                Err(e) if is_state_mismatch(&e) => continue,
+                Err(e) => return Err(e),
+                Ok(responses) => {
+                    destroyed(response(&responses, "CalendarEvent/set")?, id)?;
+                    return Ok(DeleteOutcome::Deleted);
+                }
+            }
+        }
+        Err(Error::temporary("the event was changed elsewhere while it was being deleted; try again"))
+    }
+
+    /// Reads the guests who would be told on delete, fetching the user's identities strictly only
+    /// when more than one participant is on the event.
+    pub(super) async fn delete_guests_strict(
+        &self,
+        event: &Value,
+        cached_me: &mut Option<Vec<String>>,
+        recurrence_id: Option<&str>,
+        now: i64,
+    ) -> Result<Vec<(String, String)>> {
+        if !has_multiple_participants(event) {
+            return Ok(Vec::new());
+        }
+        if cached_me.is_none() {
+            *cached_me = Some(self.my_addresses_strict().await?);
+        }
+        let me = cached_me.as_deref().unwrap_or(&[]);
+        Ok(jscal::delete_guests(event, me, recurrence_id, now))
     }
 
     /// Like [`Connection::delete_event`], in the calendars of the account `account`, and nobody is told.
@@ -590,6 +695,30 @@ fn calendars_from(get: &Value) -> Vec<Calendar> {
 fn identity_addresses(get: &Value) -> Vec<String> {
     let addresses = get["list"].as_array().into_iter().flatten().filter_map(|i| i["calendarAddress"].as_str());
     addresses.map(|a| jscal::strip_mailto(a).to_lowercase()).filter(|a| !a.is_empty()).collect()
+}
+
+pub(super) fn has_multiple_participants(event: &Value) -> bool {
+    event["participants"].as_object().map_or(0, serde_json::Map::len) > 1
+}
+
+pub(super) fn normalize_agreed(agreed: &[String]) -> BTreeSet<String> {
+    agreed.iter().map(|a| a.trim().to_lowercase()).filter(|a| !a.is_empty()).collect()
+}
+
+pub(super) fn to_update_guests(guests: Vec<(String, String)>) -> Vec<UpdateGuest> {
+    guests.into_iter().map(|(name, address)| UpdateGuest { name, address }).collect()
+}
+
+pub(super) fn role_and_guests(
+    event: &Value,
+    me: &[String],
+    recurrence_id: Option<&str>,
+    now: i64,
+) -> (DeleteRole, Vec<UpdateGuest>) {
+    let raw = jscal::delete_role_at(event, me, recurrence_id, now);
+    let guests = to_update_guests(jscal::delete_guests(event, me, recurrence_id, now));
+    let role = if raw == DeleteRole::Organiser && guests.is_empty() { DeleteRole::Alone } else { raw };
+    (role, guests)
 }
 
 #[cfg(test)]

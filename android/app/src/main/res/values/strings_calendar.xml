@@ -98,6 +98,11 @@
     <string name="cal_delete_repeating_text">This event repeats. Delete only this one, or all of them?</string>
     <string name="cal_delete_this_one">This one</string>
     <string name="cal_delete_all">All of them</string>
+    <string name="cal_delete_checking">Checking who is invited…</string>
+    <string name="cal_delete_check_failed">Could not check who is invited. Try again.</string>
+    <string name="cal_delete_guests_changed">The guests of this meeting changed.</string>
+    <string name="cal_delete_guests_series_only_names">Deleting the whole series sends a cancellation to %1$s. This occurrence is already over, so deleting only it tells nobody.</string>
+    <string name="cal_delete_guests_by_scope">Deleting only this one sends a cancellation to %1$s. Deleting the whole series sends a cancellation to %2$s.</string>
 
     <!-- Edit screen -->
     <string name="cal_new">New entry</string>

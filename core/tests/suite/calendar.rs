@@ -10,7 +10,7 @@ use std::sync::Arc;
 use crate::support::{MockServer, USERNAME};
 use kweb_core::{
     ffi::Core,
-    model::{Agenda, DeleteRole, EventDeletion, EventInput, Frequency, RepeatRule},
+    model::{Agenda, DeleteOutcome, DeleteRole, DeleteTarget, EventDeletion, EventInput, Frequency, RepeatRule},
     secrets::MemorySecrets,
     Error,
 };
@@ -175,7 +175,7 @@ fn nothing_works_signed_out() {
     assert!(matches!(core.agenda(0, 10, ZONE.into()), Err(Error::SignInNeeded { .. })));
     assert!(matches!(core.event("e".into(), None), Err(Error::SignInNeeded { .. })));
     assert!(matches!(core.save_event(None, input()), Err(Error::SignInNeeded { .. })));
-    assert!(matches!(core.delete_event("e".into(), None), Err(Error::SignInNeeded { .. })));
+    assert!(matches!(core.delete_event("e".into(), None, vec![]), Err(Error::SignInNeeded { .. })));
     assert!(matches!(core.respond_to_event("e".into(), "accepted".into()), Err(Error::SignInNeeded { .. })));
     assert!(matches!(core.set_task_done("e".into(), true), Err(Error::SignInNeeded { .. })));
 }
@@ -413,7 +413,7 @@ fn an_event_is_created_read_back_changed_and_deleted() {
     assert_eq!(rig.core.event(id.clone(), None).unwrap().input, changed);
     assert_eq!(rig.week().first().unwrap(), &format!("{id} 11-19T15:00"));
 
-    rig.core.delete_event(id.clone(), None).unwrap();
+    assert_eq!(rig.core.delete_event(id.clone(), None, vec![]).unwrap(), DeleteOutcome::Deleted);
     assert!(rig.server.event(&id).is_none());
     assert_eq!(invalid(rig.core.event(id, None)), "the event no longer exists on the server");
 }
@@ -552,7 +552,10 @@ fn one_deleted_occurrence_leaves_the_others() {
     let rig = Rig::new();
     let id = rig.server.add_event(daily());
     assert_eq!(rig.week().len(), 7);
-    rig.core.delete_event(id.clone(), Some("2026-11-18T08:00:00".into())).unwrap();
+    assert_eq!(
+        rig.core.delete_event(id.clone(), Some("2026-11-18T08:00:00".into()), vec![]).unwrap(),
+        DeleteOutcome::Deleted
+    );
     // The entries of the event were dropped from the cache, so none is brought back while the server is away.
     rig.server.set_down(true);
     let cached = rig.agenda("2026-11-16T00:00:00", "2026-11-23T00:00:00");
@@ -567,18 +570,21 @@ fn one_deleted_occurrence_leaves_the_others() {
         json!({"2026-11-18T08:00:00": {"excluded": true}})
     );
     // A second one adds to the first, and the series still reads as a simple repeat.
-    rig.core.delete_event(id.clone(), Some("2026-11-19T08:00:00".into())).unwrap();
+    assert_eq!(
+        rig.core.delete_event(id.clone(), Some("2026-11-19T08:00:00".into()), vec![]).unwrap(),
+        DeleteOutcome::Deleted
+    );
     assert_eq!(rig.week().len(), 5);
     let detail = rig.core.event(id.clone(), None).unwrap();
     assert!(detail.input.repeat.is_some() && !detail.has_complex_repeat);
     // Everything goes with the series.
-    rig.core.delete_event(id, None).unwrap();
+    assert_eq!(rig.core.delete_event(id, None, vec![]).unwrap(), DeleteOutcome::Deleted);
     assert!(rig.week().is_empty());
     // An occurrence of an event that does not repeat, or one named wrongly, is refused.
     let single = rig.server.add_event(timed());
-    assert!(invalid(rig.core.delete_event(single, Some("2026-11-16T10:00:00".into()))).contains("repeat"));
+    assert!(invalid(rig.core.delete_event(single, Some("2026-11-16T10:00:00".into()), vec![])).contains("repeat"));
     let again = rig.server.add_event(daily());
-    assert!(matches!(rig.core.delete_event(again, Some("Monday".into())), Err(Error::Invalid { .. })));
+    assert!(matches!(rig.core.delete_event(again, Some("Monday".into()), vec![]), Err(Error::Invalid { .. })));
 }
 
 #[test]
@@ -601,7 +607,7 @@ fn deleting_an_event_that_is_already_gone_is_done_and_changing_it_is_not() {
     let rig = Rig::new();
     let id = rig.server.add_event(timed());
     rig.server.remove_event(&id);
-    rig.core.delete_event(id.clone(), None).unwrap();
+    assert_eq!(rig.core.delete_event(id.clone(), None, vec![]).unwrap(), DeleteOutcome::Deleted);
     assert!(matches!(rig.core.save_event(Some(id.clone()), input()), Err(Error::Invalid { .. })));
     assert!(matches!(rig.core.respond_to_event(id.clone(), "accepted".into()), Err(Error::Invalid { .. })));
     assert!(matches!(rig.core.set_task_done(id, true), Err(Error::Invalid { .. })));
@@ -778,9 +784,15 @@ fn deleting_tells_the_guests_only_of_an_event_the_user_organises() {
     let rig = Rig::new();
     let organised = rig.server.add_event(organised());
     let invited = rig.server.add_event(invitation());
-    rig.core.delete_event(invited.clone(), None).unwrap();
+    assert_eq!(rig.core.delete_event(invited.clone(), None, vec![]).unwrap(), DeleteOutcome::Deleted);
     assert!(rig.server.scheduled_events().is_empty(), "an invitee's delete tells nobody");
-    rig.core.delete_event(organised.clone(), None).unwrap();
+    let info = rig.core.delete_role(organised.clone(), None).unwrap();
+    assert_eq!(info.role, DeleteRole::Organiser);
+    assert_eq!(addresses(&info.guests), vec!["boss@example.test"]);
+    assert_eq!(
+        rig.core.delete_event(organised.clone(), None, addresses(&info.guests)).unwrap(),
+        DeleteOutcome::Deleted
+    );
     assert_eq!(rig.server.scheduled_events(), vec![organised]);
     assert!(rig.server.event(&invited).is_none());
 }
@@ -792,14 +804,14 @@ fn several_entries_are_deleted_at_once_and_put_back() {
     let series = rig.server.add_event(daily());
     let mine = rig.server.add_event(organised());
     let items = vec![
-        EventDeletion { event_id: plain.clone(), recurrence_id: None, notify_guests: false },
+        EventDeletion { event_id: plain.clone(), recurrence_id: None, agreed_guests: vec![] },
         EventDeletion {
             event_id: series.clone(),
             recurrence_id: Some("2026-11-18T08:00:00".into()),
-            notify_guests: false,
+            agreed_guests: vec![],
         },
-        EventDeletion { event_id: mine.clone(), recurrence_id: None, notify_guests: true },
-        EventDeletion { event_id: "gone".into(), recurrence_id: None, notify_guests: false },
+        EventDeletion { event_id: mine.clone(), recurrence_id: None, agreed_guests: vec!["boss@example.test".into()] },
+        EventDeletion { event_id: "gone".into(), recurrence_id: None, agreed_guests: vec![] },
     ];
     let done = rig.core.delete_events(items).unwrap();
     assert_eq!((done.deleted, done.not_done), (4, 0), "one already gone counts as done");
@@ -817,15 +829,25 @@ fn several_entries_are_deleted_at_once_and_put_back() {
 #[test]
 fn notifying_is_the_cores_own_decision() {
     let rig = Rig::new();
-    // The caller asks for guests to be told, but the user is only a guest: nobody is told.
+    // Even with agreed guests in hand, the user is only a guest: nobody is told.
     let invited = rig.server.add_event(invitation());
     let done = rig
         .core
-        .delete_events(vec![EventDeletion { event_id: invited.clone(), recurrence_id: None, notify_guests: true }])
+        .delete_events(vec![EventDeletion {
+            event_id: invited.clone(),
+            recurrence_id: None,
+            agreed_guests: vec!["boss@example.test".into()],
+        }])
         .unwrap();
     assert_eq!((done.deleted, done.undo.len()), (1, 1));
     assert!(rig.server.scheduled_events().is_empty());
-    let roles = rig.core.delete_roles(vec![invited.clone(), "gone".into()]).unwrap();
+    let roles = rig
+        .core
+        .delete_roles(vec![
+            DeleteTarget { event_id: invited.clone(), recurrence_id: None },
+            DeleteTarget { event_id: "gone".into(), recurrence_id: None },
+        ])
+        .unwrap();
     assert_eq!(roles.iter().map(|r| r.role).collect::<Vec<_>>(), vec![DeleteRole::Alone, DeleteRole::Alone]);
 }
 
@@ -833,18 +855,21 @@ fn notifying_is_the_cores_own_decision() {
 fn an_invitation_and_an_edited_occurrence_come_back_whole() {
     let rig = Rig::new();
     let invited = rig.server.add_event(invitation());
-    assert_eq!(rig.core.delete_roles(vec![invited.clone()]).unwrap()[0].role, DeleteRole::Guest);
+    assert_eq!(
+        rig.core.delete_roles(vec![DeleteTarget { event_id: invited.clone(), recurrence_id: None }]).unwrap()[0].role,
+        DeleteRole::Guest
+    );
     let mut changed = daily();
     changed["recurrenceOverrides"] = json!({"2026-11-18T08:00:00": {"title": "Moved talk"}});
     let series = rig.server.add_event(changed);
     let done = rig
         .core
         .delete_events(vec![
-            EventDeletion { event_id: invited.clone(), recurrence_id: None, notify_guests: false },
+            EventDeletion { event_id: invited.clone(), recurrence_id: None, agreed_guests: vec![] },
             EventDeletion {
                 event_id: series.clone(),
                 recurrence_id: Some("2026-11-18T08:00:00".into()),
-                notify_guests: false,
+                agreed_guests: vec![],
             },
         ])
         .unwrap();
@@ -887,7 +912,7 @@ fn a_failing_entry_stops_the_batch_and_keeps_what_was_done() {
     let c = rig.server.add_event(timed());
     rig.server.refuse_event(&b);
     let items = [&a, &b, &c]
-        .map(|id| EventDeletion { event_id: id.clone(), recurrence_id: None, notify_guests: false })
+        .map(|id| EventDeletion { event_id: id.clone(), recurrence_id: None, agreed_guests: vec![] })
         .to_vec();
     let done = rig.core.delete_events(items).unwrap();
     assert_eq!((done.deleted, done.not_done, done.undo.len()), (1, 2, 1));
@@ -1027,7 +1052,7 @@ fn a_write_while_the_server_is_away_is_a_temporary_error_and_changes_nothing() {
     rig.server.set_down(true);
     // The calendars were never fetched, so even the check of the calendar has nothing to go on.
     assert!(matches!(rig.core.save_event(None, input()), Err(Error::Temporary { .. })));
-    assert!(matches!(rig.core.delete_event(id.clone(), None), Err(Error::Temporary { .. })));
+    assert!(matches!(rig.core.delete_event(id.clone(), None, vec![]), Err(Error::Temporary { .. })));
     assert!(matches!(rig.core.respond_to_event(id.clone(), "accepted".into()), Err(Error::Temporary { .. })));
     assert!(matches!(rig.core.set_task_done(id.clone(), true), Err(Error::Temporary { .. })));
     assert!(matches!(rig.core.event(id.clone(), None), Err(Error::Temporary { .. })));
@@ -1059,7 +1084,10 @@ fn a_write_after_someone_else_changed_the_event_is_made_from_a_fresh_read() {
         "recurrenceOverrides",
         json!({"2026-11-18T08:00:00": {"excluded": true}}),
     );
-    rig.core.delete_event(series.clone(), Some("2026-11-19T08:00:00".into())).unwrap();
+    assert_eq!(
+        rig.core.delete_event(series.clone(), Some("2026-11-19T08:00:00".into()), vec![]).unwrap(),
+        DeleteOutcome::Deleted
+    );
     assert_eq!(
         rig.server.event(&series).unwrap()["recurrenceOverrides"],
         json!({"2026-11-18T08:00:00": {"excluded": true}, "2026-11-19T08:00:00": {"excluded": true}})
@@ -1254,9 +1282,13 @@ fn past_meeting_update_and_delete_tell_nobody() {
     assert_eq!(rig.server.event(&past).unwrap()["title"], "Ended in between");
 
     // Deleting a past meeting reports OrganiserPast and tells nobody.
-    assert_eq!(rig.core.delete_role(past.clone(), None).unwrap(), DeleteRole::OrganiserPast);
-    assert_eq!(rig.core.delete_roles(vec![past.clone()]).unwrap()[0].role, DeleteRole::OrganiserPast);
-    rig.core.delete_event(past.clone(), None).unwrap();
+    let past_info = rig.core.delete_role(past.clone(), None).unwrap();
+    assert_eq!(past_info.role, DeleteRole::OrganiserPast);
+    assert!(past_info.guests.is_empty());
+    let past_roles = rig.core.delete_roles(vec![DeleteTarget { event_id: past.clone(), recurrence_id: None }]).unwrap();
+    assert_eq!(past_roles[0].role, DeleteRole::OrganiserPast);
+    assert!(past_roles[0].guests.is_empty());
+    assert_eq!(rig.core.delete_event(past.clone(), None, vec![]).unwrap(), DeleteOutcome::Deleted);
     assert!(rig.server.scheduled_events().is_empty());
     assert!(rig.server.event(&past).is_none());
 }
@@ -1269,23 +1301,26 @@ fn past_series_and_past_occurrence_of_live_series_tell_nobody() {
     let ended_id = rig.server.add_event(ended);
     let edited = retitled(&rig, &ended_id);
     assert!(rig.core.event_update_guests(ended_id.clone(), edited).unwrap().is_empty());
-    assert_eq!(rig.core.delete_role(ended_id.clone(), None).unwrap(), DeleteRole::OrganiserPast);
-    rig.core.delete_event(ended_id.clone(), None).unwrap();
+    assert_eq!(rig.core.delete_role(ended_id.clone(), None).unwrap().role, DeleteRole::OrganiserPast);
+    assert_eq!(rig.core.delete_event(ended_id.clone(), None, vec![]).unwrap(), DeleteOutcome::Deleted);
     assert!(rig.server.scheduled_events().is_empty());
 
     let mut live = organised_at("2020-05-10T10:00:00");
     live["recurrenceRule"] = json!({"@type": "RecurrenceRule", "frequency": "weekly"});
     let live_id = rig.server.add_event(live);
-    assert_eq!(rig.core.delete_role(live_id.clone(), None).unwrap(), DeleteRole::Organiser);
-    assert_eq!(
-        rig.core.delete_role(live_id.clone(), Some("2020-05-10T10:00:00".into())).unwrap(),
-        DeleteRole::OrganiserPast
-    );
+    let info = rig.core.delete_role(live_id.clone(), Some("2020-05-10T10:00:00".into())).unwrap();
+    assert_eq!(info.role, DeleteRole::Organiser);
+    assert_eq!(addresses(&info.guests), vec!["boss@example.test"]);
+    assert_eq!(info.occurrence_role, Some(DeleteRole::OrganiserPast));
+    assert!(info.occurrence_guests.is_empty());
     // Deleting one past occurrence of a live series tells nobody.
-    rig.core.delete_event(live_id.clone(), Some("2020-05-10T10:00:00".into())).unwrap();
+    assert_eq!(
+        rig.core.delete_event(live_id.clone(), Some("2020-05-10T10:00:00".into()), vec![]).unwrap(),
+        DeleteOutcome::Deleted
+    );
     assert!(rig.server.scheduled_events().is_empty());
-    // Deleting the live series itself still tells the guests.
-    rig.core.delete_event(live_id.clone(), None).unwrap();
+    // Deleting the live series itself still tells the guests once agreed.
+    assert_eq!(rig.core.delete_event(live_id.clone(), None, addresses(&info.guests)).unwrap(), DeleteOutcome::Deleted);
     assert_eq!(rig.server.scheduled_events(), vec![live_id]);
 }
 
@@ -1297,11 +1332,301 @@ fn past_batch_delete_tells_only_for_live_meetings() {
     let done = rig
         .core
         .delete_events(vec![
-            EventDeletion { event_id: past.clone(), recurrence_id: None, notify_guests: true },
-            EventDeletion { event_id: live.clone(), recurrence_id: None, notify_guests: true },
+            EventDeletion {
+                event_id: past.clone(),
+                recurrence_id: None,
+                agreed_guests: vec!["boss@example.test".into()],
+            },
+            EventDeletion {
+                event_id: live.clone(),
+                recurrence_id: None,
+                agreed_guests: vec!["boss@example.test".into()],
+            },
         ])
         .unwrap();
     assert_eq!((done.deleted, done.not_done), (2, 0));
     assert_eq!(rig.server.scheduled_events(), vec![live]);
     assert_eq!(done.undo.len(), 1, "the past meeting was deleted without telling guests and keeps an undo snapshot");
+}
+
+// ---- release review: delete guest confirmation & safe occurrence undo --------------------
+
+#[test]
+fn a_guest_added_between_question_and_delete_stops_single_series_and_occurrence() {
+    let rig = Rig::new();
+    let add_new_guest = |base: &Value| {
+        let mut people = base["participants"].clone();
+        people["x"] = json!({"@type": "Participant", "name": "New", "roles": {"attendee": true},
+            "sendTo": {"imip": "mailto:new@example.test"}});
+        people
+    };
+
+    // 1. Single event: guest added between lookup and delete (and even on a mid-delete state clash).
+    let single = rig.server.add_event(organised());
+    let asked = addresses(&rig.core.delete_role(single.clone(), None).unwrap().guests);
+    assert_eq!(asked, vec!["boss@example.test"]);
+    rig.server.change_event_after_next_get(&single, "participants", add_new_guest(&organised()));
+    let outcome = rig.core.delete_event(single.clone(), None, asked.clone()).unwrap();
+    match outcome {
+        DeleteOutcome::GuestsChanged { guests } => {
+            assert_eq!(addresses(&guests), vec!["boss@example.test", "new@example.test"]);
+        }
+        DeleteOutcome::Deleted => panic!("must not delete with an unagreed guest"),
+    }
+    assert!(rig.server.event(&single).is_some());
+    assert!(rig.server.scheduled_events().is_empty());
+    // Agreeing with the updated list deletes and notifies.
+    assert_eq!(
+        rig.core
+            .delete_event(single.clone(), None, vec!["boss@example.test".into(), "new@example.test".into()])
+            .unwrap(),
+        DeleteOutcome::Deleted
+    );
+    assert!(rig.server.event(&single).is_none());
+    assert_eq!(rig.server.scheduled_events(), vec![single]);
+
+    // 2. Whole series: guest added between lookup and delete stops the delete.
+    let mut series_obj = organised_at("2099-05-10T10:00:00");
+    series_obj["recurrenceRule"] = json!({"@type": "RecurrenceRule", "frequency": "weekly"});
+    let series = rig.server.add_event(series_obj.clone());
+    let rid = "2099-05-17T10:00:00";
+    let info = rig.core.delete_role(series.clone(), Some(rid.into())).unwrap();
+    assert_eq!(addresses(&info.guests), vec!["boss@example.test"]);
+    assert_eq!(addresses(&info.occurrence_guests), vec!["boss@example.test"]);
+    rig.server.patch_event(&series, json!({"participants": add_new_guest(&series_obj)}));
+    // Whole series delete blocked.
+    let res = rig.core.delete_event(series.clone(), None, addresses(&info.guests)).unwrap();
+    assert!(matches!(
+        res,
+        DeleteOutcome::GuestsChanged { ref guests } if addresses(guests) == vec!["boss@example.test", "new@example.test"]
+    ));
+    assert!(rig.server.event(&series).is_some());
+    assert_eq!(rig.server.scheduled_events().len(), 1, "no new cancellation sent");
+    // 3. One occurrence delete blocked too, and nothing excluded.
+    let res = rig.core.delete_event(series.clone(), Some(rid.into()), addresses(&info.occurrence_guests)).unwrap();
+    assert!(matches!(
+        res,
+        DeleteOutcome::GuestsChanged { ref guests } if addresses(guests) == vec!["boss@example.test", "new@example.test"]
+    ));
+    assert!(rig.server.event(&series).unwrap().get("recurrenceOverrides").is_none());
+    assert_eq!(rig.server.scheduled_events().len(), 1, "no new cancellation sent");
+    // Agreeing to both guests lets the occurrence delete proceed.
+    assert_eq!(
+        rig.core
+            .delete_event(
+                series.clone(),
+                Some(rid.into()),
+                vec!["boss@example.test".into(), "new@example.test".into()],
+            )
+            .unwrap(),
+        DeleteOutcome::Deleted
+    );
+    assert_eq!(rig.server.event(&series).unwrap()["recurrenceOverrides"][rid], json!({"excluded": true}));
+    assert_eq!(rig.server.scheduled_events().len(), 2);
+}
+
+#[test]
+fn a_guest_added_stops_only_that_event_in_a_batch_delete() {
+    let rig = Rig::new();
+    let plain = rig.server.add_event(timed());
+    let mut series_obj = organised_at("2099-05-10T10:00:00");
+    series_obj["recurrenceRule"] = json!({"@type": "RecurrenceRule", "frequency": "weekly"});
+    let series = rig.server.add_event(series_obj.clone());
+    let meeting = rig.server.add_event(organised());
+    let rid = "2099-05-17T10:00:00";
+
+    // Add an unagreed guest to `meeting` and mid-delete to `series`.
+    let mut people = organised()["participants"].clone();
+    people["x"] = json!({"@type": "Participant", "name": "New", "roles": {"attendee": true},
+        "sendTo": {"imip": "mailto:new@example.test"}});
+    rig.server.patch_event(&meeting, json!({"participants": people.clone()}));
+    rig.server.change_event_after_next_get(&series, "participants", people);
+
+    let done = rig
+        .core
+        .delete_events(vec![
+            EventDeletion {
+                event_id: meeting.clone(),
+                recurrence_id: None,
+                agreed_guests: vec!["boss@example.test".into()],
+            },
+            EventDeletion {
+                event_id: series.clone(),
+                recurrence_id: Some(rid.into()),
+                agreed_guests: vec!["boss@example.test".into()],
+            },
+            EventDeletion { event_id: plain.clone(), recurrence_id: None, agreed_guests: vec![] },
+        ])
+        .unwrap();
+    assert_eq!((done.deleted, done.not_done), (1, 2));
+    assert_eq!(done.deleted_ids, vec![plain.clone()]);
+    assert!(rig.server.event(&plain).is_none());
+    assert!(rig.server.event(&meeting).is_some(), "event with unagreed guest is left alone");
+    assert!(rig.server.event(&series).unwrap().get("recurrenceOverrides").is_none(), "occurrence left alone");
+    assert!(rig.server.scheduled_events().is_empty(), "nobody told");
+}
+
+#[test]
+fn a_removed_guest_does_not_block_delete() {
+    let rig = Rig::new();
+    let mut two = organised();
+    two["participants"]["c"] = json!({"@type": "Participant", "name": "Carol", "roles": {"attendee": true},
+        "sendTo": {"imip": "mailto:carol@example.test"}});
+    let id = rig.server.add_event(two.clone());
+    let asked = addresses(&rig.core.delete_role(id.clone(), None).unwrap().guests);
+    assert_eq!(asked, vec!["boss@example.test", "carol@example.test"]);
+
+    // Carol is removed before the delete: Boss still gets told without asking again.
+    rig.server.patch_event(&id, json!({"participants": organised()["participants"]}));
+    assert_eq!(rig.core.delete_event(id.clone(), None, asked).unwrap(), DeleteOutcome::Deleted);
+    assert!(rig.server.event(&id).is_none());
+    assert_eq!(rig.server.scheduled_events(), vec![id]);
+
+    // All guests removed: deletes quietly without asking again or sending scheduling messages.
+    let solo_now = rig.server.add_event(organised());
+    let asked = addresses(&rig.core.delete_role(solo_now.clone(), None).unwrap().guests);
+    let mut only_me = organised()["participants"].clone();
+    only_me.as_object_mut().unwrap().remove("o");
+    rig.server.patch_event(&solo_now, json!({"participants": only_me}));
+    assert_eq!(rig.core.delete_event(solo_now.clone(), None, asked).unwrap(), DeleteOutcome::Deleted);
+    assert!(rig.server.event(&solo_now).is_none());
+    assert_eq!(rig.server.scheduled_events().len(), 1, "no scheduling message when no guests left");
+}
+
+#[test]
+fn a_lookup_failure_reports_unknown_and_blocks_deleting_events_with_guests() {
+    let rig = Rig::new();
+    let meeting = rig.server.add_event(organised());
+    let alone = rig.server.add_event(timed());
+    let rid = Some("2099-11-20T10:00:00".into());
+
+    // Identity lookup fails: an event with participants is Unknown (and delete refuses); a solo event is Alone.
+    rig.server.set_calendar_identities_fail(true);
+    let info = rig.core.delete_role(meeting.clone(), rid.clone()).unwrap();
+    assert_eq!((info.role, info.occurrence_role), (DeleteRole::Unknown, Some(DeleteRole::Unknown)));
+    assert!(info.guests.is_empty() && info.occurrence_guests.is_empty());
+    let batch = rig
+        .core
+        .delete_roles(vec![
+            DeleteTarget { event_id: meeting.clone(), recurrence_id: None },
+            DeleteTarget { event_id: alone.clone(), recurrence_id: None },
+        ])
+        .unwrap();
+    assert_eq!(batch[0].role, DeleteRole::Unknown);
+    assert_eq!(batch[1].role, DeleteRole::Alone);
+    assert!(rig.core.delete_event(meeting.clone(), None, vec![]).is_err());
+    assert!(rig.server.event(&meeting).is_some());
+    assert!(rig.server.scheduled_events().is_empty());
+    rig.server.set_calendar_identities_fail(false);
+
+    // Server down: lookup returns Unknown, nothing deleted.
+    rig.server.set_down(true);
+    let down = rig.core.delete_role(meeting.clone(), None).unwrap();
+    assert_eq!(down.role, DeleteRole::Unknown);
+    assert!(down.guests.is_empty());
+    rig.server.set_down(false);
+    assert!(rig.server.event(&meeting).is_some());
+}
+
+#[test]
+fn past_occurrence_of_running_series_in_batch_roles_and_delete() {
+    let rig = Rig::new();
+    let mut live = organised_at("2020-05-10T10:00:00");
+    live["recurrenceRule"] = json!({"@type": "RecurrenceRule", "frequency": "weekly"});
+    let series = rig.server.add_event(live);
+    let past_rid = "2020-05-10T10:00:00";
+    let future_rid = "2099-05-10T10:00:00";
+
+    // Looking up series + past occurrence + future occurrence returns distinct roles and guests in one batch.
+    rig.server.reset_request_counts();
+    let roles = rig
+        .core
+        .delete_roles(vec![
+            DeleteTarget { event_id: series.clone(), recurrence_id: None },
+            DeleteTarget { event_id: series.clone(), recurrence_id: Some(past_rid.into()) },
+            DeleteTarget { event_id: series.clone(), recurrence_id: Some(future_rid.into()) },
+        ])
+        .unwrap();
+    assert_eq!(rig.server.request_count("CalendarEvent/get"), 1, "fetched once for all targets of the same event");
+    assert_eq!(roles[0].role, DeleteRole::Organiser);
+    assert_eq!(addresses(&roles[0].guests), vec!["boss@example.test"]);
+    assert_eq!(roles[1].role, DeleteRole::OrganiserPast);
+    assert!(roles[1].guests.is_empty());
+    assert_eq!(roles[2].role, DeleteRole::Organiser);
+    assert_eq!(addresses(&roles[2].guests), vec!["boss@example.test"]);
+
+    // Deleting only the past occurrence sends nothing and offers Undo; deleting the future one tells Boss with no Undo.
+    let done = rig
+        .core
+        .delete_events(vec![
+            EventDeletion { event_id: series.clone(), recurrence_id: Some(past_rid.into()), agreed_guests: vec![] },
+            EventDeletion {
+                event_id: series.clone(),
+                recurrence_id: Some(future_rid.into()),
+                agreed_guests: vec!["boss@example.test".into()],
+            },
+        ])
+        .unwrap();
+    assert_eq!((done.deleted, done.not_done), (2, 0));
+    assert_eq!(done.undo.len(), 1, "only the past occurrence keeps an undo snapshot");
+    assert_eq!(rig.server.scheduled_events(), vec![series.clone()]);
+    assert_eq!(rig.core.restore_events(done.undo).unwrap(), 0);
+    let overrides = rig.server.event(&series).unwrap()["recurrenceOverrides"].clone();
+    assert!(overrides.get(past_rid).is_none(), "past occurrence restored: {overrides}");
+    assert_eq!(overrides[future_rid], json!({"excluded": true}));
+}
+
+#[test]
+fn batch_occurrence_undo_snapshot_comes_from_the_same_read_as_the_write() {
+    let rig = Rig::new();
+    let mut series_obj = daily();
+    let rid = "2026-11-18T08:00:00";
+    series_obj["recurrenceOverrides"] = json!({rid: {"title": "Before clash"}});
+    let series = rig.server.add_event(series_obj);
+
+    // Another client edits the occurrence's override right after our first read: the write clashes
+    // on ifInState, retries on a fresh read, and its Undo snapshot must capture "After clash".
+    rig.server.change_event_after_next_get(&series, "recurrenceOverrides", json!({rid: {"title": "After clash"}}));
+    let done = rig
+        .core
+        .delete_events(vec![EventDeletion {
+            event_id: series.clone(),
+            recurrence_id: Some(rid.into()),
+            agreed_guests: vec![],
+        }])
+        .unwrap();
+    assert_eq!((done.deleted, done.undo.len()), (1, 1));
+    assert_eq!(rig.core.restore_events(done.undo).unwrap(), 0);
+    assert_eq!(rig.server.event(&series).unwrap()["recurrenceOverrides"][rid], json!({"title": "After clash"}));
+}
+
+#[test]
+fn undo_of_a_deleted_occurrence_leaves_it_alone_when_changed_meanwhile() {
+    let rig = Rig::new();
+    let mut series_obj = daily();
+    let rid_a = "2026-11-18T08:00:00";
+    let rid_b = "2026-11-19T08:00:00";
+    series_obj["recurrenceOverrides"] = json!({rid_a: {"title": "Old A"}, rid_b: {"title": "Old B"}});
+    let series = rig.server.add_event(series_obj);
+
+    let done = rig
+        .core
+        .delete_events(vec![
+            EventDeletion { event_id: series.clone(), recurrence_id: Some(rid_a.into()), agreed_guests: vec![] },
+            EventDeletion { event_id: series.clone(), recurrence_id: Some(rid_b.into()), agreed_guests: vec![] },
+        ])
+        .unwrap();
+    assert_eq!(done.undo.len(), 2);
+
+    // Someone elsewhere restores rid_a (removes its override) and edits rid_b to a new title.
+    rig.server.patch_event(&series, json!({"recurrenceOverrides": {rid_b: {"title": "Edited elsewhere"}}}));
+    rig.server.reset_request_counts();
+
+    let failed = rig.core.restore_events(done.undo).unwrap();
+    assert_eq!(failed, 2, "neither occurrence is still the deletion being undone");
+    assert_eq!(rig.server.request_count("CalendarEvent/set"), 0, "nothing written over the changed overrides");
+    assert_eq!(
+        rig.server.event(&series).unwrap()["recurrenceOverrides"],
+        json!({rid_b: {"title": "Edited elsewhere"}})
+    );
 }

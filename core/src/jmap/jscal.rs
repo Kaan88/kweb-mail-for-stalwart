@@ -521,12 +521,6 @@ pub fn delete_role_at(event: &Value, me: &[String], recurrence_id: Option<&str>,
     }
 }
 
-/// The user organises the event and others are invited, and it is not already over at `now`:
-/// deleting it should tell them.
-pub fn organises_with_guests(event: &Value, me: &[String], recurrence_id: Option<&str>, now: i64) -> bool {
-    delete_role_at(event, me, recurrence_id, now) == DeleteRole::Organiser
-}
-
 /// Who hears of a change the user makes to this event: one entry per address (name, lower-case address), sorted by
 /// address, and only when the user organises it and someone else is on it. The same list decides whether guests are
 /// told and who is named in the question, so the two cannot differ. A guest without an address cannot be told and is
@@ -535,9 +529,27 @@ pub fn update_guests(event: &Value, me: &[String]) -> Vec<(String, String)> {
     if delete_role(event, me) != DeleteRole::Organiser {
         return Vec::new();
     }
+    collect_guests(event, me, None)
+}
+
+/// Who hears of deleting `event` (or one occurrence `recurrence_id`) at `now`: one entry per address
+/// `(name, lower-case address)`, sorted by address. Empty unless the user organises it, someone else
+/// with an address is on it, and it is not already over.
+pub fn delete_guests(event: &Value, me: &[String], recurrence_id: Option<&str>, now: i64) -> Vec<(String, String)> {
+    if delete_role_at(event, me, recurrence_id, now) != DeleteRole::Organiser {
+        return Vec::new();
+    }
+    collect_guests(event, me, recurrence_id)
+}
+
+fn collect_guests(event: &Value, me: &[String], recurrence_id: Option<&str>) -> Vec<(String, String)> {
     let mut out: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
-    // Guests named only in an occurrence's override are told too (the series changes reach them).
-    let overridden = event["recurrenceOverrides"].as_object().into_iter().flat_map(Map::values).flat_map(|o| {
+    let override_values: Vec<&Value> = match (recurrence_id, event["recurrenceOverrides"].as_object()) {
+        (Some(rid), Some(all)) => all.get(rid).into_iter().collect(),
+        (None, Some(all)) => all.values().collect(),
+        (_, None) => Vec::new(),
+    };
+    let overridden = override_values.into_iter().flat_map(|o| {
         let whole = o["participants"].as_object().into_iter().flat_map(Map::values);
         let single =
             o.as_object().into_iter().flatten().filter(|(k, v)| k.starts_with("participants/") && v.is_object());
@@ -557,6 +569,11 @@ pub fn update_guests(event: &Value, me: &[String]) -> Vec<(String, String)> {
         }
     }
     out.into_iter().map(|(address, name)| (name, address)).collect()
+}
+
+/// Whether an occurrence's override is strictly the exclusion `{"excluded": true}`.
+pub fn is_excluded_only(entry: Option<&Value>) -> bool {
+    entry.and_then(Value::as_object).is_some_and(|p| p.len() == 1 && p.get("excluded") == Some(&json!(true)))
 }
 
 /// Whether the change from `old` to `new` is one the guests see: title, time, length, zone, place, description or
@@ -680,10 +697,9 @@ fn repeat_of(event: &Value) -> (Option<RepeatRule>, bool) {
     if rules.is_empty() {
         return (None, false);
     }
-    let only_exclusions = event["recurrenceOverrides"].as_object().is_none_or(|all| {
-        all.values()
-            .all(|patch| patch.as_object().is_some_and(|p| p.len() == 1 && p.get("excluded") == Some(&json!(true))))
-    });
+    let only_exclusions = event["recurrenceOverrides"]
+        .as_object()
+        .is_none_or(|all| all.values().all(|patch| is_excluded_only(Some(patch))));
     match rules.as_slice() {
         [rule] if only_exclusions && !has_excluding_rules(event) => match simple_rule(rule) {
             Some(rule) => (Some(rule), false),

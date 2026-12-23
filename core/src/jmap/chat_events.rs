@@ -219,8 +219,8 @@ impl Connection {
             check(&as_card(&fields), role, &guests).map_err(plain)?;
             let notify = role == DeleteRole::Organiser;
             if let Some(rid) = recurrence_id {
-                let previous = event["recurrenceOverrides"].get(rid).cloned().unwrap_or(Value::Null);
-                let snapshot = json!({ "kind": "occurrence", "id": id, "recurrenceId": rid, "previous": previous });
+                let previous =
+                    std::sync::Mutex::new(event["recurrenceOverrides"].get(rid).cloned().unwrap_or(Value::Null));
                 let read = (as_card(&fields), role, guests.clone());
                 let told = std::sync::atomic::AtomicBool::new(notify);
                 let done = self
@@ -237,9 +237,13 @@ impl Connection {
                         }
                         let send = role_now == DeleteRole::Organiser;
                         told.store(send, std::sync::atomic::Ordering::Relaxed);
+                        *previous.lock().unwrap_or_else(|e| e.into_inner()) =
+                            now["recurrenceOverrides"].get(rid).cloned().unwrap_or(Value::Null);
                         Ok((jscal::exclude_patch(now, rid)?, send))
                     })
                     .await;
+                let prev = previous.into_inner().unwrap_or_else(|e| e.into_inner());
+                let snapshot = json!({ "kind": "occurrence", "id": id, "recurrenceId": rid, "previous": prev });
                 let keep = (!told.load(std::sync::atomic::Ordering::Relaxed)).then(|| snapshot.to_string());
                 return match done {
                     Ok(()) => Ok(keep),
@@ -281,15 +285,13 @@ impl Connection {
     }
 
     /// Puts back what [`Connection::delete_event_checked`] kept: the event made again with its uid
-    /// (found by uid when an earlier try made it), or the occurrence let back into its series.
+    /// (found by uid when an earlier try made it), or the occurrence let back into its series (only
+    /// while it is still the deletion being undone).
     pub async fn restore_for_chat(&self, snapshot: &str) -> Result<()> {
         let value: Value = serde_json::from_str(snapshot).map_err(|_| Error::invalid("nothing to put back"))?;
         match value["kind"].as_str() {
             Some("event") => self.recreate_event(&value["event"]).await.map(|_| ()),
-            Some("occurrence") => match self.restore_events(&[snapshot.to_string()]).await? {
-                0 => Ok(()),
-                _ => Err(Error::temporary("the occurrence could not be put back")),
-            },
+            Some("occurrence") => self.restore_one(&self.calendar_account_id(), snapshot).await,
             _ => Err(Error::invalid("nothing to put back")),
         }
     }

@@ -18,6 +18,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import ovh.kweb.mail.R
 import ovh.kweb.mail.background.Background
+import uniffi.kweb_core.DeleteInfo
+import uniffi.kweb_core.DeleteOutcome
+import uniffi.kweb_core.DeleteRole
 import uniffi.kweb_core.EventDetail
 import uniffi.kweb_core.Exception as CoreException
 
@@ -35,36 +38,63 @@ data class EventState(
 /** What leaving the screen means for the delete dialog: which part of a repeating event goes. */
 enum class DeleteScope { ALL, THIS_ONE }
 
+/** Live state of the delete dialog while it is open. */
+data class DeletePromptState(
+    val lookup: EventRules.DeleteRoleLookup = EventRules.DeleteRoleLookup.Pending,
+    /** Set when the core refused a delete because guests were added after the question. */
+    val guestsChanged: Boolean = false,
+)
+
 /** One event or task for its own screen: reads it, answers an invitation, deletes it. */
 class EventViewModel(app: Application, private val session: AccountSession, private val eventId: String, val recurrenceId: String?) : AndroidViewModel(app) {
     private val stateFlow = MutableStateFlow(EventState())
     private val leaveChannel = Channel<Unit>(Channel.BUFFERED)
-    private val roleFlow = MutableStateFlow<uniffi.kweb_core.DeleteRole?>(null)
-    private val occurrenceRoleFlow = MutableStateFlow<uniffi.kweb_core.DeleteRole?>(null)
+    private val deletePromptFlow = MutableStateFlow<DeletePromptState?>(null)
     private var loadJob: Job? = null
+    private var roleJob: Job? = null
 
     val state: StateFlow<EventState> get() = stateFlow
 
-    /** How the user stands to this event (the whole series for a repeating one) when deleting it. */
-    val deleteRole: StateFlow<uniffi.kweb_core.DeleteRole?> get() = roleFlow
+    /** Non-null while the delete dialog is up. Reset on every opening so an earlier role is never reused. */
+    val deletePrompt: StateFlow<DeletePromptState?> get() = deletePromptFlow
 
-    /** How the user stands to this single occurrence when deleting only it; null for a single event. */
-    val occurrenceDeleteRole: StateFlow<uniffi.kweb_core.DeleteRole?> get() = occurrenceRoleFlow
+    /** Opens the delete dialog and starts a fresh lookup of who would be told. */
+    fun askDelete() {
+        if (stateFlow.value.busy) return
+        roleJob?.cancel()
+        deletePromptFlow.value = DeletePromptState(EventRules.DeleteRoleLookup.Pending, guestsChanged = false)
+        fetchDeleteRole(guestsChanged = false)
+    }
 
-    fun loadDeleteRole() {
-        viewModelScope.launch {
+    /** Tries the guest lookup again from inside the open dialog. */
+    fun retryDeleteRole() {
+        val current = deletePromptFlow.value ?: return
+        roleJob?.cancel()
+        deletePromptFlow.value = DeletePromptState(EventRules.DeleteRoleLookup.Pending, guestsChanged = current.guestsChanged)
+        fetchDeleteRole(guestsChanged = current.guestsChanged)
+    }
+
+    /** Closes the delete dialog and discards any lookup result. */
+    fun dismissDelete() {
+        roleJob?.cancel()
+        roleJob = null
+        deletePromptFlow.value = null
+    }
+
+    private fun fetchDeleteRole(guestsChanged: Boolean) {
+        roleJob = viewModelScope.launch {
             try {
-                val (series, one) = withContext(Dispatchers.IO) {
-                    val series = session.core.deleteRole(eventId, null)
-                    val one = recurrenceId?.let { session.core.deleteRole(eventId, it) }
-                    series to one
+                val info = withContext(Dispatchers.IO) { session.core.deleteRole(eventId, recurrenceId) }
+                if (deletePromptFlow.value != null) {
+                    deletePromptFlow.value = DeletePromptState(EventRules.DeleteRoleLookup.Ready(info), guestsChanged)
                 }
-                roleFlow.value = series
-                occurrenceRoleFlow.value = one
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.w(Background.TAG, "reading who is invited failed: ${e.javaClass.simpleName}")
+                if (deletePromptFlow.value != null) {
+                    deletePromptFlow.value = DeletePromptState(EventRules.DeleteRoleLookup.Failed, guestsChanged)
+                }
             }
         }
     }
@@ -143,15 +173,40 @@ class EventViewModel(app: Application, private val session: AccountSession, priv
         }
     }
 
-    /** Deletes the whole entry, or only the occurrence that was opened. */
+    /** Deletes the whole entry, or only the occurrence that was opened, with the agreed guest addresses. */
     fun delete(scope: DeleteScope) {
         if (stateFlow.value.busy) return
+        val ready = deletePromptFlow.value?.lookup as? EventRules.DeleteRoleLookup.Ready ?: return
+        val detail = stateFlow.value.detail ?: return
+        val ask = EventRules.deleteAsk(detail.input.repeat != null || detail.hasComplexRepeat, recurrenceId)
+        if (EventRules.deleteDialogPlan(ask, ready) !is EventRules.DeleteDialogPlan.Ready) return
+        val agreed = EventRules.agreedGuests(ready.info, scope)
+        roleJob?.cancel()
+        roleJob = null
+        deletePromptFlow.value = null
         stateFlow.update { it.copy(busy = true, message = null) }
         viewModelScope.launch {
             try {
                 val occurrence = recurrenceId.takeIf { scope == DeleteScope.THIS_ONE }
-                withContext(Dispatchers.IO) { session.core.deleteEvent(eventId, occurrence) }
-                leaveChannel.send(Unit)
+                val outcome = withContext(Dispatchers.IO) { session.core.deleteEvent(eventId, occurrence, agreed) }
+                when (outcome) {
+                    DeleteOutcome.Deleted -> leaveChannel.send(Unit)
+                    is DeleteOutcome.GuestsChanged -> {
+                        stateFlow.update { it.copy(busy = false) }
+                        if (ask == EventRules.DeleteAsk.ONE_OR_ALL) {
+                            deletePromptFlow.value = DeletePromptState(EventRules.DeleteRoleLookup.Pending, guestsChanged = true)
+                            fetchDeleteRole(guestsChanged = true)
+                        } else {
+                            val updated = DeleteInfo(
+                                role = DeleteRole.ORGANISER,
+                                guests = outcome.guests,
+                                occurrenceRole = null,
+                                occurrenceGuests = emptyList(),
+                            )
+                            deletePromptFlow.value = DeletePromptState(EventRules.DeleteRoleLookup.Ready(updated), guestsChanged = true)
+                        }
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

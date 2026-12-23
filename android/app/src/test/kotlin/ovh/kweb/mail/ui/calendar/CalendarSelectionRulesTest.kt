@@ -6,12 +6,20 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import ovh.kweb.mail.ui.calendar.CalendarSelectionRules.BatchGuestNotice
 import ovh.kweb.mail.ui.calendar.CalendarSelectionRules.Role
+import ovh.kweb.mail.ui.calendar.CalendarSelectionRules.RoleInfo
+import ovh.kweb.mail.ui.calendar.CalendarSelectionRules.RoleKey
 import ovh.kweb.mail.ui.calendar.CalendarSelectionRules.Scope
+import uniffi.kweb_core.DeleteTarget
 import uniffi.kweb_core.EventDeletion
 import uniffi.kweb_core.Occurrence
+import uniffi.kweb_core.UpdateGuest
 
 class CalendarSelectionRulesTest {
+    private val boss = UpdateGuest("Boss", "boss@x.org")
+    private val carol = UpdateGuest("Carol", "carol@x.org")
+
     private fun entry(
         id: String,
         recurrence: String? = null,
@@ -87,9 +95,15 @@ class CalendarSelectionRulesTest {
             entry("theirs", status = "needs-action"),
             entry("task", task = true),
         )
-        val roles = mapOf("mine" to Role.ORGANISER, "theirs" to Role.GUEST)
+        val roles = mapOf(
+            RoleKey("mine") to RoleInfo(Role.ORGANISER, listOf(boss)),
+            RoleKey("theirs") to RoleInfo(Role.GUEST),
+        )
         val s = CalendarSelectionRules.summary(chosen, roles)
-        assertEquals(CalendarSelectionRules.Summary(total = 5, repeating = 1, organiser = 1, guest = 1, tasks = 1, unknown = 0), s)
+        assertEquals(
+            CalendarSelectionRules.Summary(total = 5, repeating = 1, organiser = 1, guest = 1, tasks = 1, unknown = 0, guests = listOf(boss)),
+            s,
+        )
         assertTrue(CalendarSelectionRules.mustAsk(s, confirmSetting = false))
         // Plain entries are asked about only when the setting says so.
         val plain = CalendarSelectionRules.summary(listOf(entry("a"), entry("b", task = true)), emptyMap())
@@ -99,12 +113,19 @@ class CalendarSelectionRulesTest {
         assertFalse(CalendarSelectionRules.mustAsk(CalendarSelectionRules.summary(listOf(entry("theirs")), roles), false))
     }
 
-    @Test fun onlyTheEntriesThatAreMineAreMarkedToTellGuests() {
+    @Test fun onlyTheEntriesThatAreMineCarryAgreedGuestAddresses() {
         val chosen = listOf(entry("plain"), entry("mine", status = "accepted"), entry("theirs", status = "needs-action"))
-        val roles = mapOf("mine" to Role.ORGANISER, "theirs" to Role.GUEST)
+        val roles = mapOf(
+            RoleKey("mine") to RoleInfo(Role.ORGANISER, listOf(boss)),
+            RoleKey("theirs") to RoleInfo(Role.GUEST),
+        )
         val items = CalendarSelectionRules.deletions(chosen, roles, Scope.ALL)
         assertEquals(
-            listOf(EventDeletion("plain", null, false), EventDeletion("mine", null, true), EventDeletion("theirs", null, false)),
+            listOf(
+                EventDeletion("plain", null, emptyList()),
+                EventDeletion("mine", null, listOf("boss@x.org")),
+                EventDeletion("theirs", null, emptyList()),
+            ),
             items,
         )
     }
@@ -115,14 +136,14 @@ class CalendarSelectionRulesTest {
         val other = entry("p")
         val chosen = listOf(one, two, other)
         assertEquals(
-            listOf(EventDeletion("s", null, false), EventDeletion("p", null, false)),
+            listOf(EventDeletion("s", null, emptyList()), EventDeletion("p", null, emptyList())),
             CalendarSelectionRules.deletions(chosen, emptyMap(), Scope.ALL),
         )
         assertEquals(
             listOf(
-                EventDeletion("s", "2026-12-01T09:00:00", false),
-                EventDeletion("s", "2026-12-02T09:00:00", false),
-                EventDeletion("p", null, false),
+                EventDeletion("s", "2026-12-01T09:00:00", emptyList()),
+                EventDeletion("s", "2026-12-02T09:00:00", emptyList()),
+                EventDeletion("p", null, emptyList()),
             ),
             CalendarSelectionRules.deletions(chosen, emptyMap(), Scope.THIS_ONE),
         )
@@ -131,27 +152,45 @@ class CalendarSelectionRulesTest {
     @Test fun aSeriesChosenSeveralTimesIsCountedOnce() {
         val one = entry("s", recurrence = "2026-12-01T09:00:00", repeats = true, status = "accepted", at = 1)
         val two = entry("s", recurrence = "2026-12-02T09:00:00", repeats = true, status = "accepted", at = 2)
-        val s = CalendarSelectionRules.summary(listOf(one, two), mapOf("s" to Role.ORGANISER))
+        val s = CalendarSelectionRules.summary(listOf(one, two), mapOf(RoleKey("s") to RoleInfo(Role.ORGANISER, listOf(boss))))
         assertEquals(listOf(1, 1, 1, 0), listOf(s.total, s.repeating, s.organiser, s.tasks))
         assertEquals(1, CalendarSelectionRules.distinctEvents(listOf(one, two)).size)
     }
 
     @Test fun anEntryWhoseGuestsCouldNotBeLookedUpIsLeftAlone() {
         val chosen = listOf(entry("ok"), entry("unsure", status = "accepted"))
-        val roles = mapOf("unsure" to Role.UNKNOWN)
-        assertEquals(listOf(EventDeletion("ok", null, false)), CalendarSelectionRules.deletions(chosen, roles, Scope.ALL))
+        val roles = mapOf(RoleKey("unsure") to RoleInfo(Role.UNKNOWN))
+        assertEquals(listOf(EventDeletion("ok", null, emptyList())), CalendarSelectionRules.deletions(chosen, roles, Scope.ALL))
         assertEquals(1, CalendarSelectionRules.summary(chosen, roles).unknown)
     }
 
-    @Test fun onlyAParticipantNeedsItsGuestsLookedUp() {
+    @Test fun onlyAParticipantNeedsItsGuestsLookedUpAndRepeatingTargetsIncludeOccurrences() {
         assertFalse(CalendarSelectionRules.needsRole(entry("a")))
         assertTrue(CalendarSelectionRules.needsRole(entry("a", status = "accepted")))
+        val chosen = listOf(
+            entry("plain"),
+            entry("single", status = "accepted"),
+            entry("series", recurrence = "2020-05-10T10:00:00", repeats = true, status = "accepted", at = 1),
+            entry("series", recurrence = "2099-05-10T10:00:00", repeats = true, status = "accepted", at = 2),
+        )
+        assertEquals(
+            listOf(
+                DeleteTarget("single", null),
+                DeleteTarget("series", null),
+                DeleteTarget("series", "2020-05-10T10:00:00"),
+                DeleteTarget("series", "2099-05-10T10:00:00"),
+            ),
+            CalendarSelectionRules.roleTargets(chosen),
+        )
     }
 
     @Test fun pastOrganiserMeetingDoesNotAskOrNotifyGuests() {
         val past = entry("past", status = "accepted")
         val live = entry("live", status = "accepted")
-        val roles = mapOf("past" to Role.ORGANISER_PAST, "live" to Role.ORGANISER)
+        val roles = mapOf(
+            RoleKey("past") to RoleInfo(Role.ORGANISER_PAST),
+            RoleKey("live") to RoleInfo(Role.ORGANISER, listOf(boss)),
+        )
         val pastOnly = CalendarSelectionRules.summary(listOf(past), roles)
         assertEquals(0, pastOnly.organiser)
         assertEquals(1, pastOnly.organiserPast)
@@ -161,8 +200,63 @@ class CalendarSelectionRulesTest {
         assertEquals(1, both.organiserPast)
         assertTrue(CalendarSelectionRules.mustAsk(both, confirmSetting = false))
         assertEquals(
-            listOf(EventDeletion("past", null, false), EventDeletion("live", null, true)),
+            listOf(EventDeletion("past", null, emptyList()), EventDeletion("live", null, listOf("boss@x.org"))),
             CalendarSelectionRules.deletions(listOf(past, live), roles, Scope.ALL),
+        )
+        assertEquals(
+            BatchGuestNotice.Told(organiserCount = 1, guests = listOf(boss), pastCount = 1),
+            CalendarSelectionRules.batchGuestNotice(both, both),
+        )
+    }
+
+    @Test fun pastOccurrenceOfRunningSeriesDistinguishesChosenFromWholeSeries() {
+        val pastOcc = entry("s", recurrence = "2020-05-10T10:00:00", repeats = true, status = "accepted", at = 1)
+        val futureOcc = entry("s", recurrence = "2099-05-10T10:00:00", repeats = true, status = "accepted", at = 2)
+        val otherLive = entry("m", status = "accepted", at = 3)
+        val roles = mapOf(
+            RoleKey("s", null) to RoleInfo(Role.ORGANISER, listOf(boss)),
+            RoleKey("s", "2020-05-10T10:00:00") to RoleInfo(Role.ORGANISER_PAST),
+            RoleKey("s", "2099-05-10T10:00:00") to RoleInfo(Role.ORGANISER, listOf(boss)),
+            RoleKey("m", null) to RoleInfo(Role.ORGANISER, listOf(carol)),
+        )
+
+        // 1. Only a past occurrence of a running series: whole series tells Boss, chosen tells nobody.
+        val sAll = CalendarSelectionRules.summary(listOf(pastOcc), roles, Scope.ALL)
+        val sOne = CalendarSelectionRules.summary(listOf(pastOcc), roles, Scope.THIS_ONE)
+        assertEquals(
+            BatchGuestNotice.SeriesOnly(seriesOrganiserCount = 1, seriesGuests = listOf(boss), chosenPastCount = 1),
+            CalendarSelectionRules.batchGuestNotice(sAll, sOne),
+        )
+        assertEquals(
+            listOf(EventDeletion("s", "2020-05-10T10:00:00", emptyList())),
+            CalendarSelectionRules.deletions(listOf(pastOcc), roles, Scope.THIS_ONE),
+        )
+        assertEquals(
+            listOf(EventDeletion("s", null, listOf("boss@x.org"))),
+            CalendarSelectionRules.deletions(listOf(pastOcc), roles, Scope.ALL),
+        )
+
+        // 2. Both a past and a future occurrence of the same running series: same guest told, plus past note for chosen.
+        val bothAll = CalendarSelectionRules.summary(listOf(pastOcc, futureOcc), roles, Scope.ALL)
+        val bothOne = CalendarSelectionRules.summary(listOf(pastOcc, futureOcc), roles, Scope.THIS_ONE)
+        assertEquals(
+            BatchGuestNotice.Told(organiserCount = 1, guests = listOf(boss), pastCount = 1, pastOnlyInChosen = true),
+            CalendarSelectionRules.batchGuestNotice(bothAll, bothOne),
+        )
+
+        // 3. Past occurrence of one live series + another live meeting: ByScope names each choice's guests.
+        val mixedAll = CalendarSelectionRules.summary(listOf(pastOcc, otherLive), roles, Scope.ALL)
+        val mixedOne = CalendarSelectionRules.summary(listOf(pastOcc, otherLive), roles, Scope.THIS_ONE)
+        assertEquals(
+            BatchGuestNotice.ByScope(
+                chosenOrganiserCount = 1,
+                chosenGuests = listOf(carol),
+                chosenPastCount = 1,
+                seriesOrganiserCount = 2,
+                seriesGuests = listOf(boss, carol),
+                seriesPastCount = 0,
+            ),
+            CalendarSelectionRules.batchGuestNotice(mixedAll, mixedOne),
         )
     }
 }
