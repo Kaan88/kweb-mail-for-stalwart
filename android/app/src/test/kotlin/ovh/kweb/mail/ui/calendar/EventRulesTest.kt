@@ -124,11 +124,19 @@ class EventRulesTest {
 
         val seriesOnly = DeleteInfo(DeleteRole.ORGANISER, listOf(boss), DeleteRole.ORGANISER_PAST, emptyList())
         assertEquals(
-            DeleteDialogPlan.Ready(DeleteGuestNotice.SeriesOnly(listOf(boss))),
+            DeleteDialogPlan.Ready(DeleteGuestNotice.SeriesOnly(listOf(boss), isPast = true)),
             EventRules.deleteDialogPlan(DeleteAsk.ONE_OR_ALL, DeleteRoleLookup.Ready(seriesOnly)),
         )
         assertEquals(listOf("boss@x.org"), EventRules.agreedGuests(seriesOnly, DeleteScope.ALL))
         assertEquals(emptyList<String>(), EventRules.agreedGuests(seriesOnly, DeleteScope.THIS_ONE))
+
+        // The only guest is on another date: this one is not over, it just has nobody to tell.
+        val otherDate = DeleteInfo(DeleteRole.ORGANISER, listOf(boss), DeleteRole.ALONE, emptyList())
+        assertEquals(
+            DeleteDialogPlan.Ready(DeleteGuestNotice.SeriesOnly(listOf(boss), isPast = false)),
+            EventRules.deleteDialogPlan(DeleteAsk.ONE_OR_ALL, DeleteRoleLookup.Ready(otherDate)),
+        )
+        assertEquals(emptyList<String>(), EventRules.agreedGuests(otherDate, DeleteScope.THIS_ONE))
 
         val sameGuests = DeleteInfo(DeleteRole.ORGANISER, listOf(boss), DeleteRole.ORGANISER, listOf(boss))
         assertEquals(

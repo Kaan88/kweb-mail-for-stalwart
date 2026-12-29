@@ -155,7 +155,10 @@ private fun guestsLine(notice: EventRules.DeleteGuestNotice): String {
         EventRules.DeleteGuestNotice.Past -> stringResource(R.string.cal_delete_guests_past)
         is EventRules.DeleteGuestNotice.Told -> stringResource(R.string.cal_delete_guests_told, format(notice.guests))
         is EventRules.DeleteGuestNotice.SeriesOnly ->
-            stringResource(R.string.cal_delete_guests_series_only_names, format(notice.seriesGuests))
+            stringResource(
+                if (notice.isPast) R.string.cal_delete_guests_series_only_names else R.string.cal_delete_guests_series_only_not_here,
+                format(notice.seriesGuests),
+            )
         is EventRules.DeleteGuestNotice.ToldByScope ->
             stringResource(R.string.cal_delete_guests_by_scope, format(notice.occurrenceGuests), format(notice.seriesGuests))
     }

@@ -51,7 +51,9 @@ object EventRules {
         data object None : DeleteGuestNotice
         data object Past : DeleteGuestNotice
         data class Told(val guests: List<UpdateGuest>) : DeleteGuestNotice
-        data class SeriesOnly(val seriesGuests: List<UpdateGuest>) : DeleteGuestNotice
+
+        /** Only the whole series tells someone: this occurrence is over ([isPast]), or none of the guests is on it. */
+        data class SeriesOnly(val seriesGuests: List<UpdateGuest>, val isPast: Boolean) : DeleteGuestNotice
         data class ToldByScope(val occurrenceGuests: List<UpdateGuest>, val seriesGuests: List<UpdateGuest>) : DeleteGuestNotice
     }
 
@@ -90,7 +92,7 @@ object EventRules {
                         } else {
                             DeleteGuestNotice.ToldByScope(info.occurrenceGuests, info.guests)
                         }
-                        else -> DeleteGuestNotice.SeriesOnly(info.guests)
+                        else -> DeleteGuestNotice.SeriesOnly(info.guests, isPast = info.occurrenceRole == DeleteRole.ORGANISER_PAST)
                     }
                     info.role == DeleteRole.ORGANISER -> DeleteGuestNotice.Told(info.guests)
                     else -> DeleteGuestNotice.None
