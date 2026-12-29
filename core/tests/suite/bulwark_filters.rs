@@ -116,9 +116,14 @@ fn a_script_made_by_bulwark_is_read_and_saved_back_byte_for_byte() {
     assert!(
         s.external_blocks[0].raw.contains("Nextcloud Mail - begin") && s.external_blocks[0].raw.contains("LowPriority")
     );
-    // Saving the rules as they are changes nothing, the external section included.
+    // Saving the rules as they are changes nothing, the external section included, but for the mark
+    // that it was looked through; the save after that changes nothing at all.
+    let marked = text.replacen("{\"version\":1,", "{\"version\":1,\"externalRulesChecked\":true,", 1);
+    assert_ne!(marked, text);
     let saved = rig.core.filters_save(s.rules_json.clone()).unwrap();
-    assert_eq!(rig.server.sieve_text("bulwark-made").unwrap(), text);
+    assert_eq!(rig.server.sieve_text("bulwark-made").unwrap(), marked);
+    let saved = rig.core.filters_save(saved.rules_json).unwrap();
+    assert_eq!(rig.server.sieve_text("bulwark-made").unwrap(), marked);
     assert_eq!(saved.external_blocks, s.external_blocks);
     assert!(saved.active && rig.server.sieve_active().as_deref() == Some("bulwark-made"));
 }
@@ -692,6 +697,21 @@ fn on_stalwart_1_2_an_include_of_managed_with_the_away_message_off_does_not_stop
     let s = rig.state();
     assert!(s.active && s.vacation_included, "the include of managed stays");
     assert!(!s.off_stops_vacation, "the away message is off: switching the filters off stops nothing of it");
+}
+
+#[test]
+fn the_away_message_does_not_change_what_an_old_rule_with_wildcards_matches() {
+    let rig = Rig::bare();
+    let test = "header :matches \"Subject\" \"Order ?*\"";
+    let text = format!(
+        "/* @metadata:begin\n{{\"version\":1,\"rules\":[{{\"id\":\"r1\",\"name\":\"Orders\",\"enabled\":true,\"matchType\":\"all\",\"conditions\":[{{\"field\":\"subject\",\"comparator\":\"starts_with\",\"value\":\"Order ?\"}}],\"actions\":[{{\"type\":\"mark_read\"}}],\"stopProcessing\":false}}]}}\n@metadata:end */\n\nrequire [\"imap4flags\"];\n\n# Rule: Orders\nif {test} {{\n    addflag \"\\\\Seen\";\n}}\n"
+    );
+    rig.server.put_sieve_script("filters", &text, true);
+    assert_eq!(rules(&rig.state())[0]["conditions"][0]["comparator"], "matches");
+    rig.core.set_away_message_keeping_filters(away(true)).unwrap();
+    assert!(rig.server.sieve_text("filters").unwrap().contains(test));
+    let saved = rig.core.filters_save(rig.state().rules_json).unwrap();
+    assert!(!saved.differs && rig.server.sieve_text("filters").unwrap().contains(test));
 }
 
 /// A rule Bulwark 1.22 or 1.23 made from a crafted subject: its line breaks went into the

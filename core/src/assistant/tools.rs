@@ -63,6 +63,13 @@ pub trait Reader {
     ) -> Result<bool> {
         Ok(false)
     }
+    /// Who hears of a change of an event the user organises, or of deleting it (or one occurrence), as
+    /// `(name, address)`, the people only one occurrence has among them. A change of one occurrence
+    /// can reach those of the others too: it is asked for without one.
+    fn event_guests(&self, id: &str, recurrence_id: Option<&str>) -> Result<Vec<(String, String)>> {
+        let people = self.event(id, recurrence_id)?.participants;
+        Ok(people.into_iter().filter(|p| !p.is_me && !p.email.is_empty()).map(|p| (p.name, p.email)).collect())
+    }
     /// The mail filter rules as the server has them now. A reader that has none to give says so.
     fn filters(&self) -> Result<abilities::FilterRules> {
         Err(abilities::no_filters())
@@ -1010,7 +1017,7 @@ fn filter_schema(kind: AiToolKind) -> Value {
                 "type": "object",
                 "properties": {
                     "field": { "type": "string", "enum": ["from", "to", "cc", "subject", "header", "body", "size", "attachment", "all"] },
-                    "comparator": text("from, to, cc: contains, not_contains, is, not_is, starts_with, ends_with, matches, regex, address_is, domain_is. subject, header, body: the same without address_is and domain_is. size: greater_than, less_than (a number with K, M or G). attachment: has_any, has_type."),
+                    "comparator": text("from, to, cc: contains, not_contains, is, not_is, starts_with, ends_with, matches, regex, address_is, address_contains, domain_is. subject, header, body: the same without address_is, address_contains and domain_is. size: greater_than, less_than (a number with K, M or G). attachment: has_any, has_type."),
                     "value": text("What to test for."),
                     "header_name": text("The header's name, for field 'header'."),
                 },
@@ -1325,6 +1332,9 @@ impl Look<'_> {
         now: i64,
     ) -> Result<bool> {
         fixed(self.0.event_is_over(id, recurrence_id, edit, now), "the calendar entry could not be read")
+    }
+    pub(super) fn event_guests(&self, id: &str, recurrence_id: Option<&str>) -> Result<Vec<(String, String)>> {
+        fixed(self.0.event_guests(id, recurrence_id), "who is on that calendar entry could not be read")
     }
     pub(super) fn filters(&self) -> Result<abilities::FilterRules> {
         fixed(self.0.filters(), "the filters could not be read")

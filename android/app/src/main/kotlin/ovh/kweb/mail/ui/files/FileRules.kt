@@ -1,5 +1,6 @@
 package ovh.kweb.mail.ui.files
 
+import java.text.Normalizer
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -105,21 +106,39 @@ object FileRules {
     /**
      * The name a picked document gets on the server: what the provider calls it, changed only where the server
      * would refuse it (notes: `/ < > : " \ | ? *` and control characters, "." and "..", the reserved device names,
-     * more than 255 bytes). Leading dots and blanks stay. [fallback] when there is no name.
+     * more than 255 bytes, letters in pieces). Leading dots and blanks stay. [fallback] when there is no name.
      */
     fun serverName(raw: String?, fallback: String = "attachment"): String {
-        var name = (raw ?: "").map { if (Character.isISOControl(it) || it in FORBIDDEN) '_' else it }.joinToString("")
+        var name = composed(raw ?: "").map { if (Character.isISOControl(it) || it in FORBIDDEN) '_' else it }.joinToString("")
         if (name.isEmpty() || name == "." || name == "..") return fallback
         if (reservedNames.matches(name.substringBefore('.'))) name = "_$name"
         if (name.toByteArray(Charsets.UTF_8).size <= SERVER_NAME_BYTES) return name
         val dot = name.lastIndexOf('.')
         val extension = if (dot > 0 && name.length - dot <= 16) name.substring(dot) else ""
-        val base = StringBuilder(name.substring(0, name.length - extension.length))
-        while (base.isNotEmpty() && base.toString().toByteArray(Charsets.UTF_8).size + extension.toByteArray(Charsets.UTF_8).size > SERVER_NAME_BYTES) {
-            base.setLength(base.offsetByCodePoints(base.length, -1))
-        }
-        return if (base.isEmpty()) fallback else base.toString() + extension
+        val base = shortened(name.substring(0, name.length - extension.length), extension)
+        return if (base.isEmpty()) fallback else base + extension
     }
+
+    /** As much of [base] as the server takes in one name with [tail] after it. */
+    private fun shortened(base: String, tail: String): String {
+        val room = SERVER_NAME_BYTES - tail.toByteArray(Charsets.UTF_8).size
+        val out = StringBuilder(base)
+        while (out.isNotEmpty() && out.toString().toByteArray(Charsets.UTF_8).size > room) {
+            out.setLength(out.offsetByCodePoints(out.length, -1))
+        }
+        return out.toString()
+    }
+
+    /** The same name, also when one of them has its accents as separate signs (an older upload from a Mac). */
+    fun sameName(a: String, b: String): Boolean = composed(a) == composed(b)
+
+    /**
+     * The entry an upload called [name] would replace: the one of exactly that name, else the only one that is the same
+     * name with its accents written the other way. Two of those and nobody can say which is meant: none, and the upload
+     * becomes a file of its own.
+     */
+    fun alreadyThere(entries: List<FileEntry>, name: String): FileEntry? =
+        entries.firstOrNull { it.name == name } ?: entries.filter { sameName(it.name, name) }.singleOrNull()
 
     private val extensionTypes = mapOf(
         "pdf" to "application/pdf", "png" to "image/png", "jpg" to "image/jpeg", "jpeg" to "image/jpeg", "gif" to "image/gif",
@@ -170,17 +189,22 @@ object FileRules {
 
     /**
      * A name for "Keep both": [name] itself when it is free, else "name (2).ext", "name (3).ext" and so on until
-     * the name is not in [taken]. The server tells names apart by case, so [taken] is compared as it is.
+     * the name is not in [taken]. The server tells names apart by case, and so does this. A long name gives up
+     * its last letters for the number.
      */
     fun freeName(name: String, taken: Collection<String>): String {
-        if (name !in taken) return name
+        val used = taken.mapTo(HashSet()) { composed(it) }
+        if (composed(name) !in used) return name
         val cut = extensionStart(name)
         val base = name.substring(0, cut)
         val extension = name.substring(cut)
         var n = 2
         while (true) {
-            val candidate = "$base ($n)$extension"
-            if (candidate !in taken) return candidate
+            val number = " ($n)"
+            // Something longer than an extension after the dot is part of the name.
+            val candidate = if (extension.length <= 16) shortened(base, number + extension) + number + extension
+            else shortened(name, number) + number
+            if (composed(candidate) !in used) return candidate
             n++
         }
     }
@@ -293,5 +317,8 @@ object FileRules {
         listOf(Crumb(spaceName, 0)) + trail.mapIndexed { i, folder -> Crumb(folder.name, i + 1) }
 
     /** What the user may do with the name they typed: it counts when it is not blank. */
-    fun cleanName(text: String): String = text.trim()
+    fun cleanName(text: String): String = composed(text.trim())
+
+    /** `u` and its dots as one character (NFC): Stalwart refuses any other form from 1.4 on, and files from a Mac have it. */
+    private fun composed(name: String): String = Normalizer.normalize(name, Normalizer.Form.NFC)
 }

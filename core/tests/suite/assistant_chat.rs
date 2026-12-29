@@ -19,7 +19,7 @@ use kweb_core::{
     ffi::AiChatListener,
     model::{
         AiActionMode, AiApplied, AiChange, AiChatEnd, AiChatTurn, AiRisk, AiSettings, AiStep, AiTask, AiToolKind,
-        DeleteRole, RewriteStyle,
+        DeleteOutcome, DeleteRole, RewriteStyle,
     },
     Error,
 };
@@ -1990,6 +1990,82 @@ fn a_refused_read_is_never_a_done_delete_of_an_event() {
     assert!(rig.core.ai_apply(delete.id).is_err(), "a refusal says nothing about the event");
     rig.server.fail_event_gets(false);
     assert!(rig.server.event(&lunch).is_some());
+}
+
+#[test]
+fn a_guest_of_one_occurrence_only_is_named_on_the_cards_that_tell_them() {
+    let rig = ready();
+    let rid = "2099-11-18T09:00:00";
+    let mut series = with_guests(a_series(), true);
+    series["start"] = json!("2099-11-16T09:00:00");
+    let cy = |address: &str| {
+        json!({"@type": "Participant", "name": "Cy", "roles": {"attendee": true},
+            "sendTo": {"imip": format!("mailto:{address}")}})
+    };
+    series["recurrenceOverrides"] = json!({ rid: {"participants/cy": cy("cy@example.test")} });
+    let id = rig.server.add_event(series);
+    rig.core.calendars().unwrap();
+    let guests = |tool: &str, args: Value| {
+        let card = one_tool(&rig, tool, args).proposals[0].clone();
+        let named = match &card.change {
+            AiChange::ChangeEvent { guests, .. } | AiChange::DeleteEvent { guests, .. } => guests.clone(),
+            other => panic!("{other:?}"),
+        };
+        (card.id, named)
+    };
+    let both = ["Bo <bo@example.test>", "Cy <cy@example.test>"];
+    let this = |rid: &str| json!({"event_id": id, "which": "this", "recurrence_id": rid, "title": "Planning"});
+    assert_eq!(guests("change_event", this(rid)).1, both);
+    // Stalwart 1.4 may write to the guests of the other dates about a change of one, but not about a deletion.
+    let elsewhere = "2099-11-19T09:00:00";
+    let (card, named) = guests("change_event", this(elsewhere));
+    assert_eq!(named, both);
+    rig.core.ai_apply(card).unwrap();
+    assert_eq!(rig.server.scheduled_events().len(), 1);
+    let one = json!({"event_id": id, "which": "this", "recurrence_id": elsewhere});
+    assert_eq!(guests("delete_event", one).1, both[..1]);
+    assert_eq!(guests("delete_event", json!({"event_id": id, "which": "all"})).1, both);
+    let one = json!({"event_id": id, "which": "this", "recurrence_id": rid});
+    let (card, named) = guests("delete_event", one.clone());
+    assert_eq!(named, both);
+
+    // Someone else on that occurrence after the card: it no longer says who hears of it.
+    rig.server.patch_event(&id, json!({"recurrenceOverrides": { rid: {"participants/cy": cy("di@example.test")} }}));
+    assert!(refused(rig.core.ai_apply(card)).contains("changed"));
+    assert_eq!(rig.server.scheduled_events().len(), 1);
+    let (card, _) = guests("delete_event", one);
+    rig.core.ai_apply(card).unwrap();
+    assert_eq!(rig.server.event(&id).unwrap()["recurrenceOverrides"][rid]["excluded"], true);
+}
+
+#[test]
+fn a_series_with_a_guest_on_one_date_only_is_a_meeting() {
+    let rig = ready();
+    let rid = "2099-11-18T09:00:00";
+    let mut series = with_guests(a_series(), true);
+    series["start"] = json!("2099-11-16T09:00:00");
+    let bo = series["participants"].as_object_mut().unwrap().remove("bo").unwrap();
+    series["recurrenceOverrides"] = json!({ rid: {"participants/bo": bo} });
+    let id = rig.server.add_event(series);
+    rig.core.calendars().unwrap();
+    let named = vec!["Bo <bo@example.test>".to_string()];
+    let card = |args: Value| one_tool(&rig, "delete_event", args).proposals[0].change.clone();
+    let this = |rid: &str| json!({"event_id": id, "which": "this", "recurrence_id": rid});
+    for args in [json!({"event_id": id, "which": "all"}), this(rid)] {
+        let AiChange::DeleteEvent { role, guests, .. } = card(args) else { panic!() };
+        assert_eq!((role, guests), (DeleteRole::Organiser, named.clone()));
+    }
+    let AiChange::DeleteEvent { role, guests, .. } = card(this("2099-11-19T09:00:00")) else { panic!() };
+    assert_eq!((role, guests.len()), (DeleteRole::Alone, 0));
+
+    // The app's own question, alone and in a batch, and the delete it leads to.
+    let info = rig.core.delete_role(id.clone(), Some("2099-11-19T09:00:00".into())).unwrap();
+    assert_eq!((info.role, info.guests.len()), (DeleteRole::Organiser, 1));
+    assert_eq!((info.occurrence_role, info.occurrence_guests.len()), (Some(DeleteRole::Alone), 0));
+    assert!(matches!(rig.core.delete_event(id.clone(), None, vec![]).unwrap(), DeleteOutcome::GuestsChanged { .. }));
+    rig.core.delete_event(id.clone(), None, vec!["bo@example.test".into()]).unwrap();
+    assert!(rig.server.event(&id).is_none());
+    assert_eq!(rig.server.scheduled_events().len(), 1);
 }
 
 #[test]

@@ -345,6 +345,8 @@ impl Audience {
 
 // ---- the metadata ---------------------------------------------------------------------------
 
+pub const EXTERNAL_RULES_CHECKED: &str = "externalRulesChecked";
+
 /// What the comment at the top of the script holds.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Metadata {
@@ -406,10 +408,14 @@ impl Metadata {
 
     /// The metadata as one line of JSON, with `*/` written `*\/` so it cannot end the comment.
     pub fn to_json(&self) -> String {
-        let mut o = vec![
-            ("version".to_string(), J::Num(u64::from(self.version()).into())),
-            ("rules".to_string(), J::Arr(self.rules.iter().map(Rule::to_j).collect())),
-        ];
+        let mut o = vec![("version".to_string(), J::Num(u64::from(self.version()).into()))];
+        // Bulwark 1.26.2 writes this key here: old copies of its rules have been cleared out of the
+        // external section. Kept where it was read, and added when there is such a section and the app
+        // has done the same (`read::mark_checked`).
+        if let Some(checked) = self.extra.iter().find(|(k, _)| k == EXTERNAL_RULES_CHECKED) {
+            o.push(checked.clone());
+        }
+        o.push(("rules".to_string(), J::Arr(self.rules.iter().map(Rule::to_j).collect())));
         if let Some(v) = self.vacation.as_ref().filter(|v| v.get("isEnabled").is_some_and(J::truthy)) {
             o.push(("vacation".to_string(), v.clone()));
         }

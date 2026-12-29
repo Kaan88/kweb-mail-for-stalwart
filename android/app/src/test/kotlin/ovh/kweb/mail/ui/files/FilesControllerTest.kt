@@ -394,6 +394,16 @@ class FilesControllerTest {
         assertEquals(listOf("upload:f.txt:replace=true"), backend.calls.filter { it.startsWith("upload") })
     }
 
+    @Test fun replaceOfANameWithItsAccentsApartNamesTheFileThatIsThere() {
+        backend.listings[null] = listing(null, emptyList(), entry(id = "f", name = "u\u0308.txt"))
+        shown()
+        c.upload(listOf("ü.txt|10"))
+        await("question") { c.state.value.upload?.conflict != null }
+        c.resolveConflict(ConflictChoice.Replace)
+        await("done") { c.state.value.upload == null }
+        assertEquals(listOf("upload:u\u0308.txt:replace=true"), backend.calls.filter { it.startsWith("upload") })
+    }
+
     @Test fun skipSendsNothingForThatFileButGoesOn() {
         shown()
         c.upload(listOf("f.txt|10", "n.txt|10"))

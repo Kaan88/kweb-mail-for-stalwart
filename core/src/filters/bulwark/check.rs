@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use super::{
-    generate::{is_valid_sieve_header_name, js_trim, EXTERNAL_HEADER},
+    generate::{attachment_types, is_valid_sieve_header_name, js_trim, EXTERNAL_HEADER},
     model::{is_valid_email, s, values_of, Rule},
     period::utc_parts,
 };
@@ -32,6 +32,7 @@ fn comparators(field: &str) -> &'static [&'static str] {
             "matches",
             "regex",
             "address_is",
+            "address_contains",
             "domain_is",
         ],
         "subject" | "header" | "body" => {
@@ -242,6 +243,12 @@ pub fn check_rules(rules: &[Rule], extensions: &[String]) -> Result<(), String> 
             if values.iter().all(|v| js_trim(v).is_empty()) {
                 return Err(format!("{who} has a condition without a value."));
             }
+            // "*.*" names no type: the rule would be left out of the script while it shows as on.
+            if field == "attachment" && attachment_types(&values).is_empty() {
+                return Err(format!(
+                    "{who} looks for a type of attachment without naming one. For any file, use \"has an attachment\"."
+                ));
+            }
             if comparator == "regex" {
                 if let Some(kind) = values.iter().find_map(|v| backtracking_construct(js_trim(v))) {
                     return Err(format!(
@@ -321,6 +328,14 @@ mod tests {
             let err = check_rules(&[rule(&text)], &[]).unwrap_err();
             assert!(err.contains(word), "{err}");
         }
+        let any_file = |v: &str| {
+            let c = OK.replace("\"from\"", "\"attachment\"").replace("contains", "has_type");
+            check_rules(&[rule(&c.replace("\"value\":\"a\"", &format!("\"value\":\"{v}\"")))], &[])
+        };
+        for v in ["*.*", "*", ".", "*. "] {
+            assert!(any_file(v).unwrap_err().contains("without naming one"), "{v}");
+        }
+        assert!(any_file("*.pdf").is_ok());
         let regex = OK.replace("contains", "regex");
         assert!(check_rules(&[rule(&regex)], &["fileinto".to_string()]).unwrap_err().contains("regular expression"));
         assert!(check_rules(&[rule(OK), rule(OK)], &[]).unwrap_err().contains("own"));

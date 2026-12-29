@@ -62,16 +62,17 @@ pub fn one_at_a_time(change: &AiChange) -> bool {
     matches!(change, AiChange::DeleteEvent { .. } | AiChange::ChangeEvent { guests_told: true, .. })
 }
 
-/// The user's role on an event as its detail shows it (as `jscal::delete_role` reads the object).
-fn role_of(detail: &EventDetail) -> DeleteRole {
-    let Some(me) = detail.participants.iter().find(|p| p.is_me) else { return DeleteRole::Alone };
-    if detail.participants.len() <= 1 {
+/// The user's role on an event as its detail shows it (as `jscal::delete_role_at` reads the object): someone who is
+/// only on an occurrence makes it a meeting too.
+fn role_of(look: &Look<'_>, detail: &EventDetail, id: &str, recurrence_id: Option<&str>) -> Result<DeleteRole> {
+    let Some(me) = detail.participants.iter().find(|p| p.is_me) else { return Ok(DeleteRole::Alone) };
+    Ok(if detail.participants.len() <= 1 && look.event_guests(id, recurrence_id)?.is_empty() {
         DeleteRole::Alone
     } else if me.is_organizer {
         DeleteRole::Organiser
     } else {
         DeleteRole::Guest
-    }
+    })
 }
 
 fn fields_of(detail: &EventDetail) -> AiEventFields {
@@ -87,17 +88,14 @@ fn fields_of(detail: &EventDetail) -> AiEventFields {
 }
 
 /// The guests a meeting's update or cancellation goes to: each one's name and address.
-fn guests_of(detail: &EventDetail) -> Vec<String> {
-    detail
-        .participants
-        .iter()
-        .filter(|p| !p.is_me)
-        .map(|p| match (p.name.trim(), p.email.trim()) {
-            ("", email) => email.to_string(),
-            (name, "") => name.to_string(),
-            (name, email) => format!("{name} <{email}>"),
+fn guests_of(look: &Look<'_>, id: &str, recurrence_id: Option<&str>) -> Result<Vec<String>> {
+    let guests = look.event_guests(id, recurrence_id)?.into_iter();
+    Ok(guests
+        .map(|(name, address)| match name.trim() {
+            "" => address,
+            name => format!("{name} <{address}>"),
         })
-        .collect()
+        .collect())
 }
 
 /// The event (or the occurrence) the arguments name, and whether that is a whole series.
@@ -152,13 +150,14 @@ fn bounded(args: &Value, key: &str, most: usize, now: &str) -> Result<String> {
 pub(super) fn propose(look: &Look<'_>, env: &Env<'_>, kind: AiToolKind, args: &Value) -> Result<AiChange> {
     zone_of(env.zone)?;
     let (event_id, recurrence_id, series, detail) = target(look, args)?;
-    let role = role_of(&detail);
     let calendar_name =
         look.calendars()?.into_iter().find(|c| c.id == detail.input.calendar_id).map(|c| c.name).unwrap_or_default();
     let zone = other_zone(&detail.input, env);
     let before = fields_of(&detail);
     match kind {
         AiToolKind::ChangeEvent => {
+            // Without the occurrence: a change of one can reach the guests of the others.
+            let role = role_of(look, &detail, &event_id, None)?;
             if role == DeleteRole::Guest {
                 return refuse(INVITATION);
             }
@@ -213,6 +212,7 @@ pub(super) fn propose(look: &Look<'_>, env: &Env<'_>, kind: AiToolKind, args: &V
             }
             let guests_told = role == DeleteRole::Organiser
                 && !look.event_is_over(&event_id, recurrence_id.as_deref(), Some((&before, &after)), env.now)?;
+            let guests = if guests_told { guests_of(look, &event_id, None)? } else { Vec::new() };
             Ok(AiChange::ChangeEvent {
                 event_id,
                 recurrence_id,
@@ -221,11 +221,12 @@ pub(super) fn propose(look: &Look<'_>, env: &Env<'_>, kind: AiToolKind, args: &V
                 before: AiEventFields { title: shown(&before.title), ..before },
                 after: AiEventFields { title: shown(&after.title), ..after },
                 guests_told,
-                guests: if guests_told { guests_of(&detail) } else { Vec::new() },
+                guests,
                 zone,
             })
         }
         AiToolKind::DeleteEvent => {
+            let role = role_of(look, &detail, &event_id, recurrence_id.as_deref())?;
             let role = if role == DeleteRole::Organiser
                 && look.event_is_over(&event_id, recurrence_id.as_deref(), None, env.now)?
             {
@@ -233,13 +234,17 @@ pub(super) fn propose(look: &Look<'_>, env: &Env<'_>, kind: AiToolKind, args: &V
             } else {
                 role
             };
+            let guests = match role {
+                DeleteRole::Organiser => guests_of(look, &event_id, recurrence_id.as_deref())?,
+                _ => Vec::new(),
+            };
             Ok(AiChange::DeleteEvent {
                 event_id,
                 recurrence_id,
                 series,
                 calendar_name,
                 fields: AiEventFields { title: shown(&before.title), ..before },
-                guests: if role == DeleteRole::Organiser { guests_of(&detail) } else { Vec::new() },
+                guests,
                 role,
                 zone,
             })

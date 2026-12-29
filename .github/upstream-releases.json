@@ -4,7 +4,7 @@
     {
       "name": "Stalwart",
       "repo": "stalwartlabs/stalwart",
-      "checked_up_to": "1.3.1",
+      "checked_up_to": "1.4.0",
       "checklist": [
         "JMAP mail: Email, Mailbox, Thread, search, keywords, blobs (core/src/jmap/, core/src/sync/)",
         "Sending: EmailSubmission, undo and send later, smtpReply (core/src/compose/, core/src/jmap/send.rs, send_later.rs)",
@@ -20,7 +20,7 @@
     {
       "name": "Bulwark",
       "repo": "bulwarkmail/webmail",
-      "checked_up_to": "1.24.0",
+      "checked_up_to": "1.26.3",
       "checklist": [
         "Filter rule JSON and the Sieve generator: lib/sieve/generator.ts, parser.ts, period.ts (core/src/filters/bulwark/)",
         "Away message include, audience, the server rules region and the managed script",
@@ -31,7 +31,7 @@
     {
       "name": "Bulwark Mobile",
       "repo": "bulwarkmail/native",
-      "checked_up_to": "0.1.97",
+      "checked_up_to": "0.1.104",
       "checklist": [
         "Device calendar sync design (core/src/jmap/devcal/, dev/notes/device-sync-research.md)",
         "Settings sync and other features listed under Worth adding in PLAN.md"

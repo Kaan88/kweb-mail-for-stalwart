@@ -195,6 +195,10 @@ class RuleModelTest {
         assertNull(problem(r.copy(conditions = listOf(CondDraft("all", "contains", "")))))
         assertNull(problem(r.copy(conditions = listOf(CondDraft("attachment", "has_any", "")))))
         assertEquals(RuleProblem.BlankValue(0), problem(r.copy(conditions = listOf(CondDraft("attachment", "has_type", "")))))
+        for (none in listOf("*.*", "*", "., *.")) {
+            assertEquals(RuleProblem.NoFileType(0), problem(r.copy(conditions = listOf(CondDraft("attachment", "has_type", none)))))
+        }
+        assertEquals(null, problem(r.copy(conditions = listOf(CondDraft("attachment", "has_type", "*.pdf, *")))))
     }
 
     @Test fun whatTheServerLacksIsRefused() {
@@ -238,6 +242,8 @@ class RuleModelTest {
         assertEquals(listOf("greater_than", "less_than"), RuleModel.comparatorsFor("size", all))
         assertEquals(listOf("has_any", "has_type"), RuleModel.comparatorsFor("attachment", all))
         assertTrue("address_is" in RuleModel.comparatorsFor("from", all))
+        assertTrue("address_contains" in RuleModel.comparatorsFor("from", all))
+        assertFalse("address_contains" in RuleModel.comparatorsFor("subject", all))
         assertEquals(listOf("address_is", "domain_is", "contains"), RuleModel.comparatorsFor("delivered_to", all))
         assertTrue("delivered_to" in RuleModel.fieldsFor(all))
         assertTrue("delivered_to" !in RuleModel.fieldsFor(caps(envelope = false)))

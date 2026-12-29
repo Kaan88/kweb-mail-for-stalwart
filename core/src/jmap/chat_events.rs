@@ -117,6 +117,14 @@ impl Connection {
         Ok(jscal::edit_is_over(&event, &patch, recurrence_id, now))
     }
 
+    /// Who may hear of a change of the event, or of deleting it (or one occurrence), as `(name, address)`: the same list
+    /// the change is checked against when it is made. A change of one occurrence is asked for without it.
+    pub async fn event_guests(&self, id: &str, recurrence_id: Option<&str>) -> Result<Vec<(String, String)>> {
+        let me = me_of(self).await?;
+        let (event, _) = self.event_get_in(&self.calendar_account_id(), id).await?;
+        Ok(jscal::guests_named(&event, &me, recurrence_id))
+    }
+
     /// Changes the event (or one occurrence) from `before` to `after`, writing only the fields
     /// that differ. Already `after`: nothing is written. Anything else than `before`, or a role
     /// other than `role` (the card's): refused. An event the user organises with guests is
@@ -157,15 +165,16 @@ impl Connection {
             let notify = match role {
                 DeleteRole::Organiser => match now_role {
                     DeleteRole::Organiser => {
-                        // Others added or taken off since the card: it no longer says who hears of it.
-                        if jscal::guest_addresses(event, &me) != guests {
+                        // Others added or taken off since the card: it no longer says who hears of it. Those of
+                        // every occurrence count, for Stalwart 1.4 may write to them about a change of one.
+                        if jscal::guest_addresses(event, &me, None) != guests {
                             return Err(Error::invalid(EVENT_CHANGED));
                         }
                         true
                     }
                     // The meeting ended between the card and the tap: save quietly without telling guests.
                     DeleteRole::OrganiserPast => {
-                        if jscal::guest_addresses(event, &me) != guests {
+                        if jscal::guest_addresses(event, &me, None) != guests {
                             return Err(Error::invalid(EVENT_CHANGED));
                         }
                         false
@@ -216,7 +225,7 @@ impl Connection {
                 Err(Error::Invalid { .. }) if recurrence_id.is_some() => return Ok(None),
                 Err(e) => return Err(plain(e)),
             };
-            let guests = jscal::guest_addresses(&event, &me);
+            let guests = jscal::guest_addresses(&event, &me, recurrence_id);
             check(&as_card(&fields), role, &guests).map_err(plain)?;
             let notify = role == DeleteRole::Organiser;
             if let Some(rid) = recurrence_id {
@@ -232,7 +241,7 @@ impl Connection {
                             || (read.1 == DeleteRole::Organiser && role_now == DeleteRole::OrganiserPast);
                         if fields_now.ok() != Some(read.0.clone())
                             || !role_ok
-                            || jscal::guest_addresses(now, &me) != read.2
+                            || jscal::guest_addresses(now, &me, Some(rid)) != read.2
                         {
                             return Err(Error::invalid(EVENT_CHANGED));
                         }

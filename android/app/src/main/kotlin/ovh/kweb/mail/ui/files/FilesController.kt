@@ -865,7 +865,7 @@ class FilesController(
         }
         var name = info.name
         var replace = false
-        val existing = listing.entries.firstOrNull { it.name == name }
+        val existing = FileRules.alreadyThere(listing.entries, name)
         if (existing != null) {
             val answer = CompletableDeferred<ConflictChoice>()
             conflictAnswer = answer
@@ -875,7 +875,11 @@ class FilesController(
             flow.update { s -> s.upload?.let { s.copy(upload = it.copy(conflict = null)) } ?: s }
             when (choice) {
                 ConflictChoice.Skip -> return Step(UploadOutcome.Skipped)
-                ConflictChoice.Replace -> replace = true
+                ConflictChoice.Replace -> {
+                    replace = true
+                    // As the server has it: that is the file to replace.
+                    name = existing.name
+                }
                 ConflictChoice.KeepBoth -> name = FileRules.freeName(name, listing.entries.map { it.name })
             }
         }
