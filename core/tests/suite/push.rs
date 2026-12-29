@@ -1,6 +1,6 @@
 //! The push loop against the mock JMAP server: what the phone would be told, and when.
-//! The scenarios mirror the M2 table in PLAN.md. Timings are shortened so each runs in a
-//! second or two; waiting is always polling with a deadline, never a blind sleep.
+//! The scenarios mirror the M2 table in docs/history/m0-m8.md. Timings are shortened so each runs
+//! in a second or two; waiting is always polling with a deadline, never a blind sleep.
 
 use std::{
     sync::{Arc, Mutex},

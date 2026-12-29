@@ -1,6 +1,6 @@
 # Google push: the device check that still has to be finished
 
-The emulator run of 2026-11-14 was stopped part-way (see PLAN.md for what it did show). These are the steps it was given and the audit that was to follow. Emulator `emulator-5554` with Play services, local Stalwart at http://127.0.0.1:18080, app signed in as tester and second (`dev/README.md`).
+The emulator run of 2026-11-14 was stopped part-way (see docs/history/files-sharing-push.md for what it did show). These are the steps it was given and the audit that was to follow. Emulator `emulator-5554` with Play services, local Stalwart at http://127.0.0.1:18080, app signed in as tester and second (`dev/README.md`).
 
 ## Steps
 

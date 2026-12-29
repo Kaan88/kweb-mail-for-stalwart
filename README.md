@@ -91,7 +91,7 @@ cd android && ./gradlew assembleDebug -PskipNative      # Kotlin side only
 
 A Rust core (`core/`) does all the work: sign-in, sync, push, notifications, sending, calendar, filters, encryption. The Kotlin and Compose app (`android/`) shows it and never talks to the server itself. `cli/` drives the core from a desktop.
 
-- [PLAN.md](PLAN.md): decisions, architecture and milestones.
+- [PLAN.md](PLAN.md): decisions, architecture and what is open. [docs/history/](docs/history/) has how each part was built, [docs/rules/](docs/rules/) the rules the code keeps.
 - [CHANGELOG.md](CHANGELOG.md): what changed in each release.
 - [dev/README.md](dev/README.md): the local test server, the emulator and releases.
 

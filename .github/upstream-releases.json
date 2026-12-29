@@ -25,7 +25,7 @@
         "Filter rule JSON and the Sieve generator: lib/sieve/generator.ts, parser.ts, period.ts (core/src/filters/bulwark/)",
         "Away message include, audience, the server rules region and the managed script",
         "Label keywords ($label:<name>) and other keywords the app reads",
-        "Anything else PLAN.md takes from Bulwark (AI assistant caps, research notes)"
+        "Anything else the app takes from Bulwark (AI assistant caps, dev/notes/bulwark-research.md)"
       ]
     },
     {
