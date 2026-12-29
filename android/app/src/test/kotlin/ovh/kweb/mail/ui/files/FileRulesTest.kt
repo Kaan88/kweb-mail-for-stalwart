@@ -128,6 +128,31 @@ class FileRulesTest {
         assertEquals(".git (2)", FileRules.freeName(".git", listOf(".git")))
     }
 
+    @Test fun aLongNameMakesRoomForTheNumber() {
+        val long = "ü".repeat(125) + "a.txt"
+        assertEquals(255, long.toByteArray().size)
+        val free = FileRules.freeName(long, listOf(long))
+        assertTrue(free, free.endsWith("ü (2).txt") && free.toByteArray().size <= 255)
+        val noExtension = "a." + "b".repeat(253)
+        assertEquals(noExtension.dropLast(4) + " (2)", FileRules.freeName(noExtension, listOf(noExtension)))
+    }
+
+    @Test fun aNameWithItsAccentsApartIsTheSameName() {
+        assertTrue(FileRules.sameName("Übung.txt", "U\u0308bung.txt"))
+        assertEquals("Übung (2).txt", FileRules.freeName("Übung.txt", listOf("U\u0308bung.txt")))
+    }
+
+    @Test fun replaceMeansTheFileOfExactlyThatNameFirst() {
+        val apart = entry(id = "1", name = "u\u0308.txt")
+        val whole = entry(id = "2", name = "ü.txt")
+        assertEquals("2", FileRules.alreadyThere(listOf(apart, whole), "ü.txt")?.id)
+        assertEquals("1", FileRules.alreadyThere(listOf(apart), "ü.txt")?.id)
+        assertEquals(null, FileRules.alreadyThere(listOf(apart, whole), "u.txt"))
+        // Two other spellings of one name.
+        val mixed = listOf(entry(id = "3", name = "ü-u\u0308"), entry(id = "4", name = "u\u0308-ü"))
+        assertEquals(null, FileRules.alreadyThere(mixed, "ü-ü"))
+    }
+
     @Test fun namesAreComparedByCase() = assertEquals("A.txt", FileRules.freeName("A.txt", listOf("a.txt")))
 
     @Test fun theMoveDialogOffersFoldersButNotTheItemItself() {
@@ -231,6 +256,8 @@ class FileRulesTest {
 
     @Test fun aNameIsTrimmed() = assertEquals("x y", FileRules.cleanName("  x y \n"))
 
+    @Test fun aLetterInPiecesBecomesOne() = assertEquals("\u015firket", FileRules.cleanName(" s\u0327irket"))
+
     @Test fun sizeWordsComeFromTheCaller() = assertEquals("1.5 Ko", FileRules.sizeText(1500uL, en, SizeUnits(byte = "o", kilo = "Ko")))
 
     @Test fun aBinaryFileIsOpenedAsWhatItsExtensionSays() {
@@ -261,6 +288,7 @@ class FileRulesTest {
         assertEquals("attachment", FileRules.serverName(null))
         assertEquals("_NUL.txt", FileRules.serverName("NUL.txt"))
         assertEquals("CONSOLE.txt", FileRules.serverName("CONSOLE.txt"))
+        assertEquals("\u00fcber.txt", FileRules.serverName("u\u0308ber.txt"))
         val cut = FileRules.serverName("é".repeat(200) + ".txt")
         assertTrue(cut.toByteArray().size <= 255 && cut.endsWith(".txt"))
     }

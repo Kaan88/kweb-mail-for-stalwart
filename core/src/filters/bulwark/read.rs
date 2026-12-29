@@ -3,20 +3,21 @@
 //! The rules come from the JSON in the metadata comment. Everything after the part the app
 //! writes from those rules is the external section (rules other tools made), kept as text. The
 //! only Sieve this reads is the `require` line's list of strings. The part the app writes is
-//! found by generating it again: when the script starts with exactly that, the rest is
-//! external; when it does not (another Bulwark version wrote it), the external header marks the
-//! rest, and without the header the script is opaque: shown, never rewritten.
+//! found by generating it again, in the present form or one an earlier Bulwark wrote: when the
+//! script starts with exactly that, the rest is external; when it does not (it was edited by hand,
+//! or a version this code does not know wrote it), the script is opaque: shown, never rewritten.
 //!
 //! Apart from that, [`is_stalwart_away_script`] recognises the one script Stalwart up to 1.1
 //! generates for the away message, as a fixed shape compared piece by piece (not parsed).
 
 use super::{
     generate::{
-        escape_string, generate, generate_before_1_24, js_trim, mentions_include, Options, EXTERNAL_HEADER,
-        SERVER_RULES_BEGIN, SERVER_RULES_END,
+        earlier_blocks, escape_string, generate, generate_before_1_24, generate_before_1_26, js_trim, mentions_include,
+        Options, EXTERNAL_HEADER, SERVER_RULES_BEGIN, SERVER_RULES_END,
     },
-    model::{Metadata, METADATA_BEGIN, METADATA_END},
-    scan::{line_at, marker_line},
+    json::{set, J},
+    model::{s, values_of, Metadata, EXTERNAL_RULES_CHECKED, METADATA_BEGIN, METADATA_END},
+    scan::{marker_line, top_level_comment_lines},
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -26,7 +27,7 @@ pub enum Reading {
     /// No metadata comment: written by something else. Shown, never rewritten.
     Foreign,
     /// A metadata comment that cannot be read, or a script whose rule part is not what the
-    /// comment says and has nothing to mark where the external part begins.
+    /// comment says.
     Opaque,
     Rules(Box<Parsed>),
 }
@@ -167,36 +168,113 @@ fn options<'a>(how: &'a How, meta: &Metadata, tokens: &'a [String], extensions: 
     }
 }
 
-/// The text after the rule part when `text` starts with what the generator writes from `meta`.
+/// [`generate`], or the same for an earlier form.
+type Written = fn(&Metadata, &str, &Options) -> String;
+
+/// The text after the rule part when `text` starts with what `written` writes from `meta`.
 fn exact_match<'a>(
+    written: Written,
     text: &'a str,
     meta: &Metadata,
     how: &How,
     tokens: &[String],
     extensions: &[String],
 ) -> Option<&'a str> {
-    let expected = generate(meta, "", &options(how, meta, tokens, extensions));
+    let expected = written(meta, "", &options(how, meta, tokens, extensions));
     let expected = expected.strip_suffix('\n').unwrap_or(&expected);
     text.strip_prefix(expected).filter(|rest| rest.is_empty() || rest.starts_with('\n'))
 }
 
-/// [`exact_match`] for the rule part as Bulwark 1.22 and 1.23 wrote it, with the line breaks of a
-/// value that names one line kept.
-fn match_before_1_24<'a>(
+/// [`exact_match`] and [`variant_match`] for the rule part as earlier versions wrote it, the newest
+/// first: 1.24 and 1.25 with wildcards in "starts with" and "ends with", 1.22 and 1.23 also with the
+/// line breaks of a value that names one line kept.
+fn match_old_form<'a>(
     text: &'a str,
     meta: &Metadata,
     how: &How,
     tokens: &[String],
     extensions: &[String],
 ) -> Option<&'a str> {
-    let expected = generate_before_1_24(meta, "", &options(how, meta, tokens, extensions));
-    let expected = expected.strip_suffix('\n').unwrap_or(&expected);
-    text.strip_prefix(expected).filter(|rest| rest.is_empty() || rest.starts_with('\n'))
+    let forms: [Written; 2] = [generate_before_1_26, generate_before_1_24];
+    forms.into_iter().find_map(|written| {
+        exact_match(written, text, meta, how, tokens, extensions)
+            .or_else(|| variant_match(written, text, meta, how, tokens, extensions))
+    })
 }
 
-/// The text after the rule part when `text` starts with what the generator writes from `meta`
+/// "Starts with" and "ends with" of a script in an earlier form, where the value has a `*`, `?` or
+/// `\`: those were wildcards when the server read it, and the present form would make them text. The
+/// condition becomes "matches" with the pattern the script has, so saving another rule or the away
+/// message does not change what this one does.
+fn keep_wildcards(meta: &mut Metadata) {
+    for condition in meta.rules.iter_mut().flat_map(|r| r.conditions.iter_mut()) {
+        let ends = match s(condition, "comparator") {
+            Some("starts_with") => false,
+            Some("ends_with") => true,
+            _ => continue,
+        };
+        if !values_of(condition).iter().any(|v| v.contains(['*', '?', '\\'])) {
+            continue;
+        }
+        let pattern = |v: &str| match (v.is_empty(), ends) {
+            (true, _) => String::new(),
+            (_, false) => format!("{v}*"),
+            (_, true) => format!("*{v}"),
+        };
+        let value = match condition.get("value") {
+            Some(J::Str(v)) => J::str(pattern(v)),
+            _ => J::Arr(values_of(condition).iter().map(|v| J::str(pattern(v))).collect()),
+        };
+        if let J::Obj(pairs) = condition {
+            set(pairs, "comparator", J::str("matches"));
+            set(pairs, "value", value);
+        }
+    }
+}
+
+/// Whether Bulwark (or [`mark_checked`]) has looked for leftovers in the external section already.
+fn is_checked(meta: &Metadata) -> bool {
+    meta.extra.iter().any(|(k, v)| k == EXTERNAL_RULES_CHECKED && v.truthy())
+}
+
+/// From here on every block of the external section is one the user meant to keep, also a copy of an earlier form.
+fn mark_checked(meta: &mut Metadata) {
+    set(&mut meta.extra, EXTERNAL_RULES_CHECKED, J::Bool(true));
+}
+
+/// The text below the external header without the blocks Bulwark 1.26.1 left there
+/// ([`earlier_blocks`]): letter for letter what an earlier version wrote for a rule the metadata
+/// still has, at most one for each rule, and a statement of its own without a comment of the user's
+/// above it (Bulwark 1.26.3, `lib/sieve/own-blocks.ts`). Everything else stays. `None` when there is
+/// none.
+fn without_left_behind(external: &str, meta: &Metadata) -> Option<String> {
+    let mut text = external.to_string();
+    for rule in &meta.rules {
+        let blocks = earlier_blocks(rule);
+        let comments = top_level_comment_lines(&text);
+        let found = comments.iter().find_map(|&start| {
+            let head = text[..start].trim_end();
+            let above = head.rfind('\n').map_or(0, |n| n + 1);
+            if !(head.is_empty() || head.ends_with(['}', ';'])) || (!head.is_empty() && comments.contains(&above)) {
+                return None;
+            }
+            let here = &text[start..];
+            let ends = |b: &&String| here.strip_prefix(b.as_str()).is_some_and(|r| r.is_empty() || r.starts_with('\n'));
+            blocks.iter().find(ends).map(|b| (start, start + b.len()))
+        });
+        if let Some((start, end)) = found {
+            let (head, tail) = (text[..start].trim_end_matches('\n'), text[end..].trim_start_matches('\n'));
+            let gap = if head.is_empty() || tail.is_empty() { "" } else { "\n\n" };
+            text = format!("{head}{gap}{tail}");
+        }
+    }
+    (text != external).then(|| js_trim(&text).to_string())
+}
+
+/// The text after the rule part when `text` starts with what `written` writes from `meta`
 /// for the server's extensions with the spam guard's and mailbox ids' ones added or taken away.
 fn variant_match<'a>(
+    written: Written,
     text: &'a str,
     meta: &Metadata,
     how: &How,
@@ -221,7 +299,7 @@ fn variant_match<'a>(
             if mailboxid {
                 ext.push("mailboxid".into());
             }
-            exact_match(text, meta, how, tokens, &ext)
+            exact_match(written, text, meta, how, tokens, &ext)
         })
 }
 
@@ -294,7 +372,7 @@ pub fn read(raw: &str, extensions: &[String]) -> Reading {
     }
     let json_from = begin + METADATA_BEGIN.len();
     let Some(end) = text[json_from..].find(METADATA_END).map(|e| e + json_from) else { return Reading::Opaque };
-    let Some(meta) = Metadata::from_json(&text[json_from..end]) else { return Reading::Opaque };
+    let Some(mut meta) = Metadata::from_json(&text[json_from..end]) else { return Reading::Opaque };
     let head_end = end + METADATA_END.len();
     // The `require` list in the order and form the generator writes it: its order means nothing,
     // and a host that adds `include` for its server rules may put it first.
@@ -314,52 +392,55 @@ pub fn read(raw: &str, extensions: &[String]) -> Reading {
     let (name, idle) = vacation_include(&cleaned[body_from..], &meta);
     let how = How { name, idle, server_rules: region.as_ref().map(|(_, r)| r.clone()).unwrap_or_default() };
 
-    // Ours as written here; then as written for other extensions, or with the line breaks Bulwark
-    // 1.22 and 1.23 kept in values; then, for a region that stood elsewhere, ours without it.
-    let exact = exact_match(&text, &meta, &how, &tokens, extensions);
+    // Ours as written here; then as written for other extensions (the server gained or lost the spam
+    // test or mailbox ids since), or in the form of an earlier version; then, for a region that stood
+    // elsewhere, ours without it. All of these are ours, and all but the first are written anew on
+    // save. Anything else was edited by hand, and a save would throw that away.
+    let exact = exact_match(generate, &text, &meta, &how, &tokens, extensions);
     let variant = match exact {
         Some(_) => None,
-        None => variant_match(&text, &meta, &how, &tokens, extensions)
-            .or_else(|| match_before_1_24(&text, &meta, &how, &tokens, extensions)),
+        None => variant_match(generate, &text, &meta, &how, &tokens, extensions),
     };
-    let moved = match (exact.or(variant), &region) {
-        (None, Some(_)) => {
-            let bare = How { server_rules: String::new(), ..how.clone() };
-            exact_match(&cleaned, &meta, &bare, &tokens, extensions)
-                .or_else(|| variant_match(&cleaned, &meta, &bare, &tokens, extensions))
-        }
-        _ => None,
+    let old = match exact.or(variant) {
+        Some(_) => None,
+        None => match_old_form(&text, &meta, &how, &tokens, extensions),
     };
-    let (external_text, differs) = match (exact, variant.or(moved)) {
-        (Some(rest), _) => {
-            let rest = js_trim(rest);
-            (js_trim(rest.strip_prefix(EXTERNAL_HEADER).unwrap_or(rest)).to_string(), false)
-        }
-        (None, Some(rest)) => {
-            // Written by this generator when the server offered other extensions (it gained or
-            // lost the spam test or mailbox ids since), by Bulwark 1.22 or 1.23 with a line break
-            // in a value, or with the server rules elsewhere: ours all the same, written anew on
-            // save.
-            let rest = js_trim(rest);
-            (js_trim(rest.strip_prefix(EXTERNAL_HEADER).unwrap_or(rest)).to_string(), true)
-        }
-        _ => {
-            // Another version wrote the rule part. The header, on a line of its own, marks
-            // where the external part begins: only at the top level, never inside a rule's value.
-            let from = marker_line(&cleaned[body_from..], EXTERNAL_HEADER, 0).map(|start| {
-                let at = body_from + start;
-                at + line_at(&cleaned, at).find(EXTERNAL_HEADER).unwrap_or(0)
-            });
-            match from {
-                Some(i) => (js_trim(&cleaned[i + EXTERNAL_HEADER.len()..]).to_string(), true),
-                None => return Reading::Opaque,
+    let bare = How { server_rules: String::new(), ..how.clone() };
+    let elsewhere = exact.or(variant).or(old).is_none() && region.is_some();
+    let moved = match elsewhere {
+        true => exact_match(generate, &cleaned, &meta, &bare, &tokens, extensions)
+            .or_else(|| variant_match(generate, &cleaned, &meta, &bare, &tokens, extensions)),
+        false => None,
+    };
+    let moved_old = match elsewhere && moved.is_none() {
+        true => match_old_form(&cleaned, &meta, &bare, &tokens, extensions),
+        false => None,
+    };
+    let Some(rest) = exact.or(variant).or(old).or(moved).or(moved_old) else { return Reading::Opaque };
+    let mut differs = exact.is_none();
+    let rest = js_trim(rest);
+    let below_header = rest.strip_prefix(EXTERNAL_HEADER);
+    let mut external_text = js_trim(below_header.unwrap_or(rest)).to_string();
+    let is_old = old.or(moved_old).is_some();
+    if !external_text.is_empty() && !is_checked(&meta) {
+        if below_header.is_some() && !is_old {
+            if let Some(cleared) = without_left_behind(&external_text, &meta) {
+                (external_text, differs) = (cleared, true);
+                mark_checked(&mut meta);
             }
+        } else {
+            // Not 1.26.1's: it wrote the rules in the present form, and the header above what it left.
+            // The next save does both, so it also says that nothing here is a leftover.
+            mark_checked(&mut meta);
         }
-    };
+    }
+    if is_old {
+        keep_wildcards(&mut meta);
+    }
     let keep_include = mentions_include(&external_text);
     // Read through another set of extensions, a token the server no longer lists was ours
     // (the server would refuse it in a script anyway).
-    let gone = |t: &String| variant.is_some() && !extensions.is_empty() && !extensions.contains(t);
+    let gone = |t: &String| exact.is_none() && !extensions.is_empty() && !extensions.contains(t);
     let external_requires = tokens.into_iter().filter(|t| (t != "include" || keep_include) && !gone(t)).collect();
     Reading::Rules(Box::new(Parsed {
         meta,

@@ -285,29 +285,44 @@ pub(super) fn strip_mailto(address: &str) -> &str {
     }
 }
 
-/// A participant's address: `calendarAddress` (newer drafts), else where scheduling messages
-/// go (`sendTo`, which is what Stalwart 1.1 writes).
-/// The addresses of everyone on an event but the user, lower case and sorted.
-pub fn guest_addresses(event: &Value, me: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = event["participants"]
-        .as_object()
-        .into_iter()
-        .flat_map(Map::values)
-        .filter_map(address_of)
-        .map(str::to_lowercase)
-        .filter(|a| !me.contains(a))
-        .collect();
-    out.sort();
-    out.dedup();
-    out
+/// The addresses a message about `event` (or one occurrence `recurrence_id`) goes to, the user's own left out: lower
+/// case and sorted. People who are only on an occurrence count, as in [`guests_named`].
+pub fn guest_addresses(event: &Value, me: &[String], recurrence_id: Option<&str>) -> Vec<String> {
+    guests_named(event, me, recurrence_id).into_iter().map(|(_, address)| address).collect()
 }
 
+/// A participant's address: `calendarAddress` (newer drafts), else where scheduling messages
+/// go (`sendTo`, which is what Stalwart 1.1 writes).
 fn address_of(participant: &Value) -> Option<&str> {
     let send_to = participant["sendTo"].as_object().into_iter().flat_map(Map::values);
     let found = text(participant, "calendarAddress")
         .or_else(|| participant["sendTo"].get("imip").and_then(Value::as_str))
         .or_else(|| send_to.filter_map(Value::as_str).next());
     found.map(strip_mailto).filter(|a| !a.is_empty())
+}
+
+/// Whether this participant organises the event. Stalwart up to 1.3 marks them with `roles.owner`,
+/// from 1.4 on with `isOwner` alone (JSCalendar draft 25). A mark counts only on the address the
+/// event names as its organizer, when it names one: 1.4 takes `ATTENDEE;OWNER=TRUE` over from an
+/// invitation, and a guest so marked could neither answer nor be told apart from the organiser.
+fn owns(event: &Value, participant: &Value) -> bool {
+    let (is_owner, by_role) = (participant["isOwner"].as_bool(), participant["roles"]["owner"] == true);
+    let organizer = text(event, "organizerCalendarAddress").map(strip_mailto).filter(|o| !o.is_empty());
+    match organizer {
+        // Either mark will do: a server up to 1.3 only stores `isOwner`, so it can be out of date there.
+        Some(organizer) => {
+            let organizer = organizer.to_lowercase();
+            (is_owner == Some(true) || by_role) && addresses_of(participant).any(|a| a.to_lowercase() == organizer)
+        }
+        None => is_owner.unwrap_or(by_role),
+    }
+}
+
+/// Every address a participant has.
+fn addresses_of(participant: &Value) -> impl Iterator<Item = &str> {
+    let send_to = participant["sendTo"].as_object().into_iter().flat_map(Map::values).filter_map(Value::as_str);
+    let own = ["calendarAddress", "email"].into_iter().filter_map(|key| text(participant, key));
+    own.chain(send_to).map(strip_mailto).filter(|a| !a.is_empty())
 }
 
 fn participants(event: &Value, me: &[String]) -> Vec<Participant> {
@@ -318,11 +333,17 @@ fn participants(event: &Value, me: &[String]) -> Vec<Participant> {
         if name.is_empty() && email.is_empty() {
             continue;
         }
+        let is_organizer = owns(event, participant);
+        // Nobody waits for an answer of the organiser's own.
+        let status = match text(participant, "participationStatus") {
+            None | Some("needs-action") if is_organizer => "accepted",
+            given => given.unwrap_or("needs-action"),
+        };
         out.push(Participant {
             name: name.to_string(),
             email: email.to_string(),
-            status: text(participant, "participationStatus").unwrap_or("needs-action").to_string(),
-            is_organizer: participant["roles"]["owner"] == true,
+            status: status.to_string(),
+            is_organizer,
             is_me: me.contains(&email.to_lowercase()),
         });
     }
@@ -348,7 +369,12 @@ fn my_status_in(event: &Value, patch: Option<&Value>, me: &[String]) -> Option<S
         let in_map = patch["participants"].as_object().into_iter().flat_map(Map::values).find(mine);
         by_path.or_else(|| in_map.and_then(|p| text(p, "participationStatus"))).map(str::to_string)
     });
-    overridden.or_else(|| my_status(event, me))
+    let status = overridden.or_else(|| my_status(event, me));
+    let organiser = || my_participant_id(event, me).is_some_and(|id| owns(event, &event["participants"][&id]));
+    match status.as_deref() {
+        Some("needs-action") if organiser() => Some("accepted".to_string()),
+        _ => status,
+    }
 }
 
 /// The id of the participant that is the user.
@@ -360,17 +386,23 @@ fn my_participant_id(event: &Value, me: &[String]) -> Option<String> {
         .flatten()
         .filter(|(_, p)| address_of(p).is_some_and(|a| me.contains(&a.to_lowercase())))
         .collect::<Vec<_>>();
-    mine.sort_by_key(|(id, p)| (p["roles"]["owner"] != true, (*id).clone()));
+    mine.sort_by_key(|(id, p)| (!owns(event, p), (*id).clone()));
     mine.first().map(|(id, _)| (*id).clone())
 }
 
 /// How the user stands to an event as far as deleting it goes.
 pub fn delete_role(event: &Value, me: &[String]) -> DeleteRole {
+    role_on(event, me, None)
+}
+
+/// [`delete_role`] for the event, or for one occurrence. Someone who is only on an occurrence makes a meeting of that
+/// occurrence and of the whole, not of the other occurrences.
+fn role_on(event: &Value, me: &[String], recurrence_id: Option<&str>) -> DeleteRole {
     let Some(mine) = my_participant_id(event, me) else { return DeleteRole::Alone };
     let people = event["participants"].as_object().map_or(0, Map::len);
-    if people <= 1 {
+    if people <= 1 && guests_named(event, me, recurrence_id).is_empty() {
         DeleteRole::Alone
-    } else if event["participants"][&mine]["roles"]["owner"] == true {
+    } else if owns(event, &event["participants"][&mine]) {
         DeleteRole::Organiser
     } else {
         DeleteRole::Guest
@@ -515,7 +547,7 @@ pub fn edit_is_over(event: &Value, patch: &Value, recurrence_id: Option<&str>, n
 
 /// Like [`delete_role`], distinguishing an organised meeting that is already over at `now`.
 pub fn delete_role_at(event: &Value, me: &[String], recurrence_id: Option<&str>, now: i64) -> DeleteRole {
-    match delete_role(event, me) {
+    match role_on(event, me, recurrence_id) {
         DeleteRole::Organiser if is_over(event, recurrence_id, now) => DeleteRole::OrganiserPast,
         role => role,
     }
@@ -529,7 +561,7 @@ pub fn update_guests(event: &Value, me: &[String]) -> Vec<(String, String)> {
     if delete_role(event, me) != DeleteRole::Organiser {
         return Vec::new();
     }
-    collect_guests(event, me, None)
+    guests_named(event, me, None)
 }
 
 /// Who hears of deleting `event` (or one occurrence `recurrence_id`) at `now`: one entry per address
@@ -539,10 +571,12 @@ pub fn delete_guests(event: &Value, me: &[String], recurrence_id: Option<&str>, 
     if delete_role_at(event, me, recurrence_id, now) != DeleteRole::Organiser {
         return Vec::new();
     }
-    collect_guests(event, me, recurrence_id)
+    guests_named(event, me, recurrence_id)
 }
 
-fn collect_guests(event: &Value, me: &[String], recurrence_id: Option<&str>) -> Vec<(String, String)> {
+/// Everyone with an address on `event` but the user, as `(name, lower-case address)` sorted by address: with the people
+/// only the occurrence `recurrence_id` has, or without one those of every occurrence. The server tells them all.
+pub fn guests_named(event: &Value, me: &[String], recurrence_id: Option<&str>) -> Vec<(String, String)> {
     let mut out: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
     let override_values: Vec<&Value> = match (recurrence_id, event["recurrenceOverrides"].as_object()) {
         (Some(rid), Some(all)) => all.get(rid).into_iter().collect(),
@@ -1173,7 +1207,7 @@ pub fn respond_patch(existing: &Value, me: &[String], status: &str) -> Result<Va
         return Err(Error::invalid("The answer is accepted, tentative or declined."));
     }
     let id = my_participant_id(existing, me).ok_or_else(|| Error::invalid("You are not invited to this event."))?;
-    if existing["participants"][&id]["roles"]["owner"] == true {
+    if owns(existing, &existing["participants"][&id]) {
         return Err(Error::invalid("You organise this event: there is nobody to answer."));
     }
     Ok(json!({ format!("participants/{id}/participationStatus"): status }))
@@ -1256,6 +1290,89 @@ mod tests {
                     "roles": {"attendee": true}, "sendTo": {"imip": "mailto:tester@kweb.test"}},
                 "o": {"@type": "Participant", "expectReply": false, "name": "Org", "participationStatus": "accepted",
                     "roles": {"attendee": true, "owner": true}, "sendTo": {"imip": "mailto:admin@kweb.test"}}}})
+    }
+
+    /// A meeting the user organises as Stalwart 1.4.0 gives it: `isOwner` instead of `roles.owner`.
+    fn meeting_on_1_4() -> Value {
+        json!({"@type": "Event", "id": "h", "calendarIds": {"b": true}, "title": "Meeting", "isOrigin": true,
+            "start": "2026-11-20T10:00:00", "timeZone": "Europe/Istanbul", "duration": "PT1H",
+            "organizerCalendarAddress": "mailto:tester@kweb.test",
+            "participants": {
+                "m": {"@type": "Participant", "calendarAddress": "mailto:tester@kweb.test",
+                    "participationStatus": "accepted", "isOwner": true, "roles": {"attendee": true}},
+                "g": {"@type": "Participant", "calendarAddress": "mailto:guest1@example.test", "name": "Guest",
+                    "participationStatus": "needs-action", "expectReply": true, "roles": {"attendee": true}}}})
+    }
+
+    #[test]
+    fn the_organiser_is_known_in_the_form_of_stalwart_1_4_too() {
+        let me = vec!["tester@kweb.test".to_string()];
+        let event = meeting_on_1_4();
+        assert_eq!(delete_role(&event, &me), DeleteRole::Organiser);
+        assert_eq!(update_guests(&event, &me), vec![("Guest".to_string(), "guest1@example.test".to_string())]);
+        assert!(respond_patch(&event, &me, "accepted").is_err());
+        let people = participants(&event, &me);
+        assert!(people[0].is_organizer && people[0].is_me && !people[1].is_organizer);
+
+        // The same event seen by the guest.
+        let guest = vec!["guest1@example.test".to_string()];
+        assert_eq!(delete_role(&event, &guest), DeleteRole::Guest);
+        assert!(update_guests(&event, &guest).is_empty());
+        assert!(respond_patch(&event, &guest, "accepted").is_ok());
+    }
+
+    #[test]
+    fn a_guest_an_invitation_marks_as_owner_is_still_a_guest() {
+        let me = vec!["tester@kweb.test".to_string()];
+        let mut event = meeting_on_1_4();
+        event["organizerCalendarAddress"] = json!("MAILTO:Boss@Example.test");
+        event["participants"]["o"] = json!({"calendarAddress": "mailto:boss@example.test", "isOwner": true});
+        assert_eq!(delete_role(&event, &me), DeleteRole::Guest);
+        assert!(respond_patch(&event, &me, "declined").is_ok());
+        let organisers: Vec<_> = participants(&event, &me).into_iter().filter(|p| p.is_organizer).collect();
+        assert_eq!(organisers.len(), 1);
+        assert_eq!(organisers[0].email, "boss@example.test");
+
+        // Without a named organizer the mark is all there is.
+        event.as_object_mut().unwrap().remove("organizerCalendarAddress");
+        assert_eq!(delete_role(&event, &me), DeleteRole::Organiser);
+        // A plain "no" is believed over an old role.
+        event["participants"]["m"]["isOwner"] = json!(false);
+        event["participants"]["m"]["roles"]["owner"] = json!(true);
+        assert_eq!(delete_role(&event, &me), DeleteRole::Guest);
+        // Unless the event names them as its organizer: the "no" is what an older server only stored.
+        event["organizerCalendarAddress"] = json!("mailto:tester@kweb.test");
+        assert_eq!(delete_role(&event, &me), DeleteRole::Organiser);
+    }
+
+    #[test]
+    fn the_organiser_is_found_by_any_of_their_addresses_and_has_nothing_to_answer() {
+        let me = vec!["tester@kweb.test".to_string()];
+        let mut event = meeting_on_1_4();
+        event["participants"]["m"] = json!({"calendarAddress": "mailto:tester@kweb.test", "isOwner": true,
+            "email": "boss@kweb.test", "roles": {"attendee": true}});
+        event["organizerCalendarAddress"] = json!("mailto:boss@kweb.test");
+        assert_eq!(delete_role(&event, &me), DeleteRole::Organiser);
+        assert_eq!(my_status(&event, &me).as_deref(), Some("accepted"));
+        let patch = json!({"participants/m/participationStatus": "needs-action"});
+        assert_eq!(my_status_in(&event, Some(&patch), &me).as_deref(), Some("accepted"));
+        let guest = vec!["guest1@example.test".to_string()];
+        let patch = json!({"participants/g/participationStatus": "needs-action"});
+        assert_eq!(my_status_in(&event, Some(&patch), &guest).as_deref(), Some("needs-action"));
+    }
+
+    #[test]
+    fn people_on_one_occurrence_only_are_guests_of_it_and_of_the_series() {
+        let me = vec!["tester@kweb.test".to_string()];
+        let mut event = meeting_on_1_4();
+        let person = |a: &str| json!({"calendarAddress": format!("mailto:{a}"), "roles": {"attendee": true}});
+        event["recurrenceOverrides"] = json!({
+            "2026-11-21T10:00:00": {"participants/x": person("Extra@example.test")},
+            "2026-11-22T10:00:00": {"participants": {"y": person("other@example.test")}}});
+        let at = |rid| guest_addresses(&event, &me, rid);
+        assert_eq!(at(Some("2026-11-21T10:00:00")), ["extra@example.test", "guest1@example.test"]);
+        assert_eq!(at(Some("2026-11-23T10:00:00")), ["guest1@example.test"]);
+        assert_eq!(at(None), ["extra@example.test", "guest1@example.test", "other@example.test"]);
     }
 
     fn calendar(id: &str, may_write: bool) -> Calendar {

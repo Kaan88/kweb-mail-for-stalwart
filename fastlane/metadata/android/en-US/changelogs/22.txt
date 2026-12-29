@@ -1,0 +1,3 @@
+- Stalwart 1.4: your own meetings are recognised again, so guests are named and told.
+- Filters saved in Bulwark 1.26 can be edited again; new: "address contains".
+- File names with accents from a Mac are accepted.

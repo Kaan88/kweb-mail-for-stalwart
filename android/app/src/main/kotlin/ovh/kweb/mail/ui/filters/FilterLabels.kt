@@ -17,7 +17,8 @@ internal object FilterLabels {
         "is" to R.string.filters_cmp_is, "not_is" to R.string.filters_cmp_not_is,
         "starts_with" to R.string.filters_cmp_starts_with, "ends_with" to R.string.filters_cmp_ends_with,
         "matches" to R.string.filters_cmp_matches, "regex" to R.string.filters_cmp_regex,
-        "address_is" to R.string.filters_cmp_address_is, "domain_is" to R.string.filters_cmp_domain_is,
+        "address_is" to R.string.filters_cmp_address_is, "address_contains" to R.string.filters_cmp_address_contains,
+        "domain_is" to R.string.filters_cmp_domain_is,
         "greater_than" to R.string.filters_cmp_greater_than, "less_than" to R.string.filters_cmp_less_than,
         "has_any" to R.string.filters_cmp_has_any, "has_type" to R.string.filters_cmp_has_type,
     )
@@ -61,6 +62,7 @@ internal object FilterLabels {
         RuleProblem.TooMany -> res.getString(R.string.filters_problem_too_many)
         RuleProblem.NoConditions -> res.getString(R.string.filters_problem_no_condition)
         is RuleProblem.BlankValue -> res.getString(R.string.filters_problem_blank, p.index + 1)
+        is RuleProblem.NoFileType -> res.getString(R.string.filters_problem_file_type, p.index + 1)
         is RuleProblem.BadHeader -> res.getString(R.string.filters_problem_header, p.index + 1)
         is RuleProblem.BadSize -> res.getString(R.string.filters_problem_size, p.index + 1)
         is RuleProblem.BadRegex -> res.getString(R.string.filters_problem_regex, p.index + 1)

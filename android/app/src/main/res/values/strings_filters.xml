@@ -107,6 +107,7 @@
     <string name="filters_problem_name_long">The name can have at most 200 characters</string>
     <string name="filters_problem_no_condition">Add a condition</string>
     <string name="filters_problem_blank">Condition %1$d needs text</string>
+    <string name="filters_problem_file_type">Condition %1$d needs a file type such as pdf. For any file, choose \"has an attachment\"</string>
     <string name="filters_problem_header">Condition %1$d needs a header name (letters, digits, - and _)</string>
     <string name="filters_problem_size">Condition %1$d needs a size such as 500K or 2M</string>
     <string name="filters_problem_regex">Condition %1$d is not a valid regular expression</string>
@@ -144,6 +145,7 @@
     <string name="filters_cmp_matches">matches (wildcards)</string>
     <string name="filters_cmp_regex">matches regex</string>
     <string name="filters_cmp_address_is">address is</string>
+    <string name="filters_cmp_address_contains">address contains</string>
     <string name="filters_cmp_domain_is">domain is</string>
     <string name="filters_cmp_greater_than">is larger than</string>
     <string name="filters_cmp_less_than">is smaller than</string>

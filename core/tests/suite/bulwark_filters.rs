@@ -694,6 +694,21 @@ fn on_stalwart_1_2_an_include_of_managed_with_the_away_message_off_does_not_stop
     assert!(!s.off_stops_vacation, "the away message is off: switching the filters off stops nothing of it");
 }
 
+#[test]
+fn the_away_message_does_not_change_what_an_old_rule_with_wildcards_matches() {
+    let rig = Rig::bare();
+    let test = "header :matches \"Subject\" \"Order ?*\"";
+    let text = format!(
+        "/* @metadata:begin\n{{\"version\":1,\"rules\":[{{\"id\":\"r1\",\"name\":\"Orders\",\"enabled\":true,\"matchType\":\"all\",\"conditions\":[{{\"field\":\"subject\",\"comparator\":\"starts_with\",\"value\":\"Order ?\"}}],\"actions\":[{{\"type\":\"mark_read\"}}],\"stopProcessing\":false}}]}}\n@metadata:end */\n\nrequire [\"imap4flags\"];\n\n# Rule: Orders\nif {test} {{\n    addflag \"\\\\Seen\";\n}}\n"
+    );
+    rig.server.put_sieve_script("filters", &text, true);
+    assert_eq!(rules(&rig.state())[0]["conditions"][0]["comparator"], "matches");
+    rig.core.set_away_message_keeping_filters(away(true)).unwrap();
+    assert!(rig.server.sieve_text("filters").unwrap().contains(test));
+    let saved = rig.core.filters_save(rig.state().rules_json).unwrap();
+    assert!(!saved.differs && rig.server.sieve_text("filters").unwrap().contains(test));
+}
+
 /// A rule Bulwark 1.22 or 1.23 made from a crafted subject: its line breaks went into the
 /// script's string as they were (Bulwark's GHSA-r8v3-4qf2-r9vw).
 fn saved_by_bulwark_1_23(subject: &str) -> String {

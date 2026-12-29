@@ -101,12 +101,12 @@ fn foreign_opaque_and_empty_scripts() {
 }
 
 #[test]
-fn another_versions_rule_part_is_replaced_but_the_external_part_kept() {
+fn a_rule_part_edited_by_hand_above_the_external_header_is_never_rewritten() {
     let text =
         written("if true { keep; }", &[]).replace("fileinto :mailboxid \"m1\" \"Archive\"", "fileinto \"Archive\"");
-    let p = parsed(&text);
-    assert!(p.differs);
-    assert_eq!(p.external, "if true { keep; }");
+    assert!(text.contains(EXTERNAL_HEADER));
+    let e = ext(&["fileinto", "mailbox", "mailboxid", "regex", "date", "relational"]);
+    assert_eq!(read(&text, &e), Reading::Opaque);
 }
 
 #[test]
@@ -379,15 +379,12 @@ fn a_region_at_the_top_level_after_such_a_string_is_still_found() {
 
 #[test]
 fn the_external_header_counts_only_at_the_top_level() {
-    // Another version wrote the rule part (here: a name the generator writes otherwise), so the
-    // header marks the external part; the same line inside the value does not.
     let m = rule_with(FAKE_WITH_HEADER, MOVE_NEWS);
     let e = bulwark_ext();
     // Saved by Bulwark 1.23, so the value's lines are in the script.
     let ours = generate_before_1_24(&m, "keep;", &Options { extensions: &e, ..Default::default() });
     assert!(ours.contains("\"Hi\n# --- Server rules"));
-    let other = ours.replace("# Rule: Receipts", "# Rule: Receipts (older)");
-    let p = parsed_with(&other, &e);
+    let p = parsed_with(&ours, &e);
     assert!(p.differs);
     assert_eq!(p.external, "keep;");
     assert_eq!(p.server_rules, "");

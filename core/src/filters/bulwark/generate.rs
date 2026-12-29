@@ -71,8 +71,9 @@ impl Options<'_> {
     }
 }
 
-/// Whether `text` has the word `include` (JavaScript's `/\binclude\b/`).
+/// Whether `text` has the word `include`, in any case (JavaScript's `/\binclude\b/i`).
 pub fn mentions_include(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
     let bytes = text.as_bytes();
     text.match_indices("include").any(|(i, w)| {
         let word = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
@@ -89,17 +90,58 @@ fn quoted(value: &str) -> String {
     format!("\"{}\"", escape_string(value))
 }
 
+/// The Bulwark version whose form is written, where the forms differ, newest first. A version wrote
+/// every form that ended after it (Bulwark 1.26, `lib/sieve/old-forms.ts`).
+#[derive(Debug, Clone, Copy, PartialEq, PartialOrd)]
+enum Form {
+    Present,
+    /// `*`, `?` and `\` in "starts with" and "ends with" were wildcards.
+    Before1_26,
+    /// The line breaks of a value that names one line were kept.
+    Before1_24,
+    /// Every comparison of the body but "is" was "contains".
+    Before1_21_3,
+    /// A regular expression was "contains".
+    Before1_20,
+    /// No stop after a last discard or reject.
+    Before1_13,
+    /// "Address is" and "domain is" were "contains".
+    Before1_12,
+    /// Actions as listed, a forward without its copy, no folder ids and no spam test.
+    Before1_11,
+    /// "Keep" was the command of that name.
+    Before1_10,
+    /// The name of an attachment was looked for in one header (test builds).
+    Before1_7_3,
+    /// A label without its prefix.
+    Before1_4_14,
+}
+
 thread_local! {
-    /// Set only inside [`generate_before_1_24`].
-    static KEEP_LINE_BREAKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Other than the present form only inside [`generate_as`].
+    static FORM: std::cell::Cell<Form> = const { std::cell::Cell::new(Form::Present) };
+}
+
+fn form() -> Form {
+    FORM.with(std::cell::Cell::get)
 }
 
 /// A value that names one line, as it is written: on one line ([`single_line`]), or as it was
 /// when [`generate_before_1_24`] is writing.
 fn one_line(value: &str) -> String {
-    match KEEP_LINE_BREAKS.with(std::cell::Cell::get) {
-        true => value.to_string(),
-        false => single_line(value),
+    if form() >= Form::Before1_24 {
+        value.to_string()
+    } else {
+        single_line(value)
+    }
+}
+
+/// `value` as a part of a `:matches` pattern: its `*`, `?` and `\` stand for themselves (Bulwark
+/// 1.26); before, they were wildcards.
+fn pattern(value: &str) -> String {
+    match form() {
+        Form::Present => value.replace('\\', "\\\\").replace('*', "\\*").replace('?', "\\?"),
+        _ => value.to_string(),
     }
 }
 
@@ -112,15 +154,79 @@ fn quoted_line(value: &str) -> String {
 /// line kept its line breaks. Only for recognising such a script when it is read; a save writes
 /// with [`generate`].
 pub fn generate_before_1_24(meta: &Metadata, external: &str, opts: &Options) -> String {
+    generate_as(Form::Before1_24, meta, external, opts)
+}
+
+/// The script as Bulwark 1.24 and 1.25 (and this app up to 0.3.8) wrote it: `*`, `?` and `\` in
+/// "starts with" and "ends with" were wildcards, and "address contains" was written as "contains".
+/// Only for recognising such a script, as [`generate_before_1_24`].
+pub fn generate_before_1_26(meta: &Metadata, external: &str, opts: &Options) -> String {
+    generate_as(Form::Before1_26, meta, external, opts)
+}
+
+fn generate_as(form: Form, meta: &Metadata, external: &str, opts: &Options) -> String {
+    in_form(form, || generate(meta, external, opts))
+}
+
+fn in_form<T>(form: Form, write: impl FnOnce() -> T) -> T {
     struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) {
-            KEEP_LINE_BREAKS.with(|k| k.set(false));
+            FORM.with(|f| f.set(Form::Present));
         }
     }
-    KEEP_LINE_BREAKS.with(|k| k.set(true));
+    FORM.with(|f| f.set(form));
     let _reset = Reset;
-    generate(meta, external, opts)
+    write()
+}
+
+/// The comparator that is written today as `comparator` was then.
+fn comparator_then<'a>(field: &str, comparator: &'a str) -> &'a str {
+    let form = form();
+    let as_contains = (form >= Form::Before1_21_3 && field == "body" && !matches!(comparator, "is" | "regex"))
+        || (form >= Form::Before1_20 && comparator == "regex")
+        || (form >= Form::Before1_12 && matches!(comparator, "address_is" | "domain_is"));
+    if as_contains {
+        "contains"
+    } else {
+        comparator
+    }
+}
+
+/// The blocks earlier versions wrote for `rule`, on every kind of server, that are not what is
+/// written today. Bulwark 1.26.1 took such a block for someone else's, wrote the rule again and
+/// left the old block in the external section, where it kept running.
+pub fn earlier_blocks(rule: &Rule) -> Vec<String> {
+    const SERVERS: [&[&str]; 4] =
+        [&[], &["mailboxid"], &["spamtestplus", "relational"], &["mailboxid", "spamtestplus", "relational"]];
+    let written = |form: Form| -> Vec<String> {
+        let kinds = if form >= Form::Before1_11 { 1 } else { SERVERS.len() };
+        let blocks = SERVERS[..kinds].iter().filter_map(|server| {
+            let extensions: Vec<String> = server.iter().map(|e| e.to_string()).collect();
+            in_form(form, || rule_lines(rule, &extensions)).map(|lines| lines.join("\n"))
+        });
+        blocks.collect()
+    };
+    let present = written(Form::Present);
+    let earlier = [
+        Form::Before1_26,
+        Form::Before1_24,
+        Form::Before1_21_3,
+        Form::Before1_20,
+        Form::Before1_13,
+        Form::Before1_12,
+        Form::Before1_11,
+        Form::Before1_10,
+        Form::Before1_7_3,
+        Form::Before1_4_14,
+    ];
+    let mut out: Vec<String> = Vec::new();
+    for block in earlier.into_iter().flat_map(written) {
+        if !present.contains(&block) && !out.contains(&block) {
+            out.push(block);
+        }
+    }
+    out
 }
 
 /// JavaScript's `\s`.
@@ -214,10 +320,27 @@ fn size_value(c: &J) -> String {
     }
 }
 
+/// File extensions as they are matched: ".pdf" and "*.pdf" are "pdf".
+pub(super) fn attachment_types(values: &[String]) -> Vec<String> {
+    let bare = values.iter().map(|v| js_trim(v.trim_start_matches(['.', '*'])).to_string());
+    bare.filter(|v| !v.is_empty()).collect()
+}
+
+/// Whether a condition compares with a text and has none: its list of values would be empty,
+/// which Sieve does not allow (Bulwark 1.26).
+fn lacks_value(c: &J) -> bool {
+    let values: Vec<String> = values_of(c).into_iter().filter(|v| !v.is_empty()).collect();
+    match s(c, "field") {
+        Some("all" | "size") => false,
+        Some("attachment") => s(c, "comparator") != Some("has_any") && attachment_types(&values).is_empty(),
+        _ => values.is_empty(),
+    }
+}
+
 /// The Sieve test of one condition; `None` when the field is one this code does not know.
 fn condition(c: &J) -> Option<String> {
     let field = s(c, "field")?;
-    let comparator = s(c, "comparator").unwrap_or("");
+    let comparator = comparator_then(field, s(c, "comparator").unwrap_or(""));
     if field == "all" {
         return Some("true".into());
     }
@@ -233,8 +356,8 @@ fn condition(c: &J) -> Option<String> {
             "not_contains" => format!("not body :contains {}", string_arg(&values, plain)),
             "is" => format!("body :is {}", string_arg(&values, plain)),
             "not_is" => format!("not body :is {}", string_arg(&values, plain)),
-            "starts_with" => format!("body :matches {}", string_arg(&values, |v| format!("{v}*"))),
-            "ends_with" => format!("body :matches {}", string_arg(&values, |v| format!("*{v}"))),
+            "starts_with" => format!("body :matches {}", string_arg(&values, |v| format!("{}*", pattern(v)))),
+            "ends_with" => format!("body :matches {}", string_arg(&values, |v| format!("*{}", pattern(v)))),
             "matches" => format!("body :matches {}", string_arg(&values, plain)),
             "regex" => format!("body :regex {}", string_arg(&values, plain)),
             _ => format!("body :contains {}", string_arg(&values, plain)),
@@ -252,13 +375,13 @@ fn condition(c: &J) -> Option<String> {
         if comparator == "has_any" {
             return Some("header :mime :anychild :contains \"Content-Disposition\" \"attachment\"".into());
         }
-        let normalised: Vec<String> = values
-            .iter()
-            .map(|v| js_trim(v.trim_start_matches(['.', '*'])).to_string())
-            .filter(|v| !v.is_empty())
-            .collect();
+        let normalised = attachment_types(&values);
+        let headers = match form() >= Form::Before1_7_3 {
+            true => "\"Content-Disposition\"",
+            false => "[\"Content-Disposition\", \"Content-Type\"]",
+        };
         return Some(format!(
-            "header :mime :anychild :matches [\"Content-Disposition\", \"Content-Type\"] {}",
+            "header :mime :anychild :matches {headers} {}",
             string_arg(&normalised, |ext| format!("*.{ext}*"))
         ));
     }
@@ -267,12 +390,16 @@ fn condition(c: &J) -> Option<String> {
         let part = if comparator == "domain_is" { ":domain " } else { "" };
         return Some(format!("address {part}:is \"{name}\" {}", string_arg(&values, plain)));
     }
+    // Bulwark 1.26: a part of the address, never of the display name.
+    if comparator == "address_contains" && matches!(field, "from" | "to" | "cc") && form() == Form::Present {
+        return Some(format!("address :contains \"{name}\" {}", string_arg(&values, plain)));
+    }
     Some(match comparator {
         "not_contains" => format!("not header :contains \"{name}\" {}", string_arg(&values, plain)),
         "is" => format!("header :is \"{name}\" {}", string_arg(&values, plain)),
         "not_is" => format!("not header :is \"{name}\" {}", string_arg(&values, plain)),
-        "starts_with" => format!("header :matches \"{name}\" {}", string_arg(&values, |v| format!("{v}*"))),
-        "ends_with" => format!("header :matches \"{name}\" {}", string_arg(&values, |v| format!("*{v}"))),
+        "starts_with" => format!("header :matches \"{name}\" {}", string_arg(&values, |v| format!("{}*", pattern(v)))),
+        "ends_with" => format!("header :matches \"{name}\" {}", string_arg(&values, |v| format!("*{}", pattern(v)))),
         "matches" => format!("header :matches \"{name}\" {}", string_arg(&values, plain)),
         "regex" => format!("header :regex \"{name}\" {}", string_arg(&values, plain)),
         _ => format!("header :contains \"{name}\" {}", string_arg(&values, plain)),
@@ -301,20 +428,28 @@ fn is_known_action(a: &J) -> bool {
 fn action_lines(actions: &[J], use_mailbox_id: bool) -> Vec<String> {
     // fileinto (and the implicit keep) store the flags set at that moment: flags first.
     let ordered = actions.iter().filter(|a| is_flag_action(a)).chain(actions.iter().filter(|a| !is_flag_action(a)));
+    let form = form();
+    let ordered: Vec<&J> = if form >= Form::Before1_11 { actions.iter().collect() } else { ordered.collect() };
     ordered
+        .into_iter()
         .filter_map(|a| {
             Some(match s(a, "type")? {
                 "move" => format!("fileinto {};", fileinto_target(a, use_mailbox_id)),
                 "copy" => format!("fileinto :copy {};", fileinto_target(a, use_mailbox_id)),
                 "forward" => {
-                    let copy = if a.get("keepCopy").is_some_and(J::truthy) { ":copy " } else { "" };
+                    let keeps = form < Form::Before1_11 && a.get("keepCopy").is_some_and(J::truthy);
+                    let copy = if keeps { ":copy " } else { "" };
                     format!("redirect {copy}{};", quoted_line(s(a, "value").unwrap_or("")))
                 }
                 "mark_read" => "addflag \"\\\\Seen\";".to_string(),
                 "star" => "addflag \"\\\\Flagged\";".to_string(),
-                "add_label" => format!("addflag \"$label:{}\";", escape_string(&one_line(s(a, "value").unwrap_or("")))),
+                "add_label" => {
+                    let prefix = if form >= Form::Before1_4_14 { "$" } else { "$label:" };
+                    format!("addflag \"{prefix}{}\";", escape_string(&one_line(s(a, "value").unwrap_or(""))))
+                }
                 "discard" => "discard;".to_string(),
                 "reject" => format!("reject {};", quoted(s(a, "value").unwrap_or(""))),
+                "keep" if form >= Form::Before1_10 => "keep;".to_string(),
                 "keep" => "fileinto \"INBOX\";".to_string(),
                 "stop" => "stop;".to_string(),
                 _ => return None,
@@ -466,6 +601,9 @@ pub fn skip_reason(rule: &Rule) -> Option<&'static str> {
             }
             _ => return Some("it has a condition this app does not know"),
         }
+        if lacks_value(c) {
+            return Some("it has a condition without a value");
+        }
     }
     if !rule.actions.iter().all(is_known_action) {
         return Some("it has an action this app does not know");
@@ -474,6 +612,51 @@ pub fn skip_reason(rule: &Rule) -> Option<&'static str> {
         return Some("its period cannot be read");
     }
     None
+}
+
+/// The lines of one rule's block, its comment first; `None` when the rule is left out.
+fn rule_lines(rule: &Rule, extensions: &[String]) -> Option<Vec<String>> {
+    if skip_reason(rule).is_some() {
+        return None;
+    }
+    let use_mailbox_id = extensions.iter().any(|e| e == "mailboxid");
+    let period = period_tests(rule.active_from.as_deref(), rule.active_until.as_deref()).unwrap_or_default();
+    let mut lines = vec![format!("# Rule: {}", collapse_spaces(&rule.name))];
+
+    let conditions: Vec<String> = rule.conditions.iter().filter_map(condition).collect();
+    let mut test = match conditions.len() {
+        0 => "true".to_string(),
+        1 => conditions[0].clone(),
+        _ => format!("{}({})", if rule.match_all { "allof" } else { "anyof" }, conditions.join(", ")),
+    };
+    if needs_spam_guard(rule, extensions) {
+        test = if conditions.len() > 1 && rule.match_all {
+            format!("allof({}, {SPAM_GUARD})", conditions.join(", "))
+        } else {
+            format!("allof({test}, {SPAM_GUARD})")
+        };
+    }
+    // The period comes first: outside it, nothing else is evaluated.
+    if !period.is_empty() {
+        let mut all = period;
+        all.push(test);
+        test = format!("allof({})", all.join(", "));
+    }
+    let mut actions = action_lines(&rule.actions, use_mailbox_id);
+    // discard and reject only cancel the implicit keep; "stop processing" always writes a
+    // stop, unless the block has one already.
+    let ends = if form() >= Form::Before1_13 {
+        rule.actions.last().is_some_and(|a| matches!(s(a, "type"), Some("stop" | "discard" | "reject")))
+    } else {
+        actions.iter().any(|a| a == "stop;")
+    };
+    if rule.stop_processing && !ends {
+        actions.push("stop;".into());
+    }
+    lines.push(format!("if {test} {{"));
+    lines.extend(actions.into_iter().map(|a| format!("    {a}")));
+    lines.push("}".into());
+    Some(lines)
 }
 
 /// The script for `meta` and the external section `external` (kept as it was, trimmed).
@@ -486,7 +669,6 @@ pub fn generate(meta: &Metadata, external: &str, opts: &Options) -> String {
     let mut lines: Vec<String> =
         vec![METADATA_BEGIN.to_string(), meta.to_json(), METADATA_END.to_string(), String::new()];
 
-    let use_mailbox_id = extensions.iter().any(|e| e == "mailboxid");
     let forward_period = forward.and_then(|f| period_tests(f.active_from.as_deref(), f.active_until.as_deref()));
     let forward_spam_guard = supports_spam_guard(extensions);
     let mut requires = bulwark_requires(meta, opts);
@@ -556,42 +738,9 @@ pub fn generate(meta: &Metadata, external: &str, opts: &Options) -> String {
         lines.push("}".into());
     }
 
-    for rule in rules.iter().filter(|r| r.enabled) {
-        if skip_reason(rule).is_some() {
-            continue;
-        }
-        let period = period_tests(rule.active_from.as_deref(), rule.active_until.as_deref()).unwrap_or_default();
+    for block in rules.iter().filter(|r| r.enabled).filter_map(|rule| rule_lines(rule, extensions)) {
         lines.push(String::new());
-        lines.push(format!("# Rule: {}", collapse_spaces(&rule.name)));
-
-        let conditions: Vec<String> = rule.conditions.iter().filter_map(condition).collect();
-        let mut test = match conditions.len() {
-            0 => "true".to_string(),
-            1 => conditions[0].clone(),
-            _ => format!("{}({})", if rule.match_all { "allof" } else { "anyof" }, conditions.join(", ")),
-        };
-        if needs_spam_guard(rule, extensions) {
-            test = if conditions.len() > 1 && rule.match_all {
-                format!("allof({}, {SPAM_GUARD})", conditions.join(", "))
-            } else {
-                format!("allof({test}, {SPAM_GUARD})")
-            };
-        }
-        // The period comes first: outside it, nothing else is evaluated.
-        if !period.is_empty() {
-            let mut all = period;
-            all.push(test);
-            test = format!("allof({})", all.join(", "));
-        }
-        let mut actions = action_lines(&rule.actions, use_mailbox_id);
-        // discard and reject only cancel the implicit keep; "stop processing" always writes a
-        // stop, unless the block has one already.
-        if rule.stop_processing && !actions.iter().any(|a| a == "stop;") {
-            actions.push("stop;".into());
-        }
-        lines.push(format!("if {test} {{"));
-        lines.extend(actions.into_iter().map(|a| format!("    {a}")));
-        lines.push("}".into());
+        lines.extend(block);
     }
 
     let external = js_trim(external);
@@ -613,3 +762,6 @@ mod injection;
 
 #[cfg(test)]
 mod bulwark122;
+
+#[cfg(test)]
+mod bulwark126;

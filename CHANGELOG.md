@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.9
+
+- Stalwart 1.4: a meeting you organise is recognised as yours again, so its guests are named and told when you change or cancel it.
+- Filters: rules saved in Bulwark 1.26 can be edited in the app again. New: "address contains", which looks at the address and not at the name. In "starts with" and "ends with", the characters * and ? now stand for themselves, as in Bulwark; an older rule that used them as wildcards becomes "matches pattern" and goes on matching the same mail.
+- Filters: a script whose rules were edited by hand is no longer rewritten when rules of other tools stand below them; it is shown as text until you decide. A second copy of a rule that Bulwark 1.26.1 left behind is removed at the next save. An attachment type such as *.* is refused, because it names no type.
+- Assistant: people invited to a single date of a repeating meeting are named on the card, like everyone else who hears of the change.
+- Files: a file or folder name with accents typed on a Mac is accepted by Stalwart 1.4. "Keep both" works for very long names too.
+- Calendar: your own meeting no longer shows as an invitation when one of your other addresses is among the guests. The device calendar page says that guests are not told about changes made in the phone's calendar.
+
 ## 0.3.8
 
 - Assistant: sign in with ChatGPT to use your ChatGPT plan, with no API key. The chat can now also search by sender, unread, files and dates; mark a folder read; rename, move or delete folders and delete labels; reorder or remove filter rules; take mail out of Spam, or delete it for good from Trash or Spam; list and cancel scheduled messages; manage trusted senders for pictures, sending addresses and masked addresses; switch folder notifications; and add a repeat or reminders to a new event or task. Each change waits for your tap on its card, and anything that deletes or cancels asks first.

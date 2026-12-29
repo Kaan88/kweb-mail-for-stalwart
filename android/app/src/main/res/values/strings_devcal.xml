@@ -11,7 +11,7 @@
     <string name="devcal_calendars_loading">Reading the calendars…</string>
     <string name="devcal_calendars_none">There are no calendars to show.</string>
     <string name="devcal_how">How it works</string>
-    <string name="devcal_how_text">Events that do not repeat can be changed in either place. Repeating events are shown in the phone\'s calendar and changed here or on the server; a change made to one on the phone is put back. Reminders stay with this app, so nothing reminds you twice.</string>
+    <string name="devcal_how_text">Events that do not repeat can be changed in either place. Repeating events are shown in the phone\'s calendar and changed here or on the server; a change made to one on the phone is put back. Guests of a meeting are not told about what you change or delete in the phone\'s calendar; use this app for that. Reminders stay with this app, so nothing reminds you twice.</string>
     <string name="devcal_last">Last sync</string>
     <string name="devcal_never">Not yet</string>
     <string name="devcal_sync_now">Sync now</string>

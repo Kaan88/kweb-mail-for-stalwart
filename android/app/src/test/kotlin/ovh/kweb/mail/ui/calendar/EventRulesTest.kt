@@ -29,6 +29,11 @@ class EventRulesTest {
         assertFalse(EventRules.isInvitation(listOf(person("Me", organizer = true, me = true)), "accepted"))
     }
 
+    @Test fun myOwnEventWithAnotherAddressOfMineIsNoInvitation() {
+        val people = listOf(person("Me", organizer = true, me = true), person("Me too", me = true, status = "needs-action"))
+        assertFalse(EventRules.isInvitation(people, "accepted"))
+    }
+
     @Test fun anEventWithoutMeIsNoInvitation() {
         assertFalse(EventRules.isInvitation(listOf(person("Org", organizer = true), person("Other")), null))
         assertFalse(EventRules.isInvitation(listOf(person("Org", organizer = true), person("Me", me = true)), null))

@@ -202,6 +202,12 @@ impl Reader for CoreReader<'_> {
         })
     }
 
+    fn event_guests(&self, id: &str, recurrence_id: Option<&str>) -> Result<Vec<(String, String)>> {
+        self.check()?;
+        self.core
+            .with_connection_within(Some(TOOL_BUDGET), |conn| async move { conn.event_guests(id, recurrence_id).await })
+    }
+
     fn filters(&self) -> Result<FilterRules> {
         self.check()?;
         match self.core.with_connection_within(Some(TOOL_BUDGET), |conn| async move { filter_store::load(&conn).await })

@@ -12,10 +12,10 @@ Decided, not to be reopened: JMAP only, Stalwart only, the assistant speaks only
 - [dev/README.md](dev/README.md): test server, emulator, releases. [dev/fdroid/README.md](dev/fdroid/README.md): F-Droid.
 - `dev/notes/`: what was probed on real Stalwart servers. Read the matching note before writing code against that part.
 
-## Current state (2026-12-20)
+## Current state (2026-12-24)
 
-- M0 to M14 are built. Released: 0.3.7 (2026-12-10, version code 20). The owner uses the app daily.
-- 0.3.8 (version code 21: M14, drafts in a conversation, the Fable release-review fixes) is merged on `main` (2026-12-20) and approved by the owner, but not tagged or released: a cloud session can neither download CI's APK nor create a release. On this PC: CI's `kweb-mail-release-apk` from `main`, check its certificate equals 0.3.7's (`apksigner verify --print-certs`; CI's signing was never checked before), tag `v0.3.8`, release it, then the F-Droid steps the same day.
+- M0 to M14 are built. Released: 0.3.8 (2026-12-24, version code 21). The owner uses the app daily.
+- Next work: speed (opening long conversations and messages, marking hundreds as read: PLAN.md, "To do"), then the draft pull requests #48 to #50.
 - Next: the owner tries the current release on the phone (nothing of M9, encryption, has been seen there) and deletes the test API key on the real server.
 - Paused: the Android 17 move (`feat/android-17`). Never merge or release `exp/fancy-ui` unless the owner says so.
 - Everything open, set aside, or not yet seen on a screen: PLAN.md, "Owner's open list".
@@ -42,6 +42,7 @@ The PLAN.md sections in brackets have the details.
 
 **Calendar and contacts** (M5, M6, "Editor tells the guests", M12 stages 3 and 4)
 - A save patches only what the app owns and leaves the rest of the entry on the server untouched.
+- Who organises a meeting is decided only in `jscal::owns`: Stalwart marks it with `roles.owner` up to 1.3 and with `isOwner` from 1.4.
 - The guests of a meeting the user organises are told only after a confirm that names them (`save_event_telling`, `event_update_guests`). An invitation is never changed that way.
 - Repeat rules are written as the singular `recurrenceRule`; the plural is only read, and repaired on save.
 - Device calendar (`core/src/jmap/devcal/`): the core drives the provider and the adapter asks the named account's core. Own calendars only, sync ids `<app account id>/<id>`, no secret in the Android account. A save patches only the changed units with `ifInState`, never what the phone does not show. In a same-unit conflict the server wins; a server delete beats a phone edit, a phone delete beats a server edit. A series is read-only on the phone. A new event is claimed with a pending id and uid first and never made twice. The guard (over 50 and over a fifth, or an empty server) holds back every deletion. Titles, descriptions and places never reach a log or an error.

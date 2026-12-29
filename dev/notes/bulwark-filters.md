@@ -44,3 +44,13 @@ Sources read raw: `lib/sieve/{generator,period,regex,vacation-audience,vacation-
 - Markers (server rules region, plugin sections, the external header) count only as comment lines at the top level of the script: outside quoted strings, `text:` blocks, bracketed comments and every block or list (`lib/sieve/scan.ts`, `topLevelCommentLines`; GHSA-r8v3-4qf2-r9vw).
 - `singleLine` (`lib/sieve/strings.ts`): each run of CR, LF, U+0085, U+2028, U+2029 becomes one space in every value that names one line (condition values, fileinto path and mailbox id, redirect address, label, include name, audience domains, forwarding address, auto-reply subject). Rejection text and auto-reply body keep their line breaks.
 - Plugin sections: `# BEGIN <id> (managed by ...)` to `# END <id>`, written at the very end of the script with the capabilities they use added to `require`.
+
+## Added for Bulwark 1.26 (2026-12-29)
+
+- Metadata: `externalRulesChecked: true` stands right after `version` (1.26.2). Without it, Bulwark removes copies of its own blocks from under the external header once, then writes it.
+- `address_contains` (1.26.0) on from, to and cc: `address :contains "From" "x"`. Builds before wrote every comparator they did not know as `header :contains`.
+- "starts with" and "ends with" escape `*`, `?` and `\` in the value (`escapeMatchPattern`), then the string is quoted: `a*b` is `"a\\*b*"`.
+- Earlier forms (`lib/sieve/old-forms.ts`), each until: 1.26.0 wildcards, 1.24.0 line breaks kept, 1.21.3 body comparators but "is" as "contains", 1.20.0 regex as "contains", 1.13.0 no stop after a last discard or reject, 1.12.0 "address is" and "domain is" as "contains", 1.11.0 actions as listed, no copy on a forward, no folder ids or spam test, 1.10.0 "keep;", 1.7.3 one attachment header, 1.4.14 labels without "label:". The app reads whole scripts only in the first two; all of them serve to find a block 1.26.1 left behind.
+- A rule with a condition without a value is left out of the script and stays in the metadata.
+- The word `include` in the server rules region is found in any case.
+- Fixtures: `core/tests/fixtures/bulwark/*-1.26.3.sieve`, from Bulwark's snapshot `script-corpus.test.ts.snap`.

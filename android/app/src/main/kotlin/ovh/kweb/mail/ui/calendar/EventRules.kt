@@ -14,7 +14,7 @@ object EventRules {
 
     /** The user was invited by someone else and can answer. */
     fun isInvitation(participants: List<Participant>, myStatus: String?): Boolean =
-        myStatus != null && participants.any { it.isMe && !it.isOrganizer }
+        myStatus != null && participants.any { it.isMe } && participants.none { it.isMe && it.isOrganizer }
 
     /** What the delete button asks. */
     enum class DeleteAsk {

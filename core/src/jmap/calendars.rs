@@ -253,7 +253,7 @@ impl Connection {
     /// user is stops the save.
     pub async fn event_update_guests(&self, id: &str, input: &EventInput) -> Result<Vec<UpdateGuest>> {
         let (event, _) = self.event_get_in(&self.calendar_account_id(), id).await?;
-        if event["participants"].as_object().map_or(0, serde_json::Map::len) <= 1 {
+        if !has_multiple_participants(&event) {
             return Ok(Vec::new());
         }
         if jscal::current_input(&event).is_some_and(|old| !jscal::guest_visible_change(&old, input)) {
@@ -704,8 +704,10 @@ fn identity_addresses(get: &Value) -> Vec<String> {
     addresses.map(|a| jscal::strip_mailto(a).to_lowercase()).filter(|a| !a.is_empty()).collect()
 }
 
+/// Whether more than one person is on the event, those on a single occurrence among them.
 pub(super) fn has_multiple_participants(event: &Value) -> bool {
     event["participants"].as_object().map_or(0, serde_json::Map::len) > 1
+        || jscal::guests_named(event, &[], None).len() > 1
 }
 
 pub(super) fn normalize_agreed(agreed: &[String]) -> BTreeSet<String> {

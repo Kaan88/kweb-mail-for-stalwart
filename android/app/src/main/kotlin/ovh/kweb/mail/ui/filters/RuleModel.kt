@@ -68,6 +68,8 @@ sealed interface RuleProblem {
     data object TooMany : RuleProblem
     data object NoConditions : RuleProblem
     data class BlankValue(val index: Int) : RuleProblem
+    /** A type of attachment that names none, such as `*.*`. */
+    data class NoFileType(val index: Int) : RuleProblem
     data class BadHeader(val index: Int) : RuleProblem
     data class BadSize(val index: Int) : RuleProblem
     data class BadRegex(val index: Int) : RuleProblem
@@ -111,7 +113,7 @@ object RuleModel {
     val FIELDS = listOf("from", "to", "cc", "delivered_to", "subject", "header", "size", "body", "attachment", "all")
     val ACTIONS = listOf("move", "copy", "forward", "mark_read", "star", "add_label", "discard", "reject", "keep")
     private val TEXT_COMPARATORS = listOf("contains", "not_contains", "is", "not_is", "starts_with", "ends_with", "matches", "regex")
-    private val ADDRESS_COMPARATORS = TEXT_COMPARATORS + listOf("address_is", "domain_is")
+    private val ADDRESS_COMPARATORS = TEXT_COMPARATORS + listOf("address_is", "address_contains", "domain_is")
     /** The envelope recipient ("Delivered to", Bulwark 01fa979): the whole address, its domain, or a part of it. */
     private val DELIVERED_COMPARATORS = listOf("address_is", "domain_is", "contains")
 
@@ -388,6 +390,8 @@ object RuleModel {
             if (!needsValue(c)) return@forEachIndexed
             val v = valueOut(c)
             if (v is String && v.isBlank()) return RuleProblem.BlankValue(i)
+            val values = if (v is List<*>) v.map { it.toString() } else listOf(v.toString())
+            if (c.field == "attachment" && values.all { it.trimStart('.', '*').isBlank() }) return RuleProblem.NoFileType(i)
             if (c.field == "size" && !SIZE.matches(v as? String ?: "")) return RuleProblem.BadSize(i)
             if (c.comparator == "regex") {
                 try { Regex(v as String) } catch (_: Exception) { return RuleProblem.BadRegex(i) }
