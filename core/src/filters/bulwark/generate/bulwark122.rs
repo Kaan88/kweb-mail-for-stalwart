@@ -215,8 +215,10 @@ fn external_rules_stay_after_the_rules_and_the_region_first() {
     );
     let p = parsed(&base, &e);
     assert_eq!((p.server_rules.as_str(), p.external.as_str()), (SERVER, external));
+    // The first save says that the external section was looked through, the next one changes nothing.
     let written = again(&p, &e);
-    assert_eq!(written, base);
+    assert_eq!(written, base.replacen("{\"version\":1,", "{\"version\":1,\"externalRulesChecked\":true,", 1));
+    assert_eq!(again(&parsed(&written, &e), &e), written);
     assert!(written.find(BEGIN).unwrap() < written.find("External rules").unwrap());
 }
 

@@ -60,7 +60,9 @@ fn the_external_section_and_its_requires_survive() {
         extensions: &e,
         ..Default::default()
     };
-    assert_eq!(generate(&p.meta, &p.external, &opts), text);
+    // The mark says that the external section was looked through.
+    let marked = text.replace("{\"version\":2,", "{\"version\":2,\"externalRulesChecked\":true,");
+    assert_eq!(generate(&p.meta, &p.external, &opts), marked);
 }
 
 #[test]

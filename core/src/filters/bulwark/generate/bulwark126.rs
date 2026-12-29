@@ -154,6 +154,12 @@ fn a_block_bulwark_1_26_1_left_under_the_external_header_goes_and_the_rest_stays
         assert_eq!(parsed(&with(&kept)).external, kept);
     }
 
+    // Half of a chain: without it the `else` would go with another `if`, or with none.
+    for rest in ["\nelse {\n    stop;\n}", "\n\n# note\n/* and */ ELSIF true {\n    stop;\n}"] {
+        let chain = format!("{left}{rest}");
+        assert_eq!(parsed(&with(&format!("{one}\n\n{chain}"))).external, format!("{one}\n\n{chain}"));
+    }
+
     // Written by hand under the rules without a header, or under rules still in the old form: 1.26.1
     // left neither. They stay, also over the saves that write the header and the present form.
     let old = script(&meta, "header :matches \"From\" \"a**\"");
@@ -176,6 +182,23 @@ fn a_block_bulwark_1_26_1_left_under_the_external_header_goes_and_the_rest_stays
     // What is written today is no leftover either.
     let same = &now[now.find("# Rule: R").unwrap()..];
     assert_eq!(parsed(&with(same)).external, same.trim());
+}
+
+#[test]
+fn a_rule_made_later_does_not_take_a_like_external_rule_away() {
+    // The user's own, for the keyword "$work"; Bulwark up to 1.4.13 wrote a label like that.
+    let mine = "# Rule: R\nif header :contains \"From\" \"news\" {\n    addflag \"$work\";\n}";
+    let first = script(&json("", "is", "other"), "header :is \"From\" \"other\"");
+    let mut p = parsed(&format!("{first}\n{EXTERNAL_HEADER}\n{mine}\n"));
+    assert!(!p.differs && p.external == mine);
+    let label =
+        json("", "contains", "news").replace(r#"{"type":"mark_read"}"#, r#"{"type":"add_label","value":"work"}"#);
+    p.meta.rules = Metadata::from_json(&label).unwrap().rules;
+    assert!(earlier_blocks(&p.meta.rules[0]).contains(&mine.to_string()));
+    for _ in 0..3 {
+        p = parsed(&again(&p));
+        assert_eq!(p.external, mine);
+    }
 }
 
 #[test]

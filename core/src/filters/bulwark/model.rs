@@ -410,8 +410,8 @@ impl Metadata {
     pub fn to_json(&self) -> String {
         let mut o = vec![("version".to_string(), J::Num(u64::from(self.version()).into()))];
         // Bulwark 1.26.2 writes this key here: old copies of its rules have been cleared out of the
-        // external section. Kept where it was read, and added only once the app has done the same
-        // (`read::mark_checked`).
+        // external section. Kept where it was read, and added when there is such a section and the app
+        // has done the same (`read::mark_checked`).
         if let Some(checked) = self.extra.iter().find(|(k, _)| k == EXTERNAL_RULES_CHECKED) {
             o.push(checked.clone());
         }

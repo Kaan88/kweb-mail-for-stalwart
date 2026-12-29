@@ -232,12 +232,21 @@ fn keep_wildcards(meta: &mut Metadata) {
     }
 }
 
+/// Whether what follows an `if` block belongs to it: an `elsif` or `else`, after blank space and comments. A comment
+/// that does not end counts as if it did.
+fn goes_on(after: &str) -> bool {
+    let Some(next) = after_comments(after) else { return true };
+    let word: String = next.chars().take_while(|c| c.is_ascii_alphanumeric() || *c == '_').collect();
+    word.eq_ignore_ascii_case("else") || word.eq_ignore_ascii_case("elsif")
+}
+
 /// Whether Bulwark (or [`mark_checked`]) has looked for leftovers in the external section already.
 fn is_checked(meta: &Metadata) -> bool {
     meta.extra.iter().any(|(k, v)| k == EXTERNAL_RULES_CHECKED && v.truthy())
 }
 
-/// From here on every block of the external section is one the user meant to keep, also a copy of an earlier form.
+/// Says that the external section was looked through: from here on every block of it is one the user meant to keep,
+/// also one that a rule made or changed later would have been written as.
 fn mark_checked(meta: &mut Metadata) {
     set(&mut meta.extra, EXTERNAL_RULES_CHECKED, J::Bool(true));
 }
@@ -245,7 +254,7 @@ fn mark_checked(meta: &mut Metadata) {
 /// The text below the external header without the blocks Bulwark 1.26.1 left there
 /// ([`earlier_blocks`]): letter for letter what an earlier version wrote for a rule the metadata
 /// still has, at most one for each rule, and a statement of its own without a comment of the user's
-/// above it (Bulwark 1.26.3, `lib/sieve/own-blocks.ts`). Everything else stays. `None` when there is
+/// above it or an `else` after it (Bulwark 1.26.3, `lib/sieve/own-blocks.ts`). Everything else stays. `None` when there is
 /// none.
 fn without_left_behind(external: &str, meta: &Metadata) -> Option<String> {
     let mut text = external.to_string();
@@ -259,7 +268,9 @@ fn without_left_behind(external: &str, meta: &Metadata) -> Option<String> {
                 return None;
             }
             let here = &text[start..];
-            let ends = |b: &&String| here.strip_prefix(b.as_str()).is_some_and(|r| r.is_empty() || r.starts_with('\n'));
+            let ends = |b: &&String| {
+                here.strip_prefix(b.as_str()).is_some_and(|r| (r.is_empty() || r.starts_with('\n')) && !goes_on(r))
+            };
             blocks.iter().find(ends).map(|b| (start, start + b.len()))
         });
         if let Some((start, end)) = found {
@@ -423,16 +434,14 @@ pub fn read(raw: &str, extensions: &[String]) -> Reading {
     let mut external_text = js_trim(below_header.unwrap_or(rest)).to_string();
     let is_old = old.or(moved_old).is_some();
     if !external_text.is_empty() && !is_checked(&meta) {
+        // 1.26.1 wrote the rules in the present form, and the header above what it left: anything else
+        // is not a leftover, and the next save would make it look like one.
         if below_header.is_some() && !is_old {
             if let Some(cleared) = without_left_behind(&external_text, &meta) {
                 (external_text, differs) = (cleared, true);
-                mark_checked(&mut meta);
             }
-        } else {
-            // Not 1.26.1's: it wrote the rules in the present form, and the header above what it left.
-            // The next save does both, so it also says that nothing here is a leftover.
-            mark_checked(&mut meta);
         }
+        mark_checked(&mut meta);
     }
     if is_old {
         keep_wildcards(&mut meta);
