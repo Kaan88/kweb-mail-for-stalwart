@@ -12,9 +12,9 @@ Decided, not to be reopened: JMAP only, Stalwart only, the assistant speaks only
 - [dev/README.md](dev/README.md): test server, emulator, releases. [dev/fdroid/README.md](dev/fdroid/README.md): F-Droid.
 - `dev/notes/`: what was probed on real Stalwart servers. Read the matching note before writing code against that part.
 
-## Current state (2026-12-24)
+## Current state (2026-12-29)
 
-- M0 to M14 are built. Released: 0.3.8 (2026-12-24, version code 21). The owner uses the app daily.
+- M0 to M14 are built. Released: 0.3.9 (2026-12-29, version code 22). The owner uses the app daily.
 - Next work: speed (opening long conversations and messages, marking hundreds as read: PLAN.md, "To do"), then the draft pull requests #48 to #50.
 - Next: the owner tries the current release on the phone (nothing of M9, encryption, has been seen there) and deletes the test API key on the real server.
 - Paused: the Android 17 move (`feat/android-17`). Never merge or release `exp/fancy-ui` unless the owner says so.
@@ -89,7 +89,7 @@ The PLAN.md sections in brackets have the details.
 - Git Bash or PowerShell; `python`, not `python3`.
 - Android SDK at `%LOCALAPPDATA%\Android\Sdk` (NDK 28.2.13676358, platform 36). `adb` and `emulator` are not on the PATH. Start the emulator headless (`emulator.exe -avd kweb35 -no-window`), then `adb reverse tcp:18080 tcp:18080`. Log tag: `KwebMail`. With the owner's phone attached too (Wi-Fi debugging, when they pair it), pass `-s`.
 - Never drive the PC's desktop (mouse, keys, windows), only the emulator through adb. Never touch the owner's VMs.
-- Local servers, stopped between sessions: Stalwart 1.1.0 on port 18080 (`~/tools/stalwart-test/`) and 1.2.4 on 18081 (`~/tools/stalwart-12/`, `stop.ps1`). The emulator holds a debug build signed in as `tester`; a release build needs an uninstall first. The CLI's sign-in: `KWEB_HOME=~/.cache/kweb-mail/cli-home`.
+- Local servers, stopped between sessions: Stalwart 1.1.0 on port 18080 (`~/tools/stalwart-test/`) and, one at a time on 18081, 1.2.4 (`~/tools/stalwart-12/`, `stop.ps1`) or 1.4.0 (`~/tools/stalwart-14/`, a copy of the 1.3 test data). The emulator holds a debug build signed in as `tester`; a release build needs an uninstall first. The CLI's sign-in: `KWEB_HOME=~/.cache/kweb-mail/cli-home`.
 - Rust: system rustup and cargo-ndk. Cargo's global config puts build output on another drive: never set `CARGO_TARGET_DIR` or a target folder, never let two copies of the repository share one. Do not wait for other projects' builds.
 - Worktrees go under `.claude/worktrees/`; remove one when its branch is merged.
 - Stage files by name. Files modified only by line endings (Gradle files, Ward SVGs; check with `git diff --ignore-space-at-eol --stat`) are noise: never commit or "fix" them. `.figma-import/` is the owner's.
